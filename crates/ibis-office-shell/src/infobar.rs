@@ -235,7 +235,11 @@ impl BaseEditor {
     /// The information bar to put under the ribbon, or None.
     pub fn render_infobar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let kind = self.infobar_kind()?;
-        let (bar_id, btn_id, title_key, message_key, mut button_key) = with_format!(self, infobar_spec(kind)).unwrap_or_else(|| kind.spec());
+        let (bar_id, btn_id, title_key, mut message_key, mut button_key) =
+            with_format!(self, infobar_spec(kind)).unwrap_or_else(|| kind.spec());
+        if kind == InfoBarKind::DigitalSignature && self.signature.official_xml_bytes.is_some() {
+            message_key = "shell.infobar.signature.message-viewer";
+        }
         let mut title: SharedString = if kind == InfoBarKind::SensitivityGuard {
             let label_name = self
                 .sensitivity_label

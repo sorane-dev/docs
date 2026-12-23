@@ -19,7 +19,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | Lucide | アイコン（`assets/icons/`） | ISC |
 | Material Symbols（Google） | タイトル行・メニュー・ツールバー・サイドバーのアイコン（実行ファイルに埋め込み） | Apache-2.0 |
 
-## Rust の部品（1001 件）
+## Rust の部品（1017 件）
 
 | 名前 | 版 | ライセンス | 入手先 |
 |---|---|---|---|
@@ -81,6 +81,9 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | base64 | 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | bcder | 0.7.7 | BSD-3-Clause | https://github.com/nlnetlabs/bcder |
+| bergshamra-c14n | 0.12.3 | BSD-2-Clause | https://github.com/kushaldas/bergshamra |
+| bergshamra-core | 0.12.3 | BSD-2-Clause | https://github.com/kushaldas/bergshamra |
+| bergshamra-xml | 0.12.3 | BSD-2-Clause | https://github.com/kushaldas/bergshamra |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | https://github.com/typst/biblatex |
 | bigdecimal | 0.4.11 | MIT/Apache-2.0 | https://github.com/akubera/bigdecimal-rs |
 | bincode | 2.0.1 | MIT | https://github.com/bincode-org/bincode |
@@ -140,6 +143,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | cached_proc_macro_types | 1.0.0 | MIT | https://github.com/jaemk/cached |
 | cbc | 0.1.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
 | cc-traits | 2.0.0 | MIT/Apache-2.0 | https://github.com/timothee-haudebourg/cc-traits |
+| certval | 0.2.0-rc.6 | Apache-2.0 OR MIT | https://github.com/carl-wallace/rust-pki |
 | cfb | 0.10.0 | MIT | https://github.com/mdsteele/rust-cfb |
 | cfb | 0.14.0 | MIT | https://github.com/mdsteele/rust-cfb |
 | cfb | 0.15.0 | MIT | https://github.com/mdsteele/rust-cfb |
@@ -152,6 +156,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | ciborium | 0.2.2 | Apache-2.0 | https://github.com/enarx/ciborium |
 | ciborium-io | 0.2.2 | Apache-2.0 | https://github.com/enarx/ciborium |
 | ciborium-ll | 0.2.2 | Apache-2.0 | https://github.com/enarx/ciborium |
+| cidr | 0.3.2 | MIT | https://github.com/stbuehler/rust-cidr |
 | cipher | 0.4.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | citationberg | 0.7.0 | MIT OR Apache-2.0 | https://github.com/typst/citationberg |
 | clap | 4.6.10 | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
@@ -161,6 +166,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | cmac | 0.7.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/MACs |
 | cmov | 0.5.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | cms | 0.2.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/cms |
+| cms | 0.3.0-rc.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | codepage | 0.1.3 | Apache-2.0 OR MIT | https://github.com/hsivonen/codepage |
 | codespan-reporting | 0.13.1 | Apache-2.0 | https://github.com/brendanzab/codespan |
 | color_quant | 1.1.0 | MIT | https://github.com/image-rs/color_quant.git |
@@ -193,6 +199,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | crypto-bigint | 0.7.12 | Apache-2.0 OR MIT | https://github.com/RustCrypto/crypto-bigint |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| crypto-primes | 0.7.2 | Apache-2.0 OR MIT | https://github.com/entropyxyz/crypto-primes |
 | cssparser | 0.37.0 | MPL-2.0 | https://github.com/servo/rust-cssparser |
 | cssparser | 0.38.0 | MPL-2.0 | https://github.com/servo/rust-cssparser |
 | cssparser-macros | 0.7.1 | MPL-2.0 | https://github.com/servo/rust-cssparser |
@@ -221,6 +228,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | der | 0.8.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | der-parser | 10.0.0 | MIT OR Apache-2.0 | https://github.com/rusticata/der-parser.git |
 | der_derive | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/der/derive |
+| der_derive | 0.8.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | deranged | 0.5.8 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
 | derive-new | 0.7.0 | MIT | https://github.com/nrc/derive-new |
 | derive_more | 1.0.0 | MIT | https://github.com/JelteF/derive_more |
@@ -615,8 +623,10 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | pix | 0.14.0 | MIT OR Apache-2.0 | https://github.com/DougLau/pix |
 | pkcs1 | 0.7.5 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/pkcs1 |
+| pkcs1 | 0.8.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | pkcs8 | 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/pkcs8 |
 | pkcs8 | 0.11.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
+| pkiprocmacros | 0.1.2 | Apache-2.0 OR MIT | https://github.com/carl-wallace/rust-pki |
 | png | 0.17.16 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | png | 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | png_pong | 0.10.0 | Apache-2.0 OR Zlib | https://github.com/AldaronLau/png_pong |
@@ -687,6 +697,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | read-fonts | 0.39.2 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | read-fonts | 0.47.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
+| readonly | 0.2.14 | MIT OR Apache-2.0 | https://github.com/dtolnay/readonly |
 | reborrow | 0.5.5 | MIT | https://github.com/sarah-ek/reborrow/ |
 | recursive | 0.1.1 | MIT | https://github.com/orlp/recursive |
 | recursive-proc-macro-impl | 0.1.1 | MIT | https://github.com/orlp/recursive |
@@ -710,6 +721,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree |
 | roxmltree | 0.21.1 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree |
 | rs-conllu | 0.3.0 | MIT OR Apache-2.0 | https://github.com/davidhelbig/rs-conllu |
+| rsa | 0.10.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/RSA |
 | rsa | 0.9.10 | MIT OR Apache-2.0 | https://github.com/RustCrypto/RSA |
 | rust-i18n | 4.2.2 | MIT | https://github.com/longbridge/rust-i18n |
 | rust-i18n-macro | 4.2.2 | MIT | https://github.com/longbridge/rust-i18n |
@@ -790,10 +802,10 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | sorane-etax | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-etax |
 | sorane-format-kit | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-format-kit |
 | sorane-github | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-github |
-| sorane-gov-xml | 0.4.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
+| sorane-gov-xml | 0.5.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | sorane-http | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-http |
 | sorane-identity | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-identity |
-| sorane-mark | 0.10.2 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
+| sorane-mark | 0.10.3 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | sorane-pki | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-pki |
 | sorane-vc | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-vc |
 | sorane-workspace | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-workspace |
@@ -825,6 +837,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | strum_macros | 0.28.0 | MIT | https://github.com/Peternator7/strum |
 | subsetter | 0.2.6 | MIT OR Apache-2.0 | https://github.com/typst/subsetter |
 | subtle | 2.6.1 | BSD-3-Clause | https://github.com/dalek-cryptography/subtle |
+| subtle-encoding | 0.5.1 | Apache-2.0 OR MIT | https://github.com/iqlusioninc/crates/tree/develop/subtle-encoding |
 | svg_fmt | 0.4.5 | MIT/Apache-2.0 | https://github.com/nical/rust_debug |
 | svgtypes | 0.15.3 | Apache-2.0 OR MIT | https://github.com/linebender/svgtypes |
 | svgtypes | 0.16.1 | Apache-2.0 OR MIT | https://github.com/linebender/svgtypes |
@@ -943,6 +956,7 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | unscanny | 0.1.0 | MIT OR Apache-2.0 | https://github.com/typst/unscanny |
 | untrusted | 0.9.0 | ISC | https://github.com/briansmith/untrusted |
 | unty | 0.0.4 | MIT OR Apache-2.0 | https://github.com/bincode-org/unty |
+| uppsala | 0.12.4 | BSD-2-Clause | https://github.com/kushaldas/uppsala |
 | url | 2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | usvg | 0.45.1 | Apache-2.0 OR MIT | https://github.com/linebender/resvg |
 | usvg | 0.46.0 | Apache-2.0 OR MIT | https://github.com/linebender/resvg |
@@ -987,7 +1001,9 @@ ibisOffice の Web 版（`www/`）に含まれる、ibisOffice 以外の部品�
 | writeable | 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | wyz | 0.5.1 | MIT | https://github.com/myrrlyn/wyz |
 | x509-cert | 0.2.5 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/x509-cert |
+| x509-cert | 0.3.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | x509-ocsp | 0.2.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/x509-ocsp |
+| x509-ocsp | 0.3.0-rc.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | x509-parser | 0.18.1 | MIT OR Apache-2.0 | https://github.com/rusticata/x509-parser.git |
 | xml | 1.4.0 | MIT | https://github.com/kornelski/xml-rs |
 | xml-no-std | 0.8.26 | MIT | https://github.com/6d7a/xml-no-std |
@@ -2084,6 +2100,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **cached_proc_macro_types 1.0.0**：Copyright (c) 2017 James Kominick
 - **cbc 0.1.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018-2022 RustCrypto Developers / Copyright (c) 2018 Artyom Pavlov
 - **cc-traits 2.0.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
+- **certval 0.2.0-rc.6**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2022 Red Hound Software
 - **cfb 0.10.0**：Copyright (c) 2017 Matthew D. Steele
 - **cfb 0.14.0**：Copyright (c) 2017 Matthew D. Steele
 - **cfb 0.15.0**：Copyright (c) 2017 Matthew D. Steele
@@ -2096,6 +2113,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **ciborium 0.2.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **ciborium-io 0.2.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **ciborium-ll 0.2.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
+- **cidr 0.3.2**：Copyright (c) 2021 Stefan Bühler
 - **cipher 0.4.4**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016-2020 RustCrypto Developers
 - **citationberg 0.7.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2023 Martin Haug
 - **clap 4.6.10**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright Individual contributors / Copyright (c) Individual contributors
@@ -2104,6 +2122,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **clap_lex 1.1.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright Individual contributors / Copyright (c) Individual contributors
 - **cmac 0.7.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2017 Artyom Pavlov
 - **cmov 0.5.4**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2022-2026 The RustCrypto Project Developers
+- **cms 0.3.0-rc.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020-2025 The RustCrypto Project Developers
 - **codepage 0.1.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright Mozilla Foundation
 - **codespan-reporting 0.13.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **color_quant 1.1.0**：Copyright (c) 2016 PistonDevelopers
@@ -2136,6 +2155,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **crypto-bigint 0.7.12**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **crypto-common 0.1.7**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021 RustCrypto Developers
 - **crypto-common 0.2.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2026 RustCrypto Developers
+- **crypto-primes 0.7.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2022-* Bogdan Opanchuk
 - **cssparser 0.37.0**：(c) under Patent Claims infringed by Covered Software in the absence of
 - **cssparser 0.38.0**：(c) under Patent Claims infringed by Covered Software in the absence of
 - **cssparser-macros 0.7.1**：(c) under Patent Claims infringed by Covered Software in the absence of
@@ -2162,6 +2182,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **der 0.8.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020-2026 The RustCrypto Project Developers
 - **der-parser 10.0.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2017 Pierre Chifflier
 - **der_derive 0.7.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020-2022 The RustCrypto Project Developers
+- **der_derive 0.8.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020-2025 The RustCrypto Project Developers
 - **deranged 0.5.8**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2024 Jacob Pratt et al. / Copyright (c) 2024 Jacob Pratt et al.
 - **derive-new 0.7.0**：Copyright (c) 2017-2021 nrc (Nick Cameron) and the derive-new contributors
 - **derive_more 1.0.0**：Copyright (c) 2016 Jelte Fennema
@@ -2499,8 +2520,10 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **pin-project-lite 0.2.19**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **pix 0.14.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2019 Douglas Lau
 - **pkcs1 0.7.5**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2023 The RustCrypto Project Developers
+- **pkcs1 0.8.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **pkcs8 0.10.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020-2023 The RustCrypto Project Developers
 - **pkcs8 0.11.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020-2026 The RustCrypto Project Developers
+- **pkiprocmacros 0.1.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2022 Red Hound Software
 - **png 0.17.16**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2015 nwin
 - **png 0.18.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2015 nwin
 - **png_pong 0.10.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
@@ -2563,6 +2586,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **read-fonts 0.39.2**：Copyright 2019 Colin Rothfels / Copyright (c) 2019 Colin Rothfels
 - **read-fonts 0.41.0**：Copyright 2019 Fontations Developers / Copyright (c) 2019 Fontations Developers
 - **read-fonts 0.47.0**：Copyright 2019 Fontations Developers / Copyright (c) 2019 Fontations Developers
+- **readonly 0.2.14**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **reborrow 0.5.5**：Copyright (c) 2022 sarah
 - **recursive 0.1.1**：Copyright 2024, Orson R. L. Peters / COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 - **recursive-proc-macro-impl 0.1.1**：Copyright 2024, Orson R. L. Peters / COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
@@ -2585,6 +2609,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **roxmltree 0.20.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018 Yevhenii Reizner
 - **roxmltree 0.21.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018 Yevhenii Reizner
 - **rs-conllu 0.3.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2023 [name of copyright owner]
+- **rsa 0.10.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **rsa 0.9.10**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **rust-i18n 4.2.2**：Copyright (c) 2021 Longbridge
 - **rustc-demangle 0.1.28**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2014 Alex Crichton
@@ -2657,7 +2682,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **snafu-derive 0.8.9**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2019- Jake Goulding / Copyright (c) 2019- Jake Goulding
 - **snap 1.1.2**：Copyright 2011, The Snappy-Rust Authors. All rights reserved. / copyright notice, this list of conditions and the following disclaimer
 - **softaes 0.1.8**：Copyright (c) 2020-2026 Frank Denis
-- **sorane-mark 0.10.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023-2026 Masanori Kusunoki
+- **sorane-mark 0.10.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023-2026 Masanori Kusunoki
 - **spin 0.10.1**：Copyright (c) 2014 Mathijs van de Nes
 - **spin 0.9.9**：Copyright (c) 2014 Mathijs van de Nes
 - **spki 0.7.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2023 The RustCrypto Project Developers
@@ -2685,6 +2710,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **strum_macros 0.28.0**：Copyright (c) 2019 Peter Glotfelty
 - **subsetter 0.2.6**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018 Yevhenii Reizner / Copyright (c) 2017 Just van Rossum / copyright statement(s). / Copyright Holder. This restriction only applies to the primary font name as / Copyright Holder(s) and the Author(s) or with their explicit written / COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, / Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Bitstream Vera is / Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved.
 - **subtle 2.6.1**：Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved. / Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+- **subtle-encoding 0.5.1**：Copyright (c) 2018 iqlusion
 - **svgtypes 0.15.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018 Yevhenii Reizner
 - **svgtypes 0.16.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018 Yevhenii Reizner
 - **swash 0.2.10**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2020 Chad Brokaw
@@ -2791,6 +2817,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **universal-hash 0.5.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2019-2020 RustCrypto Developers
 - **unscanny 0.1.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **unty 0.0.4**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2023 Bincode / Copyright (c) 2023 Bincode
+- **uppsala 0.12.4**：Copyright (c) 2026, Kushal Das
 - **url 2.5.9**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2013-2025 The rust-url developers
 - **usvg 0.45.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2017 the Resvg Authors
 - **usvg 0.46.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2017 the Resvg Authors
@@ -2832,7 +2859,9 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **writeable 0.6.4**：COPYRIGHT AND PERMISSION NOTICE / Copyright © 2020-2024 Unicode, Inc.
 - **wyz 0.5.1**：Copyright (c) 2018 myrrlyn (Alexander Payne)
 - **x509-cert 0.2.5**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021 The RustCrypto Project Developers
+- **x509-cert 0.3.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2025 The RustCrypto Project Developers
 - **x509-ocsp 0.2.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2024 The RustCrypto Project Developers
+- **x509-ocsp 0.3.0-rc.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2025 The RustCrypto Project Developers
 - **x509-parser 0.18.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2017 Pierre Chifflier
 - **xml 1.4.0**：Copyright (c) 2014 Vladimir Matveev
 - **xml-no-std 0.8.26**：Copyright (c) 2014 Vladimir Matveev
@@ -11270,6 +11299,34 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+### uppsala 0.12.4（BSD-2-Clause）
+
+```text
+Copyright (c) 2026, Kushal Das
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### writeable 0.6.4（Unicode-3.0）

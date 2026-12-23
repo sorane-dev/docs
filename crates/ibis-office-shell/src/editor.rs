@@ -715,6 +715,7 @@ pub struct BaseEditor {
     pub(crate) alert_xml_conflict_path: Option<std::path::PathBuf>,
     pub(crate) alert_can_reselect_file: bool,
     pub(crate) alert_pki: Option<crate::signature::PkiInspectionJob>,
+    pub(crate) alert_signature_trust_controls: bool,
     pub(crate) restore_access_notice: Option<SharedString>,
     /// A question with OK and キャンセル (title, message, what OK does), over the window (shell/dialog.rs `ask`).
     pub ask: Option<crate::dialog::PendingAsk>,
@@ -1772,6 +1773,7 @@ impl BaseEditor {
             alert_xml_conflict_path: None,
             alert_can_reselect_file: false,
             alert_pki: None,
+            alert_signature_trust_controls: false,
             restore_access_notice: None,
             ask: None,
             count_question: None,
@@ -3198,6 +3200,8 @@ impl BaseEditor {
                 crate::read_file::open_document_bytes(name.as_ref(), None, &data)
             };
             let triage_warning = crate::read_file::static_triage_warning(&data, extension);
+            let xml_signature_bytes = ibis_formats::xml_signature::has_xml_or_egov_signatures(&data)
+                .then(|| std::sync::Arc::new(data.clone()));
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
                     opened_import = editable_import;
@@ -3374,6 +3378,9 @@ impl BaseEditor {
                             Ok(presentation) => {
                                 this.load(presentation, name, window, cx);
                                 this.sensitivity_label = sensitivity_label;
+                                if let Some(bytes) = xml_signature_bytes {
+                                    this.note_official_xml_signatures(bytes);
+                                }
                                 if this.is_modify_locked() {
                                     this.ask_modify_password_to_unlock(window, cx);
                                 }
@@ -3502,6 +3509,9 @@ impl BaseEditor {
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
+                    if let Some(bytes) = xml_signature_bytes {
+                        this.note_official_xml_signatures(bytes);
+                    }
                     if !is_tmpl && !production_image && opened_import.is_none() && !sqlite_workbook_import && !read_only_preview {
                         this.web.local_file_handle = handle;
                     }
@@ -4418,6 +4428,9 @@ impl BaseEditor {
                         this.ai_dlp_override = false;
                     }
                     this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                    if let Some(bytes) = loaded.xml_signature_bytes {
+                        this.note_official_xml_signatures(bytes);
+                    }
                     if loaded.sensitivity_label.is_some() {
                         this.sensitivity_label = loaded.sensitivity_label;
                     }
@@ -8919,6 +8932,7 @@ impl BaseEditor {
                 alert_xml_conflict_path: _,
                 alert_can_reselect_file: _,
                 alert_pki: _,
+                alert_signature_trust_controls: _,
                 restore_access_notice: _,
                 ask: _,
                 count_question: _,

@@ -217,6 +217,15 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
     }
 
     crate::xmldsig::append_signature_markdown_with_checks(&mut md, &signatures, &signature_checks);
+    if !signatures.is_empty()
+        && let Ok(official) = crate::xml_signature::verify_official_document_signatures(
+            data,
+            &crate::xml_signature::OfflineTrustPolicy::default(),
+            1,
+        )
+    {
+        crate::xml_signature::append_official_signature_markdown(&mut md, &official);
+    }
 
     if !fields.is_empty() {
         md.push_str("\n## 記載項目一覧\n\n| パス | 値 |\n| --- | --- |\n");
@@ -289,6 +298,13 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         md.push_str("## 同梱ファイル一覧\n\n| ファイル名 | サイズ (bytes) |\n| --- | ---: |\n");
         for (name, size) in &entries {
             let _ = writeln!(md, "| `{}` | {} |", escape_md_cell(name), size);
+        }
+        if let Ok(official_zip) = crate::xml_signature::verify_official_document_signatures(
+            data,
+            &crate::xml_signature::OfflineTrustPolicy::default(),
+            1,
+        ) {
+            crate::xml_signature::append_official_signature_markdown(&mut md, &official_zip);
         }
         if !xsl_summaries.is_empty() {
             md.push_str("\n## 同梱スタイルシート (XSL)\n\n| ファイル | XSLT 版 | テンプレート数 |\n| --- | --- | ---: |\n");

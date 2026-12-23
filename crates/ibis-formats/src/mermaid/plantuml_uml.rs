@@ -2001,7 +2001,7 @@ Order *-- Item
 ```
 ";
         let pres = crate::markdown::read_markdown(md.as_bytes()).expect("read markdown");
-        // Sequence, Class, and Salt blocks render as SVG pictures via sorane-mark 0.10.2 (pure-Rust PlantUML).
+        // Sequence, Class, and Salt blocks render as SVG pictures via sorane-mark 0.10.3 (pure-Rust PlantUML).
         let svg_count = pres
             .media
             .iter()

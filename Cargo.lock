@@ -1255,6 +1255,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bergshamra-c14n"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33bafb8388f46ed2ed239e6a9bb725a04e59bba7609a29082fdae11e8bde9e6b"
+dependencies = [
+ "bergshamra-core",
+ "bergshamra-xml",
+ "memchr",
+ "rustc-hash 2.1.3",
+ "uppsala",
+]
+
+[[package]]
+name = "bergshamra-core"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b067dce436afc7765e4bf3812d4d59ffcb3d98463dee1360413ee5499d87e7ac"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "bergshamra-xml"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9215d855e3f93a0fc39da1e4d7e222eea15594ac37841016fef2ab941f6205e8"
+dependencies = [
+ "bergshamra-core",
+ "rustc-hash 2.1.3",
+ "uppsala",
+]
+
+[[package]]
 name = "biblatex"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2774,10 +2807,10 @@ dependencies = [
  "p256 0.14.0",
  "p384 0.14.0",
  "p521 0.14.1",
- "pkcs1",
+ "pkcs1 0.7.5",
  "pkcs8 0.10.2",
  "rand 0.8.8",
- "rsa",
+ "rsa 0.9.10",
  "serde",
  "sha2 0.11.0",
  "spki 0.7.3",
@@ -2978,6 +3011,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "certval"
+version = "0.2.0-rc.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "642279a0e440ac704922300f325a7c6a6148bf5c075001bc475a8a12b46a174b"
+dependencies = [
+ "base64ct",
+ "cfg-if",
+ "ciborium",
+ "cidr",
+ "cms 0.3.0-rc.2",
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "ecdsa 0.17.1",
+ "flagset",
+ "log",
+ "p256 0.14.0",
+ "p384 0.14.0",
+ "p521 0.14.1",
+ "pem-rfc7468 1.0.0",
+ "pkcs1 0.8.0",
+ "pkiprocmacros",
+ "readonly",
+ "rsa 0.10.0",
+ "serde",
+ "sha1 0.11.0",
+ "sha2 0.11.0",
+ "signature 3.0.0",
+ "spin 0.9.9",
+ "spki 0.8.1",
+ "subtle-encoding",
+ "x509-cert 0.3.2",
+ "x509-ocsp 0.3.0-rc.1",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3155,6 +3223,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cidr"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "579504560394e388085d0c080ea587dfa5c15f7e251b4d5247d1e1a61d1d6928"
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3292,7 +3366,19 @@ dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
  "spki 0.7.3",
- "x509-cert",
+ "x509-cert 0.2.5",
+]
+
+[[package]]
+name = "cms"
+version = "0.3.0-rc.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d089eddc8a5c984d82fcf1427367a6fa0d019d5af04b6e3197e86c8989533b8d"
+dependencies = [
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "spki 0.8.1",
+ "x509-cert 0.3.2",
 ]
 
 [[package]]
@@ -3921,6 +4007,7 @@ dependencies = [
  "hybrid-array",
  "num-traits",
  "rand_core 0.10.1",
+ "serdect 0.4.3",
  "subtle",
  "zeroize",
 ]
@@ -3944,6 +4031,16 @@ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "getrandom 0.4.4",
  "hybrid-array",
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "crypto-primes"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3633a51a39c69ebbaa4feaa694bd83d241e4093901c84a0963b19d9bb3f0cf8f"
+dependencies = [
+ "crypto-bigint 0.7.12",
  "rand_core 0.10.1",
 ]
 
@@ -5531,7 +5628,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
  "const-oid 0.9.6",
- "der_derive",
+ "der_derive 0.7.3",
  "flagset",
  "pem-rfc7468 0.7.0",
  "zeroize",
@@ -5544,6 +5641,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
 dependencies = [
  "const-oid 0.10.2",
+ "der_derive 0.8.0",
+ "flagset",
  "pem-rfc7468 1.0.0",
  "zeroize",
 ]
@@ -5567,6 +5666,17 @@ name = "der_derive"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8034092389675178f570469e6c3b0465d3d30b4505c294a6550db47f3c17ad18"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "der_derive"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59600e2c2d636fde9b65e99cc6445ac770c63d3628195ff39932b8d6d7409903"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10284,7 +10394,7 @@ dependencies = [
  "url",
  "wait-timeout",
  "wavedrom",
- "x509-cert",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]
@@ -10727,7 +10837,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "windows 0.61.3",
- "x509-cert",
+ "x509-cert 0.2.5",
  "zeroize",
 ]
 
@@ -10809,11 +10919,11 @@ dependencies = [
  "num-bigint 0.4.8",
  "p256 0.14.0",
  "p384 0.14.0",
- "rsa",
+ "rsa 0.9.10",
  "sha1 0.10.7",
  "sha2 0.10.9",
- "x509-cert",
- "x509-ocsp",
+ "x509-cert 0.2.5",
+ "x509-ocsp 0.2.1",
 ]
 
 [[package]]
@@ -10822,7 +10932,7 @@ version = "0.8.0"
 dependencies = [
  "aes 0.8.4",
  "cbc",
- "cms",
+ "cms 0.2.3",
  "der 0.7.10",
  "fn-dsa",
  "getrandom 0.2.17",
@@ -10837,15 +10947,15 @@ dependencies = [
  "p256 0.14.0",
  "p384 0.14.0",
  "roxmltree 0.21.1",
- "rsa",
+ "rsa 0.9.10",
  "rustls-pki-types",
  "rustls-webpki",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "skrifa 0.42.1",
  "slh-dsa",
- "x509-cert",
- "x509-ocsp",
+ "x509-cert 0.2.5",
+ "x509-ocsp 0.2.1",
 ]
 
 [[package]]
@@ -15041,7 +15151,7 @@ dependencies = [
  "rand 0.8.8",
  "replace_with",
  "ripemd",
- "rsa",
+ "rsa 0.9.10",
  "sha1 0.10.7",
  "sha1-checked",
  "sha2 0.10.9",
@@ -15290,6 +15400,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkcs1"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
+dependencies = [
+ "der 0.8.3",
+ "spki 0.8.1",
+]
+
+[[package]]
 name = "pkcs8"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15314,6 +15434,16 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "pkiprocmacros"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5df93c69801978b114a3e8f84e395bc72cee6666b26794adc799cfa4d95fc07"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "plain"
@@ -16413,6 +16543,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "readonly"
+version = "0.2.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67a77cd6f1a55ff3cb1969c2618f73107efaa6de1daf796ad60ce8f737ae97c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "reborrow"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16880,13 +17021,34 @@ dependencies = [
  "num-bigint-dig 0.8.6",
  "num-integer",
  "num-traits",
- "pkcs1",
+ "pkcs1 0.7.5",
  "pkcs8 0.10.2",
  "rand_core 0.6.4",
  "sha2 0.10.9",
  "signature 2.2.0",
  "spki 0.7.3",
  "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "rsa"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
+dependencies = [
+ "const-oid 0.10.2",
+ "crypto-bigint 0.7.12",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "digest 0.11.3",
+ "hmac 0.13.0",
+ "pkcs1 0.8.0",
+ "pkcs8 0.11.0",
+ "rand_core 0.10.1",
+ "sha2 0.11.0",
+ "signature 3.0.0",
+ "spki 0.8.1",
  "zeroize",
 ]
 
@@ -18514,14 +18676,14 @@ dependencies = [
  "base64 0.22.1",
  "ibis-ooxml",
  "roxmltree 0.21.1",
- "rsa",
+ "rsa 0.9.10",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sorane-format-kit",
  "sorane-http",
  "ua-cryptography-xml-c14n",
- "x509-cert",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]
@@ -18540,7 +18702,7 @@ version = "0.8.0"
 dependencies = [
  "ibis-ooxml",
  "roxmltree 0.21.1",
- "rsa",
+ "rsa 0.9.10",
  "serde",
  "sha2 0.10.9",
  "sorane-egov-filing",
@@ -18566,15 +18728,28 @@ dependencies = [
 
 [[package]]
 name = "sorane-gov-xml"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "417d6268a71bdaa72cb30dee0f99c32b418e4ed0c015dfb07a5e9c403370d2e8"
+checksum = "b053dd36357b677f2709d31ffaf09dfbedae185856dcca5905ec67ef09b057be"
 dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-xml",
+ "certval",
+ "cms 0.3.0-rc.2",
+ "der 0.8.3",
  "encoding_rs",
+ "hex",
+ "js-sys",
+ "miniz_oxide 0.8.9",
+ "percent-encoding",
  "roxmltree 0.21.1",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "sorane-mark",
+ "x509-cert 0.3.2",
 ]
 
 [[package]]
@@ -18603,20 +18778,20 @@ dependencies = [
  "libloading 0.8.9",
  "p256 0.14.0",
  "p384 0.14.0",
- "rsa",
+ "rsa 0.9.10",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "sorane-vc",
  "subtle",
- "x509-cert",
+ "x509-cert 0.2.5",
  "zeroize",
 ]
 
 [[package]]
 name = "sorane-mark"
-version = "0.10.2"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "049f3d5a1cde8665168fe6a783f2d6f634856f625fbda6210413008ca83e12f8"
+checksum = "00592d32327fe6fa403b865d4589c11e2838fc0c121161c34e73df905d73e547"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -18658,7 +18833,7 @@ dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.22.1",
  "chrono",
- "cms",
+ "cms 0.2.3",
  "der 0.7.10",
  "ed25519-dalek 2.2.0",
  "fn-dsa",
@@ -18673,7 +18848,7 @@ dependencies = [
  "pgp",
  "rand 0.8.8",
  "roxmltree 0.21.1",
- "rsa",
+ "rsa 0.9.10",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -18682,8 +18857,8 @@ dependencies = [
  "sorane-format-kit",
  "subtle",
  "tempfile",
- "x509-cert",
- "x509-ocsp",
+ "x509-cert 0.2.5",
+ "x509-ocsp 0.2.1",
 ]
 
 [[package]]
@@ -19099,6 +19274,12 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "subtle-encoding"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dcb1ed7b8330c5eed5441052651dd7a12c75e2ed88f2ec024ae1fa3a5e59945"
 
 [[package]]
 name = "sval"
@@ -21182,6 +21363,12 @@ name = "unty"
 version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
+
+[[package]]
+name = "uppsala"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2417c725c7329d4de9e12797a547afe764880b775adce7e23c9abdab993b363f"
 
 [[package]]
 name = "ureq"
@@ -23586,6 +23773,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "x509-cert"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f475459b263c01a885f4bae7ebff1d4a936bc24a82e0e96188e4c4c70b92704d"
+dependencies = [
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "spki 0.8.1",
+]
+
+[[package]]
 name = "x509-ocsp"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23594,7 +23792,19 @@ dependencies = [
  "const-oid 0.9.6",
  "der 0.7.10",
  "spki 0.7.3",
- "x509-cert",
+ "x509-cert 0.2.5",
+]
+
+[[package]]
+name = "x509-ocsp"
+version = "0.3.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9adad5e5ba07625d8c85ded0fcbc2bc20a7fc4d9f5db6fbde3141065e67befc"
+dependencies = [
+ "const-oid 0.10.2",
+ "der 0.8.3",
+ "spki 0.8.1",
+ "x509-cert 0.3.2",
 ]
 
 [[package]]

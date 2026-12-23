@@ -882,6 +882,23 @@ impl FormatEditor for PdfDocument {
         guard.signature_report_text()
     }
 
+    fn signature_report_with_policy(
+        editor: &BaseEditor,
+        policy: &ibis_formats::xml_signature::OfflineTrustPolicy,
+        now_unix_seconds: u64,
+    ) -> Option<String> {
+        let state = editor.format_state::<State>()?;
+        let mut guard = state.viewer.lock().expect("pdf viewer lock");
+        guard.signature_report_with_policy(policy, now_unix_seconds)
+    }
+
+    fn supports_offline_trust_verification(editor: &BaseEditor) -> bool {
+        editor
+            .format_state::<State>()
+            .and_then(|state| state.viewer.lock().ok().map(|v| v.has_pdf_signature_artifacts()))
+            .unwrap_or(false)
+    }
+
     fn signature_artifacts(editor: &BaseEditor) -> Option<ibis_office_shell::signature::PkiInspectionJob> {
         let viewer = editor.format_state::<State>()?.viewer.clone();
         if !viewer.lock().ok()?.has_pdf_signature_artifacts() {

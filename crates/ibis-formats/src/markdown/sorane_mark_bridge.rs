@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.10.2 + `sorane-gov-xml` 0.4.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.10.3 + `sorane-gov-xml` 0.5.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
@@ -1405,7 +1405,11 @@ fn plain_fence_cell(text: impl Into<String>, is_header: bool) -> FenceTableCell 
     }
 }
 
-fn gov_document_to_fence_blocks(lang: &str, doc: &GovDocument) -> FenceBlockDocument {
+fn gov_document_to_fence_blocks(
+    lang: &str,
+    doc: &GovDocument,
+    raw_xml: &[u8],
+) -> FenceBlockDocument {
     let mut blocks = Vec::new();
     let kind_label = doc.kind.label();
     let heading = if doc.title.trim().is_empty() {
@@ -1499,10 +1503,23 @@ fn gov_document_to_fence_blocks(lang: &str, doc: &GovDocument) -> FenceBlockDocu
     }
 
     if !doc.signatures.is_empty() {
+        let verified = crate::xml_signature::verify_official_document_signatures(
+            raw_xml,
+            &crate::xml_signature::OfflineTrustPolicy::default(),
+            1,
+        )
+        .ok();
+        let verified_sigs = match verified.as_ref() {
+            Some(crate::xml_signature::OfficialSignatureReport::StandaloneXml { signatures }) => {
+                signatures.as_slice()
+            }
+            _ => &[],
+        };
         let items = doc
             .signatures
             .iter()
-            .map(|sig| {
+            .enumerate()
+            .map(|(idx, sig)| {
                 let mut parts = Vec::new();
                 if let Some(cert) = sig.x509_cert.as_ref() {
                     if let Some(cn) = cert.subject_cn.as_deref() {
@@ -1517,17 +1534,33 @@ fn gov_document_to_fence_blocks(lang: &str, doc: &GovDocument) -> FenceBlockDocu
                 if let Some(ts) = sig.xades_signing_time.as_deref() {
                     parts.push(format!("署名時刻: {ts}"));
                 }
+                if let Some(v) = verified_sigs.get(idx) {
+                    let status = if v.integrity_matches() {
+                        "署名整合性: 一致"
+                    } else if matches!(
+                        v.signature_value,
+                        sorane_gov_xml::signature::SignatureCheck::Mismatch
+                    ) {
+                        "署名整合性: 不一致"
+                    } else {
+                        "署名整合性: 要確認"
+                    };
+                    parts.push(status.to_owned());
+                    if !v.timestamps.is_empty() {
+                        parts.push(format!("RFC 3161 タイムスタンプ: {} 件", v.timestamps.len()));
+                    }
+                }
                 if parts.is_empty() {
-                    parts.push("XMLDSig 署名要素あり（暗号検証未実施）".to_owned());
+                    parts.push("XMLDSig 署名要素あり".to_owned());
                 }
                 vec![FenceInline::Text {
-                    text: parts.join(" "),
+                    text: parts.join(" / "),
                 }]
             })
             .collect();
         blocks.push(FenceBlock::Callout {
             kind: "note".to_owned(),
-            title: Some(format!("電子署名メタデータ ({} 件)", doc.signatures.len())),
+            title: Some(format!("電子署名・タイムスタンプ ({} 件)", doc.signatures.len())),
             blocks: vec![FenceBlock::List {
                 ordered: false,
                 items,
@@ -1551,7 +1584,7 @@ pub(super) fn render_gov_xml_fence_blocks_for_docx(
     let doc = GovXmlRegistry::default_builtin()
         .inspect_for_fence(&lang, content.as_bytes())
         .ok()?;
-    let fence_doc = gov_document_to_fence_blocks(&lang, &doc);
+    let fence_doc = gov_document_to_fence_blocks(&lang, &doc, content.as_bytes());
     (!fence_doc.blocks.is_empty()).then_some(fence_doc)
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.10.2 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
+//! In-process LSP provider backed by `sorane-mark` 0.10.3 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
 //! plus host extension fence specs (`sorane-gov-xml`).
 //!
 //! Works identically on native desktop and WASM without spawning an external

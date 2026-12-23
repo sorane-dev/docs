@@ -32,6 +32,10 @@ pub struct SignatureState {
     pub save_acknowledged: bool,
     /// The same for an export (a PDF, an image, a copy in another format), which never carries the signatures.
     pub export_acknowledged: bool,
+    /// Raw bytes of a signed official XML / e-Gov ZIP / e-Tax document for on-demand offline verification.
+    pub official_xml_bytes: Option<std::sync::Arc<Vec<u8>>>,
+    /// User-selected offline trust anchors (bundled GPKI/LGPKI + custom certs/CRL/OCSP) shared by XML and PDF.
+    pub offline_trust: ibis_formats::xml_signature::OfflineTrustPolicy,
 }
 
 /// What is about to be written.
@@ -105,6 +109,14 @@ impl BaseEditor {
         };
     }
 
+    /// Remember raw bytes for a signed official XML / e-Gov ZIP / e-Tax document so the DigitalSignature InfoBar
+    /// and offline verification dialog (`sorane-gov-xml` 0.5.0) are enabled identically to PDF/OOXML.
+    pub(crate) fn note_official_xml_signatures(&mut self, bytes: std::sync::Arc<Vec<u8>>) {
+        self.signature.present = true;
+        self.signature.malformed = false;
+        self.signature.official_xml_bytes = Some(bytes);
+    }
+
     /// Before writing the file: if it is signed and what is written would not carry valid signatures, ask (OK or キャンセル) and
     /// return true; the caller stops, and `again` runs the same action once OK is answered (the question is not asked twice for the
     /// file). Returns false when there is nothing to ask. Every way of writing the document starts here.
@@ -116,6 +128,7 @@ impl BaseEditor {
         again: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> bool {
         let needed = self.signature.present
+            && self.signature.official_xml_bytes.is_none()
             && match way {
                 SignatureWay::Save => !self.signature.save_acknowledged && self.is_dirty(),
                 SignatureWay::Export => !self.signature.export_acknowledged,
@@ -156,7 +169,10 @@ impl BaseEditor {
     /// takes them out too): the file was edited, or `always` (an export, or a save into another kind of file). Returns the bytes and
     /// whether the signatures were taken out. An unedited save keeps them (the file is the original, so they still agree).
     pub(crate) fn without_signatures(&self, bytes: Vec<u8>, always: bool) -> (Vec<u8>, bool) {
-        if !self.signature.present || !(always || self.is_dirty()) {
+        if !self.signature.present
+            || self.signature.official_xml_bytes.is_some()
+            || !(always || self.is_dirty())
+        {
             return (bytes, false);
         }
         match ibis_formats::ibis_ooxml::signature::strip_bytes(&bytes) {
@@ -174,13 +190,43 @@ impl BaseEditor {
     /// The information bar's button: look at the signatures of the file as opened, and show the result.
     // limit-ok: sized by data already in memory (the input's own length), not by a number read from a file
     pub fn show_signature_report(&mut self, cx: &mut Context<Self>) {
-        // A viewer of a PDF, XPS or OFD words its own report (its signatures are not an Open Packaging package).
-        if let Some(report) = with_format!(self, signature_report(self)) {
-            let job = with_format!(self, signature_artifacts(self));
-            self.show_alert(text("shell.signature.report.title"), report.into(), cx);
-            self.alert_pki = job;
+        let now_secs = (crate::clock::unix_millis() / 1000).max(1);
+
+        // 1. Signed official XML / e-Gov ZIP / e-Tax document verified via sorane-gov-xml 0.5.0.
+        if let Some(bytes) = self.signature.official_xml_bytes.clone() {
+            let policy = self.signature.offline_trust.clone();
+            let message = match ibis_formats::xml_signature::verify_official_document_signatures(
+                &bytes, &policy, now_secs,
+            ) {
+                Ok(report) => {
+                    ibis_formats::xml_signature::format_official_signature_report_text(&report, &policy)
+                }
+                Err(err) => err,
+            };
+            self.show_alert(text("shell.signature.report.title"), message.into(), cx);
+            self.alert_signature_trust_controls = true;
+            let cert_bytes = bytes.clone();
+            let artifacts = ibis_formats::xml_signature::extract_embedded_xml_certificates(&cert_bytes);
+            if !artifacts.is_empty() {
+                self.alert_pki = Some(Box::new(move || ibis_formats::pki::inspect_artifacts(artifacts)));
+            }
+            cx.notify();
             return;
         }
+
+        // 2. A viewer of a PDF, XPS or OFD words its own report (its signatures are not an Open Packaging package).
+        let policy = self.signature.offline_trust.clone();
+        if let Some(report) = with_format!(self, signature_report_with_policy(self, &policy, now_secs)) {
+            let job = with_format!(self, signature_artifacts(self));
+            let trust_controls = with_format!(self, supports_offline_trust_verification(self));
+            self.show_alert(text("shell.signature.report.title"), report.into(), cx);
+            self.alert_pki = job;
+            self.alert_signature_trust_controls = trust_controls;
+            cx.notify();
+            return;
+        }
+
+        // 3. OOXML package signatures (.docx / .xlsx / .pptx).
         let Some(source) = self.source.clone() else { return };
         let inspection = source.inspect_signatures();
         // The report is shown at once with the certificates "being checked"; the system's judgment (it may fetch revocation lists,
@@ -223,6 +269,114 @@ impl BaseEditor {
             .ok();
         })
         .detach();
+    }
+
+    /// Toggle bundled Japanese public-document root CA anchors (GPKI/LGPKI) and re-run offline verification.
+    pub(crate) fn toggle_gpki_trust_anchors(&mut self, cx: &mut Context<Self>) {
+        self.signature.offline_trust.use_jp_public_anchors =
+            !self.signature.offline_trust.use_jp_public_anchors;
+        self.show_signature_report(cx);
+    }
+
+    /// Clear user-attached certificates, CRLs, and OCSP responses and re-run offline verification.
+    pub(crate) fn clear_offline_trust_inputs(&mut self, cx: &mut Context<Self>) {
+        self.signature.offline_trust.clear_custom();
+        self.show_signature_report(cx);
+    }
+
+    /// Pick local certificate (`.cer`/`.crt`/`.der`/`.pem`), CRL (`.crl`), or OCSP (`.ocsp`/`.ors`) files
+    /// and re-run offline signature verification for the open XML/e-Gov ZIP or PDF document.
+    pub(crate) fn pick_offline_trust_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                filters: Vec::new(),
+                multiple: true,
+                prompt: Some("証明書・CRL・OCSP を選択".into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let loaded: Vec<(String, Result<Vec<u8>, String>)> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        paths
+                            .into_iter()
+                            .take(32)
+                            .map(|path| {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("trust.der")
+                                    .to_owned();
+                                let res = std::fs::read(&path).map_err(|e| format!("{name}: {e}"));
+                                (name, res)
+                            })
+                            .collect()
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.apply_picked_offline_trust_files(loaded, cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = window;
+            cx.spawn(async move |this, cx| {
+                let Ok(files) = crate::web::pick_files(".cer,.crt,.der,.pem,.crl,.ocsp,.ors").await else {
+                    return;
+                };
+                let loaded = files
+                    .into_iter()
+                    .take(32)
+                    .map(|(name, bytes)| (name, Ok(bytes)))
+                    .collect();
+                this.update(cx, |this, cx| {
+                    this.apply_picked_offline_trust_files(loaded, cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn apply_picked_offline_trust_files(
+        &mut self,
+        files: Vec<(String, Result<Vec<u8>, String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut errors = Vec::new();
+        let mut added = ibis_formats::xml_signature::TrustImportSummary::default();
+        for (name, res) in files {
+            match res.and_then(|bytes| self.signature.offline_trust.add_file(&name, &bytes)) {
+                Ok(s) => {
+                    added.anchors += s.anchors;
+                    added.intermediates += s.intermediates;
+                    added.crls += s.crls;
+                    added.ocsp_responses += s.ocsp_responses;
+                }
+                Err(err) => errors.push(err),
+            }
+        }
+        if !errors.is_empty() {
+            self.set_status(errors.join(" / "), cx);
+        } else {
+            let total = added.anchors + added.intermediates + added.crls + added.ocsp_responses;
+            if total > 0 {
+                self.set_status(
+                    format!(
+                        "オフライン検証資料を追加しました（ルート {} / 中間 {} / CRL {} / OCSP {}）",
+                        added.anchors, added.intermediates, added.crls, added.ocsp_responses
+                    ),
+                    cx,
+                );
+            }
+        }
+        self.show_signature_report(cx);
     }
 
     pub(crate) fn open_signature_artifacts(&mut self, cx: &mut Context<Self>) {

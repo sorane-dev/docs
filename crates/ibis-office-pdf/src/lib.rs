@@ -131,6 +131,28 @@ fn timestamp_line(timestamp: &TimestampEvidence) -> String {
     }
 }
 
+fn format_pdf_cert_trust(trust: ibis_pdf::signature::CertificateTrust) -> &'static str {
+    use ibis_pdf::signature::CertificateTrust;
+    match trust {
+        CertificateTrust::NotChecked => "未評価",
+        CertificateTrust::Trusted => "信頼済み（指定ルートCAに到達）",
+        CertificateTrust::Untrusted => "未信頼（指定ルートCAに未到達）",
+        CertificateTrust::TimeInvalid => "有効期間外",
+        CertificateTrust::Invalid => "証明書検証失敗",
+        CertificateTrust::Unsupported => "未対応アルゴリズム/形式",
+    }
+}
+
+fn format_pdf_revocation(status: ibis_pdf::signature::RevocationStatus) -> &'static str {
+    use ibis_pdf::signature::RevocationStatus;
+    match status {
+        RevocationStatus::NotChecked => "未実施",
+        RevocationStatus::Unknown => "不明（DSS 証跡不足）",
+        RevocationStatus::Good => "有効 (Good)",
+        RevocationStatus::Revoked => "失効済み (Revoked)",
+    }
+}
+
 impl PdfViewerState {
     /// Empty viewer state used as a non-panicking placeholder while loading.
     pub fn empty() -> Self {
@@ -379,6 +401,74 @@ impl PdfViewerState {
             _ => return None,
         }
         Some(lines.join("\n"))
+    }
+
+    /// Re-evaluate PDF signatures with caller-supplied offline trust anchors (e.g. GPKI/LGPKI or custom roots)
+    /// and format the report including certificate path and revocation evidence when anchors are active.
+    pub fn signature_report_with_policy(
+        &mut self,
+        policy: &ibis_formats::xml_signature::OfflineTrustPolicy,
+        now_unix_seconds: u64,
+    ) -> Option<String> {
+        if let ViewerSource::Pdf(pdf) = &self.source
+            && !self.signatures.is_empty()
+        {
+            let anchors = policy.effective_trust_anchors();
+            let eval_time = if anchors.is_empty() {
+                None
+            } else {
+                Some(policy.verification_time_unix_seconds.unwrap_or(now_unix_seconds).max(1))
+            };
+            if let Ok(mut guard) = pdf.lock()
+                && let Ok(inspection) = inspect_signature_evidence(&mut guard, &anchors, eval_time)
+            {
+                self.signatures = inspection.signatures;
+                self.dss = inspection.dss;
+            }
+            if !anchors.is_empty() {
+                let mut report = format!("オフライン信頼検証設定：{}\n\n", policy.describe_ja());
+                if let Some(base) = self.signature_report_text() {
+                    report.push_str(&base);
+                }
+                let mut trust_lines = Vec::new();
+                for (i, record) in self.signatures.iter().enumerate() {
+                    if let ibis_pdf::signature::CmsInspection::Signers(signers) = &record.cms {
+                        for (si, signer) in signers.iter().enumerate() {
+                            trust_lines.push(format!(
+                                "署名 {} ({}) · 署名者 {}：証明書パス = {} / 失効(DSS) = {}",
+                                i + 1,
+                                record.field_name,
+                                si + 1,
+                                format_pdf_cert_trust(signer.evidence.trust),
+                                format_pdf_revocation(signer.evidence.revocation),
+                            ));
+                            if let Some(ts) = &signer.timestamp {
+                                trust_lines.push(format!(
+                                    "　署名タイムスタンプ TSA：証明書パス = {} / 失効(DSS) = {}",
+                                    format_pdf_cert_trust(ts.certificate.trust),
+                                    format_pdf_revocation(ts.certificate.revocation),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(ts) = &record.document_timestamp {
+                        trust_lines.push(format!(
+                            "署名 {} ({}) 文書タイムスタンプ TSA：証明書パス = {} / 失効(DSS) = {}",
+                            i + 1,
+                            record.field_name,
+                            format_pdf_cert_trust(ts.certificate.trust),
+                            format_pdf_revocation(ts.certificate.revocation),
+                        ));
+                    }
+                }
+                if !trust_lines.is_empty() {
+                    report.push_str("\n\n【オフライン証明書パス・失効検証結果】\n");
+                    report.push_str(&trust_lines.join("\n"));
+                }
+                return Some(report);
+            }
+        }
+        self.signature_report_text()
     }
 
     pub(crate) fn has_pdf_signature_artifacts(&self) -> bool {
