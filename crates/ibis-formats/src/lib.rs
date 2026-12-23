@@ -710,10 +710,28 @@ pub fn read_docx(data: &[u8]) -> Result<Presentation, Error> {
     docx::read(data)
 }
 
-/// Materialize the worksheet contents of a freshly imported model as an
-/// editable XLSX document. Assemble against the blank package's slide IDs,
-/// rather than presenting foreign slide IDs as edits to an existing workbook.
-pub fn open_imported_workbook(imported: &Presentation) -> Result<Opened, Error> {
+fn sanitize_xlsx_cell_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut utf16_len = 0usize;
+    for ch in raw.chars() {
+        let code = ch as u32;
+        if code <= 0x08 || code == 0x0B || code == 0x0C || (0x0E..=0x1F).contains(&code) {
+            continue;
+        }
+        let unit_len = ch.len_utf16();
+        if utf16_len + unit_len > 32_767 {
+            break;
+        }
+        out.push(ch);
+        utf16_len += unit_len;
+    }
+    out
+}
+
+/// Serialize the worksheet contents of a freshly imported model as XLSX bytes.
+/// Assembles against the blank package's slide IDs rather than presenting foreign
+/// slide IDs as edits to an existing workbook.
+pub fn save_imported_workbook_xlsx(imported: &Presentation) -> Result<Vec<u8>, Error> {
     let workbook = imported.workbook.as_ref()
         .ok_or_else(|| Error::new("Missing imported workbook"))?;
     let sheets = workbook.sheets.iter().map(|tab| {
@@ -733,7 +751,14 @@ pub fn open_imported_workbook(imported: &Presentation) -> Result<Opened, Error> 
             ibis_doc_model::ShapeKind::Sheet(sheet) => Some(std::sync::Arc::make_mut(sheet)),
             _ => None,
         }).ok_or_else(|| Error::new("Missing XLSX worksheet"))?;
-        target.cells = source.cells.clone();
+        let mut cells = source.cells.clone();
+        for cell in &mut cells {
+            cell.text = sanitize_xlsx_cell_text(&cell.text);
+            if let ibis_doc_model::CellValue::Text(t) = &mut cell.value {
+                *t = sanitize_xlsx_cell_text(t);
+            }
+        }
+        target.cells = cells;
         target.styles = source.styles.clone();
         // Keep XLSX defaults and write widths explicitly rather than
         // treating an imported default as an unsavable settings edit.
@@ -743,7 +768,14 @@ pub fn open_imported_workbook(imported: &Presentation) -> Result<Opened, Error> 
         target.rows.clone_from(&source.rows);
         target.frozen = source.frozen;
     }
-    let xlsx = assembled.source.save(&assembled.presentation, SaveOptions::default())?;
+    assembled.source.save(&assembled.presentation, SaveOptions::default())
+}
+
+/// Materialize the worksheet contents of a freshly imported model as an
+/// editable XLSX document. Assemble against the blank package's slide IDs,
+/// rather than presenting foreign slide IDs as edits to an existing workbook.
+pub fn open_imported_workbook(imported: &Presentation) -> Result<Opened, Error> {
+    let xlsx = save_imported_workbook_xlsx(imported)?;
     open(xlsx)
 }
 
@@ -896,3 +928,58 @@ pub use sorane_pki::openpgp_certificate;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use sorane_pki::openpgp_envelope;
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+mod save_imported_workbook_tests {
+    use super::*;
+    use ibis_doc_model::query::{db_to_workbook, sqlite_execute};
+
+    #[test]
+    fn save_imported_workbook_xlsx_exports_multi_sheet_sqlite_workbook() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_path = std::env::temp_dir().join(format!("ibis_save_imp_wb_{nanos}.sqlite"));
+        let _ = std::fs::remove_file(&db_path);
+        sqlite_execute(
+            &db_path,
+            &[
+                ("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)", &[]),
+                ("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)", &[]),
+                ("INSERT INTO users (id, name) VALUES (1, 'Alice')", &[]),
+                ("INSERT INTO notes (id, body) VALUES (1, 'hello\u{0007}world')", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let (pres, _) = db_to_workbook(&db_path, 100).unwrap();
+        let xlsx_bytes = save_imported_workbook_xlsx(&pres).unwrap();
+        let reopened = read_xlsx(&xlsx_bytes).unwrap();
+        let wb = reopened.workbook.as_ref().unwrap();
+        let names: Vec<&str> = wb.sheets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["_Schema", "notes", "users"]);
+
+        let notes_slide_id = wb.sheets.iter().find(|s| s.name == "notes").unwrap().slide.unwrap();
+        let notes_slide = reopened.slides.iter().find(|s| s.id == notes_slide_id).unwrap();
+        let notes_sheet = ibis_doc_model::sheet_calc::sheet_of_slide(notes_slide).unwrap();
+        let body = notes_sheet
+            .cells
+            .iter()
+            .find(|c| c.row == 1 && c.column == 1)
+            .unwrap();
+        assert_eq!(body.text, "helloworld");
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn sanitize_xlsx_cell_text_strips_controls_and_caps_utf16_without_splitting_surrogates() {
+        assert_eq!(sanitize_xlsx_cell_text("a\u{0000}b\u{000B}c\td\ne"), "abc\td\ne");
+        let long = "😀".repeat(20_000);
+        let sanitized = sanitize_xlsx_cell_text(&long);
+        assert!(sanitized.encode_utf16().count() <= 32_767);
+        assert_eq!(sanitized.encode_utf16().count() % 2, 0);
+    }
+}

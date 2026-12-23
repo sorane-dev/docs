@@ -106,6 +106,7 @@ fn unique_sheet_name(raw: &str, used: &mut HashSet<String>) -> String {
         })
         .collect::<String>()
         .trim()
+        .trim_matches('\'')
         .to_string();
     let base = if cleaned.is_empty() {
         "Table".to_string()

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self' data: blob:; object-src 'none'; base-uri 'self'">
   <title>MDBXアプリ | soraneDocs</title>
   <link rel="stylesheet" href="app.css">
   <script type="module" src="app.mjs"></script>
@@ -12,6 +12,8 @@
   <header>
     <a href="../">soraneDocs</a>
     <div class="actions">
+      <button id="toggle-mode" type="button" hidden>フォームアプリ</button>
+      <label class="file" id="font-label" hidden>フォント読込<input id="font-file" type="file" accept=".ttf,.otf,.ttc,.woff2" multiple></label>
       <label class="file">MDBXを開く<input id="file" type="file" accept=".mdbx"></label>
       <button id="export" disabled>MDBXを保存</button>
     </div>
@@ -19,6 +21,31 @@
   <main>
     <h1 id="title">MDBXアプリ</h1>
     <p id="status" role="status">読み込み中…</p>
+    <div id="app-workspace" hidden>
+      <div class="app-toolbar">
+        <nav id="open-forms" aria-label="開いているフォーム"></nav>
+        <div class="app-launcher">
+          <select id="form-picker" aria-label="フォームを開く"></select>
+          <button id="open-form-btn" type="button">開く</button>
+        </div>
+      </div>
+      <section class="panel" id="form-stage">
+        <div class="section-head">
+          <h2 id="active-form-title"></h2>
+          <div class="rec-nav" id="rec-nav" hidden>
+            <button id="rec-first" type="button" title="先頭">|&lt;</button>
+            <button id="rec-prev" type="button" title="前へ">&lt;</button>
+            <span id="rec-pos">0 / 0</span>
+            <button id="rec-next" type="button" title="次へ">&gt;</button>
+            <button id="rec-last" type="button" title="末尾">&gt;|</button>
+          </div>
+          <button id="close-form-btn" type="button">閉じる</button>
+        </div>
+        <div id="form-canvas-wrap" class="form-canvas-wrap">
+          <div id="form-canvas" class="form-canvas"></div>
+        </div>
+      </section>
+    </div>
     <div id="workspace" hidden>
       <nav id="tables" aria-label="テーブル"></nav>
       <section class="panel" aria-labelledby="table-title">

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { AccessRuntime, bgrToCssColor } from './access-runtime.mjs';
+
 const byId = id => document.getElementById(id);
 const worker = new Worker('./db-worker.mjs', { type: 'module' });
 const pending = new Map();
+const PACKAGE_LIMIT = 64 * 1024 * 1024;
 let sequence = 0;
 let workerError;
 let tables = [];
@@ -13,6 +16,10 @@ let offset = 0;
 let filename;
 let busy = false;
 let searchTimer;
+let runtime = null;
+let appMode = false;
+let currentDesign = null;
+let currentStartupForm = null;
 
 worker.onmessage = ({ data }) => {
   const entry = pending.get(data.id);
@@ -42,6 +49,9 @@ function node(tag, text) {
   if (text !== undefined) element.textContent = text;
   return element;
 }
+
+// ---------- Table / CRUD Workspace (default for orders.mdbx) ----------
+
 function renderForm(row) {
   editing = row;
   byId('form-title').textContent = selected.caption;
@@ -125,6 +135,233 @@ async function requery(reset = true) {
   byId('next').disabled = !listing.more;
   if (reset) renderForm();
 }
+
+// ---------- Form App Workspace (AccessRuntime) ----------
+
+function applyControlStyle(el, layout, styleOverride = {}) {
+  const left = typeof layout.left_px === 'number' ? layout.left_px : 8;
+  const top = typeof layout.top_px === 'number' ? layout.top_px : 8;
+  const width = typeof layout.width_px === 'number' && layout.width_px > 0 ? layout.width_px : null;
+  const height = typeof layout.height_px === 'number' && layout.height_px > 0 ? layout.height_px : null;
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+  if (width !== null) el.style.width = `${width}px`;
+  if (height !== null) el.style.height = `${height}px`;
+  const fontName = styleOverride.fontName ?? layout.font_name;
+  if (fontName) el.style.fontFamily = `"${String(fontName).replaceAll('"', '')}", system-ui, sans-serif`;
+  const fontSize = styleOverride.fontSize ?? layout.font_size;
+  if (typeof fontSize === 'number' && fontSize > 0) el.style.fontSize = `${fontSize}pt`;
+  if (layout.font_bold) el.style.fontWeight = '700';
+  const fore = bgrToCssColor(styleOverride.foreColor ?? layout.fore_color);
+  if (fore) el.style.color = fore;
+  const back = bgrToCssColor(styleOverride.backColor ?? layout.back_color);
+  if (back) el.style.backgroundColor = back;
+}
+
+function renderActiveForm() {
+  if (!runtime) return;
+  const openTabs = byId('open-forms');
+  const active = runtime.getActiveForm();
+  openTabs.replaceChildren(...runtime.openForms.map(f => {
+    const btn = node('button', f.formDef.layout?.caption || f.name);
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed', String(active?.name === f.name));
+    btn.onclick = () => {
+      runtime.activeFormName = f.name;
+      renderActiveForm();
+    };
+    return btn;
+  }));
+
+  const canvas = byId('form-canvas');
+  if (!active) {
+    byId('active-form-title').textContent = 'フォームを選択してください';
+    byId('rec-nav').hidden = true;
+    byId('close-form-btn').disabled = true;
+    canvas.style.width = '400px';
+    canvas.style.height = '180px';
+    canvas.replaceChildren(node('p', '開いているフォームはありません。右上のドロップダウンから開いてください。'));
+    return;
+  }
+
+  byId('close-form-btn').disabled = false;
+  byId('active-form-title').textContent = active.formDef.layout?.caption || active.name;
+  const hasRecords = active.records.length > 0;
+  byId('rec-nav').hidden = !hasRecords;
+  if (hasRecords) {
+    byId('rec-pos').textContent = `${active.recordIndex + 1} / ${active.totalRecords}`;
+    byId('rec-first').disabled = active.recordIndex <= 0;
+    byId('rec-prev').disabled = active.recordIndex <= 0;
+    byId('rec-next').disabled = active.recordIndex >= active.records.length - 1;
+    byId('rec-last').disabled = active.recordIndex >= active.records.length - 1;
+  }
+
+  const controls = active.formDef.controls ?? [];
+  const defaultView = Number(active.formDef.layout?.default_view ?? 0);
+  const sectionOffsets = new Map();
+  let yCursor = 0;
+  for (const c of controls) {
+    const ty = String(c.type ?? '').toLowerCase();
+    if (['formheader', 'detail', 'formfooter', 'pageheader', 'pagefooter'].includes(ty)) {
+      sectionOffsets.set(ty, yCursor);
+      const h = typeof c.layout?.height_px === 'number' ? c.layout.height_px : 0;
+      if (ty === 'detail' && c.layout?.back_color != null) {
+        const bg = bgrToCssColor(c.layout.back_color);
+        if (bg) canvas.style.backgroundColor = bg;
+      }
+      yCursor += h;
+    }
+  }
+  if (!sectionOffsets.size) canvas.style.backgroundColor = '';
+
+  const nodes = [];
+  let maxW = Number(active.formDef.layout?.width_px) || 640;
+  let maxH = Math.max(240, yCursor || 280);
+
+  for (const c of controls) {
+    const ty = String(c.type ?? '').toLowerCase();
+    if (['formheader', 'detail', 'formfooter', 'pageheader', 'pagefooter'].includes(ty)) continue;
+    const layout = c.layout ?? {};
+    const override = active.styles.get(c.name.toLowerCase()) ?? {};
+    const visible = override.visible ?? layout.visible;
+    if (visible === false) continue;
+
+    let el = null;
+    if (ty === 'label') {
+      el = node('div', override.caption ?? layout.caption ?? '');
+      el.className = 'ac-ctrl ac-label';
+    } else if (ty === 'commandbutton') {
+      el = node('button', override.caption ?? layout.caption ?? c.name);
+      el.type = 'button';
+      el.className = 'ac-ctrl ac-btn';
+      el.disabled = (override.enabled ?? layout.enabled) === false;
+      el.onclick = () => run(() => runtime.fireControlEvent(active.name, c.name, 'OnClick'));
+    } else if (ty === 'textbox' || ty === 'combobox') {
+      el = node('input');
+      el.type = 'text';
+      el.className = 'ac-ctrl ac-input';
+      el.setAttribute('data-control', c.name);
+      el.setAttribute('aria-label', layout.caption || layout.control_source || c.name);
+      const val = runtime.getControlValue(active, c.name);
+      el.value = val === null || val === undefined ? '' : String(val);
+      el.disabled = (override.enabled ?? layout.enabled) === false;
+      el.readOnly = Boolean(layout.locked);
+      el.oninput = () => {
+        runtime.setControlValue(active, c.name, el.value);
+      };
+      el.onfocus = () => {
+        runtime.activeControlName = c.name;
+      };
+      if (layout.events?.AfterUpdate || c.named_properties?.AfterUpdate) {
+        el.onchange = () => run(() => runtime.fireControlEvent(active.name, c.name, 'AfterUpdate'));
+      }
+      if (layout.events?.OnClick || c.named_properties?.OnClick) {
+        el.classList.add('ac-clickable');
+        el.onclick = () => run(() => runtime.fireControlEvent(active.name, c.name, 'OnClick'));
+      }
+    } else if (ty === 'line') {
+      el = node('div');
+      el.className = 'ac-ctrl ac-line';
+    } else if (ty === 'rectangle') {
+      el = node('div');
+      el.className = 'ac-ctrl ac-rect';
+    } else {
+      continue;
+    }
+
+    applyControlStyle(el, layout, override);
+    const right = (Number(layout.left_px) || 0) + (Number(layout.width_px) || 120);
+    const bottom = (Number(layout.top_px) || 0) + (Number(layout.height_px) || 28);
+    if (right + 16 > maxW) maxW = right + 16;
+    if (bottom + 16 > maxH) maxH = bottom + 16;
+    nodes.push(el);
+  }
+
+  canvas.style.width = `${Math.ceil(maxW)}px`;
+  canvas.style.height = `${Math.ceil(maxH)}px`;
+  canvas.replaceChildren(...nodes);
+
+  // Continuous form record list underneath the canvas
+  const existingCont = byId('form-canvas-wrap').querySelector('.ac-continuous');
+  if (existingCont) existingCont.remove();
+  if (defaultView === 1 && hasRecords) {
+    const wrap = node('div');
+    wrap.className = 'data ac-continuous';
+    const tbl = node('table');
+    const thead = node('thead');
+    const hr = node('tr');
+    const showCols = active.columns.slice(0, 10);
+    for (const col of showCols) hr.append(node('th', col));
+    thead.append(hr);
+    const tbody = node('tbody');
+    active.records.forEach((row, idx) => {
+      const tr = node('tr');
+      if (idx === active.recordIndex) tr.className = 'ac-active-row';
+      for (const col of showCols) {
+        const v = row[col];
+        tr.append(node('td', v === null || v === undefined ? '' : String(v)));
+      }
+      tr.onclick = () => run(() => runtime.gotoRecord(active, idx));
+      tbody.append(tr);
+    });
+    tbl.append(thead, tbody);
+    wrap.append(tbl);
+    byId('form-canvas-wrap').append(wrap);
+  }
+}
+
+function setMode(useApp) {
+  appMode = useApp;
+  byId('app-workspace').hidden = !useApp;
+  byId('workspace').hidden = useApp;
+  byId('toggle-mode').textContent = useApp ? 'テーブル一覧' : 'フォームアプリ';
+  if (useApp) renderActiveForm();
+}
+
+function initAccessRuntime(design) {
+  const formDefs = (design?.forms ?? []).filter(f => f?.object_type === 'Form' || !f?.object_type);
+  if (!formDefs.length) {
+    runtime = null;
+    byId('toggle-mode').hidden = true;
+    byId('font-label').hidden = true;
+    return false;
+  }
+  runtime = new AccessRuntime({
+    design,
+    dbBridge: {
+      queryRecords: (sourceName, whereSql, params, limit, off) =>
+        query('querySource', { sourceName, whereSql, params, limit, offset: off }),
+      execSql: (sql, params) => query('execSql', { sql, params }),
+      dlookup: (expr, domain, criteria) => query('dlookup', { expr, domain, criteria }),
+      dcount: (expr, domain, criteria) => query('dcount', { expr, domain, criteria }),
+    },
+    uiBridge: {
+      onStateChange: () => { if (appMode) renderActiveForm(); },
+      onMessage: msg => status(msg),
+      onCopy: async text => {
+        try {
+          await navigator.clipboard.writeText(text);
+          status(`コピーしました: ${text}`);
+        } catch {
+          status(`コピー対象: ${text}`);
+        }
+      },
+      onFocus: (_formName, ctrlName) => {
+        const target = byId('form-canvas').querySelector(`[data-control="${CSS.escape(ctrlName)}"]`);
+        target?.focus();
+      },
+    },
+  });
+  byId('form-picker').replaceChildren(...formDefs.map(f => {
+    const opt = node('option', f.layout?.caption ? `${f.name}（${f.layout.caption}）` : f.name);
+    opt.value = f.name;
+    return opt;
+  }));
+  byId('toggle-mode').hidden = false;
+  byId('font-label').hidden = false;
+  return true;
+}
+
 async function run(action) {
   if (busy) return;
   busy = true;
@@ -147,6 +384,8 @@ async function open(bytes, name) {
   const result = await query('open', { bytes }, [bytes]);
   filename = name;
   tables = result.tables;
+  currentDesign = result.design ?? null;
+  currentStartupForm = result.startupForm ?? null;
   byId('title').textContent = result.title ?? name;
   byId('tables').replaceChildren(...tables.map(table => {
     const button = node('button', table.name);
@@ -154,15 +393,63 @@ async function open(bytes, name) {
     return button;
   }));
   await openForm(tables.find(table => table.caption !== table.name) ?? tables[0]);
-  byId('workspace').hidden = false;
+  const hasApp = initAccessRuntime(currentDesign);
   byId('export').disabled = false;
-  status('変更はこのブラウザーに保存されます。');
+  if (hasApp && currentStartupForm) {
+    setMode(true);
+    await runtime.openForm(currentStartupForm);
+    status('フォームアプリを起動しました。');
+  } else {
+    setMode(false);
+    status('変更はこのブラウザーに保存されます。');
+  }
 }
+
+byId('toggle-mode').onclick = () => run(async () => {
+  if (!runtime) return;
+  if (!appMode) {
+    setMode(true);
+    if (!runtime.openForms.length) {
+      await runtime.openForm(currentStartupForm ?? byId('form-picker').value);
+    }
+  } else {
+    setMode(false);
+  }
+});
+byId('open-form-btn').onclick = () => run(async () => {
+  const target = byId('form-picker').value;
+  if (runtime && target) await runtime.openForm(target);
+});
+byId('close-form-btn').onclick = () => run(async () => {
+  if (runtime) await runtime.closeForm();
+});
+byId('rec-first').onclick = () => run(() => runtime?.gotoRecord(runtime.getActiveForm(), 'first'));
+byId('rec-prev').onclick = () => run(() => runtime?.gotoRecord(runtime.getActiveForm(), 'prev'));
+byId('rec-next').onclick = () => run(() => runtime?.gotoRecord(runtime.getActiveForm(), 'next'));
+byId('rec-last').onclick = () => run(() => runtime?.gotoRecord(runtime.getActiveForm(), 'last'));
+
+byId('font-file').onchange = event => run(async () => {
+  const files = [...(event.target.files ?? [])];
+  event.target.value = '';
+  const loaded = [];
+  for (const file of files) {
+    const family = file.name.replace(/\.(ttf|otf|ttc|woff2)$/i, '');
+    const face = new FontFace(family, await file.arrayBuffer());
+    await face.load();
+    document.fonts.add(face);
+    loaded.push(family);
+  }
+  if (loaded.length) {
+    status(`フォントを読み込みました: ${loaded.join(', ')}`);
+    if (appMode) renderActiveForm();
+  }
+});
+
 byId('file').onchange = event => run(async () => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
-  if (file.size > 32 * 1024 * 1024) throw new Error('パッケージは32 MiBまで開けます。');
+  if (file.size > PACKAGE_LIMIT) throw new Error('パッケージは64 MiBまで開けます。');
   await open(await file.arrayBuffer(), file.name);
 });
 function searchChanged() {
@@ -193,8 +480,8 @@ byId('form').onsubmit = event => {
       else if (Object.hasOwn(listing.choices, field.name) || !/TEXT|CHAR|CLOB/i.test(field.type)) values[field.name] = null;
     }
     const rowKey = editing?.[selected.key];
-    await query('save', { table: selected.name, values, rowKey });
-    status('変更をこのブラウザーに保存しました。');
+    const saved = await query('save', { table: selected.name, values, rowKey });
+    status(saved?.warning ?? '変更をこのブラウザーに保存しました。');
     await requery();
   });
 };
@@ -213,12 +500,11 @@ await run(async () => {
   if (url.origin !== location.origin || !url.pathname.toLowerCase().endsWith('.mdbx')) throw new Error('同じサイトにあるMDBXを指定してください。');
   const response = await fetch(url, { redirect: 'error' });
   if (!response.ok || !response.body) throw new Error('MDBXを読み込めませんでした。');
-  const limit = 32 * 1024 * 1024;
   let length = 0;
   const stream = response.body.pipeThrough(new TransformStream({
     transform(chunk, controller) {
       length += chunk.byteLength;
-      if (length > limit) throw new Error('パッケージは32 MiBまで開けます。');
+      if (length > PACKAGE_LIMIT) throw new Error('パッケージは64 MiBまで開けます。');
       controller.enqueue(chunk);
     },
   }));

@@ -1449,8 +1449,87 @@ fn strip_vba_quotes(s: &str) -> String {
     }
 }
 
+fn rewrite_forms_refs(input: &str) -> String {
+    let mut out = input.to_string();
+    for prefix in ["[Forms]![", "Forms!["] {
+        while let Some(pos) = out.find(prefix) {
+            let after_form = &out[pos + prefix.len()..];
+            let Some(form_end) = after_form.find(']') else {
+                break;
+            };
+            let form_name = &after_form[..form_end];
+            let rest = &after_form[form_end + 1..];
+            if let Some(ctrl_rest) = rest.strip_prefix("![")
+                && let Some(ctrl_end) = ctrl_rest.find(']')
+            {
+                let ctrl_name = &ctrl_rest[..ctrl_end];
+                let replacement = format!(
+                    "forms[{:?}][{:?}]",
+                    form_name, ctrl_name
+                );
+                let tail = &ctrl_rest[ctrl_end + 1..];
+                out = format!("{}{replacement}{tail}", &out[..pos]);
+                continue;
+            }
+            break;
+        }
+    }
+    out
+}
+
+fn rewrite_me_bang_refs(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < input.len() {
+        let rest = &input[i..];
+        let ch = rest.chars().next().unwrap();
+        if ch == '"' {
+            in_str = !in_str;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            let prev_is_ident = i > 0
+                && input[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_ident_char);
+            if !prev_is_ident && let Some(after) = rest.strip_prefix("Me![" ) {
+                if let Some(end) = after.find(']') {
+                    let ctrl = &after[..end];
+                    out.push_str(&format!("formState[{ctrl:?}]"));
+                    i += 4 + end + 1;
+                    continue;
+                }
+            }
+            if !prev_is_ident && let Some(after) = rest.strip_prefix("Me!") {
+                let len = after
+                    .char_indices()
+                    .take_while(|(_, c)| is_ident_char(*c))
+                    .last()
+                    .map(|(idx, c)| idx + c.len_utf8())
+                    .unwrap_or(0);
+                if len > 0 {
+                    let ctrl = &after[..len];
+                    out.push_str(&format!("formState[{ctrl:?}]"));
+                    i += 3 + len;
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn rewrite_vba_expr(expr: &str, sql_queries: &mut Vec<String>) -> String {
-    let mut out = expr.replace("Me!", "formState.").replace("Me.", "formState.");
+    let mut out = rewrite_forms_refs(expr);
+    out = rewrite_me_bang_refs(&out);
+    out = out.replace("Me.", "formState.");
+    out = out.replace("Nz(", "nz(");
     // Replace string concatenation ` & ` with ` + `
     out = out.replace(" & ", " + ");
 
@@ -1540,14 +1619,42 @@ fn clean_vba_params(params: &str) -> String {
         .join(", ")
 }
 
+fn join_vba_line_continuations(source: &str) -> Vec<String> {
+    let mut joined = Vec::new();
+    let mut current = String::new();
+    for raw in source.lines() {
+        let trimmed_end = raw.trim_end();
+        if let Some(prefix) = trimmed_end.strip_suffix(" _") {
+            if current.is_empty() {
+                current.push_str(prefix);
+            } else {
+                current.push(' ');
+                current.push_str(prefix.trim_start());
+            }
+        } else if !current.is_empty() {
+            current.push(' ');
+            current.push_str(raw.trim_start());
+            joined.push(std::mem::take(&mut current));
+        } else {
+            joined.push(raw.to_string());
+        }
+    }
+    if !current.is_empty() {
+        joined.push(current);
+    }
+    joined
+}
+
 /// Transpile a VBA module source string into an annotated JavaScript / SQLite prototype.
 pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
     let mut js_lines: Vec<String> = Vec::new();
     let mut sql_queries: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut indent: usize = 0;
+    let mut select_depth: usize = 0;
+    let mut in_case_arm: Vec<bool> = Vec::new();
 
-    for raw in source.lines() {
+    for raw in join_vba_line_continuations(source) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             js_lines.push(String::new());
@@ -1564,7 +1671,7 @@ pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
             js_lines.push(format!("{pad}// {}", &trimmed[4..]));
             continue;
         }
-        if lower.starts_with("option ") {
+        if lower.starts_with("option ") || lower.starts_with("attribute vb_") {
             js_lines.push(format!("{pad}// {trimmed}"));
             continue;
         }
@@ -1572,6 +1679,55 @@ pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
             indent = indent.saturating_sub(1);
             let pad = "  ".repeat(indent);
             js_lines.push(format!("{pad}}}"));
+            continue;
+        }
+        if lower == "end select" {
+            if let Some(true) = in_case_arm.pop() {
+                let arm_pad = "  ".repeat(indent);
+                js_lines.push(format!("{arm_pad}break;"));
+                indent = indent.saturating_sub(1);
+            }
+            select_depth = select_depth.saturating_sub(1);
+            indent = indent.saturating_sub(1);
+            let pad = "  ".repeat(indent);
+            js_lines.push(format!("{pad}}}"));
+            continue;
+        }
+        if lower.starts_with("select case ") {
+            let expr = rewrite_vba_expr(trimmed[12..].trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}switch ({expr}) {{"));
+            indent += 1;
+            select_depth += 1;
+            in_case_arm.push(false);
+            continue;
+        }
+        if select_depth > 0 && lower == "case else" {
+            if let Some(flag) = in_case_arm.last_mut()
+                && *flag
+            {
+                js_lines.push(format!("{pad}break;"));
+                indent = indent.saturating_sub(1);
+            } else if let Some(flag) = in_case_arm.last_mut() {
+                *flag = true;
+            }
+            let case_pad = "  ".repeat(indent);
+            js_lines.push(format!("{case_pad}default:"));
+            indent += 1;
+            continue;
+        }
+        if select_depth > 0 && lower.starts_with("case ") {
+            if let Some(flag) = in_case_arm.last_mut() {
+                if *flag {
+                    js_lines.push(format!("{pad}break;"));
+                    indent = indent.saturating_sub(1);
+                } else {
+                    *flag = true;
+                }
+            }
+            let case_pad = "  ".repeat(indent);
+            let val = rewrite_vba_expr(trimmed[5..].trim(), &mut sql_queries);
+            js_lines.push(format!("{case_pad}case {val}:"));
+            indent += 1;
             continue;
         }
         if lower == "else" {
@@ -1591,6 +1747,32 @@ pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
             let js_cond = rewrite_vba_condition(cond.trim(), &mut sql_queries);
             js_lines.push(format!("{pad}if ({js_cond}) {{"));
             indent += 1;
+            continue;
+        }
+        if lower.starts_with("do until ") {
+            let cond = rewrite_vba_condition(trimmed[9..].trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}while (!({cond})) {{"));
+            indent += 1;
+            continue;
+        }
+        if lower.starts_with("do while ") {
+            let cond = rewrite_vba_condition(trimmed[9..].trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}while ({cond}) {{"));
+            indent += 1;
+            continue;
+        }
+        if lower == "loop" {
+            indent = indent.saturating_sub(1);
+            let pad = "  ".repeat(indent);
+            js_lines.push(format!("{pad}}}"));
+            continue;
+        }
+        if lower == "exit sub" || lower == "exit function" {
+            js_lines.push(format!("{pad}return;"));
+            continue;
+        }
+        if lower == "exit do" || lower == "exit for" {
+            js_lines.push(format!("{pad}break;"));
             continue;
         }
         if lower.starts_with("for ") && lower.contains(" to ") {
@@ -1645,6 +1827,11 @@ pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
             js_lines.push(format!("{pad}await db.runSql({arg});"));
             continue;
         }
+        if let Some(rest) = trimmed.strip_prefix("DoCmd.RunMacro ") {
+            let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}await runMacro({arg});"));
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("DoCmd.OpenForm ") {
             let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
             js_lines.push(format!("{pad}openForm({arg});"));
@@ -1655,13 +1842,39 @@ pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
             js_lines.push(format!("{pad}openReport({arg});"));
             continue;
         }
+        if lower == "docmd.close" || lower.starts_with("docmd.close ") {
+            let arg = trimmed.strip_prefix("DoCmd.Close").unwrap_or("").trim();
+            let rewritten = rewrite_vba_expr(arg, &mut sql_queries);
+            js_lines.push(format!("{pad}closeForm({rewritten});"));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("DoCmd.RunCommand ") {
+            let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}runCommand({arg});"));
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("MsgBox ") {
             let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
             js_lines.push(format!("{pad}alert({arg});"));
             continue;
         }
+        if lower.ends_with(".movenext") {
+            let obj = &trimmed[..trimmed.len() - 9];
+            js_lines.push(format!("{pad}{obj}.moveNext();"));
+            continue;
+        }
+        if lower.contains(".open ") {
+            let expr = rewrite_vba_expr(trimmed, &mut sql_queries);
+            js_lines.push(format!("{pad}await db.openRecordset({expr});"));
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("Set ") {
-            let expr = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            let expr = rest
+                .trim()
+                .replace("CurrentProject.Connection", "db.connection")
+                .replace("New ADODB.Recordset", "db.createRecordset()")
+                .replace("New ADODB.Command", "db.createCommand()");
+            let expr = rewrite_vba_expr(&expr, &mut sql_queries);
             js_lines.push(format!("{pad}const {expr};"));
             continue;
         }
@@ -1758,6 +1971,19 @@ fn bool_default_true(val: Option<&serde_json::Value>) -> serde_json::Value {
     }
 }
 
+fn extract_events_map(named: &serde_json::Map<String, serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    let mut events = serde_json::Map::new();
+    for (k, v) in named {
+        if (k.starts_with("On") || k.ends_with("Update"))
+            && let Some(s) = v.as_str()
+            && !s.is_empty()
+        {
+            events.insert(k.clone(), v.clone());
+        }
+    }
+    events
+}
+
 fn extract_control_layout(named: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
     let left_twips = json_as_f64(named.get("Left"));
     let top_twips = json_as_f64(named.get("Top"));
@@ -1793,12 +2019,28 @@ fn extract_control_layout(named: &serde_json::Map<String, serde_json::Value>) ->
         ("SourceObject", "source_object"),
         ("LinkChildFields", "link_child_fields"),
         ("LinkMasterFields", "link_master_fields"),
+        ("DefaultValue", "default_value"),
+        ("Locked", "locked"),
+        ("TextAlign", "text_align"),
     ] {
         if let Some(v) = named.get(src)
             && !v.is_null()
         {
             out.insert(dst.into(), v.clone());
         }
+    }
+    let enabled = bool_default_true(named.get("Enabled"));
+    if !enabled.is_null() {
+        out.insert("enabled".into(), enabled);
+    }
+    if named.get("FontBold").and_then(|v| v.as_bool()).unwrap_or(false)
+        || json_as_f64(named.get("FontWeight")).is_some_and(|w| w >= 600.0)
+    {
+        out.insert("font_bold".into(), json!(true));
+    }
+    let events = extract_events_map(named);
+    if !events.is_empty() {
+        out.insert("events".into(), serde_json::Value::Object(events));
     }
     serde_json::Value::Object(out)
 }
@@ -1845,12 +2087,14 @@ fn form_properties_to_json_with_raw(
             .then_with(|| a.2.total_cmp(&b.2))
     });
     let tab_order: Vec<String> = tab_entries.into_iter().map(|e| e.3).collect();
+    let form_events = extract_events_map(&named_properties);
     let form_layout = json!({
         "width_px": json_as_f64(named_properties.get("Width")).map(twips_to_px),
         "caption": named_properties.get("Caption").cloned().unwrap_or(serde_json::Value::Null),
         "record_source": named_properties.get("RecordSource").cloned().unwrap_or(serde_json::Value::Null),
         "default_view": named_properties.get("DefaultView").cloned().unwrap_or(serde_json::Value::Null),
         "tab_order": tab_order,
+        "events": form_events,
     });
     let mut form_json = json!({
         "name": fp.form_name,
@@ -1982,6 +2226,100 @@ fn collect_macro_targets(stmts: &[serde_json::Value], out: &mut std::collections
             Some("group" | "sub_macro" | "data_block") => {
                 if let Some(sub) = stmt.get("statements").and_then(serde_json::Value::as_array) {
                     collect_macro_targets(sub, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn decode_utf16le_as_cp932_tokens(s: &str) -> Vec<String> {
+    let mut raw = Vec::with_capacity(s.len() * 2);
+    for unit in s.encode_utf16() {
+        raw.extend_from_slice(&unit.to_le_bytes());
+    }
+    let (decoded, _, _) = encoding_rs::SHIFT_JIS.decode(&raw);
+    decoded
+        .split('\0')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Repairs Access 97 macro arguments that jetdb decoded as UTF-16LE instead of
+/// NUL-delimited CP932 (e.g., `"뾊骎龌\u{f58d}\u{3000}ⴀ10"` → `"漢字検索"`).
+fn repair_cp932_mojibake_macro_statements(
+    stmts: &mut [serde_json::Value],
+    known_forms: &[String],
+) {
+    for stmt in stmts.iter_mut() {
+        let Some(obj) = stmt.as_object_mut() else {
+            continue;
+        };
+        let stmt_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match stmt_type {
+            "action" => {
+                let action_name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                let target_key = match action_name.as_str() {
+                    "OpenForm" => Some("FormName"),
+                    "OpenReport" => Some("ReportName"),
+                    "CloseWindow" => Some("ObjectName"),
+                    _ => None,
+                };
+                if let Some(key) = target_key
+                    && let Some(args) = obj.get_mut("arguments").and_then(|v| v.as_object_mut())
+                    && let Some(raw_val) = args.get(key).and_then(|v| v.as_str()).map(str::to_owned)
+                    && !known_forms.iter().any(|f| f.eq_ignore_ascii_case(&raw_val))
+                {
+                    let tokens = decode_utf16le_as_cp932_tokens(&raw_val);
+                    if let Some(first) = tokens.first()
+                        && let Some(matched) =
+                            known_forms.iter().find(|f| f.eq_ignore_ascii_case(first))
+                    {
+                        args.insert(key.into(), json!(matched));
+                        if action_name == "OpenForm" {
+                            if let Some(view) = args.get("View").and_then(|v| v.as_str())
+                                && !view.is_ascii()
+                            {
+                                let view_val = match tokens.get(1).map(String::as_str) {
+                                    Some("0") => "Form",
+                                    Some("1") => "Design",
+                                    Some("2") => "Preview",
+                                    Some("3") => "Datasheet",
+                                    _ => "Form",
+                                };
+                                args.insert("View".into(), json!(view_val));
+                            }
+                            if let Some(dm) = args.get("DataMode").and_then(|v| v.as_str())
+                                && !dm.is_ascii()
+                            {
+                                let dm_val = match tokens.get(2).map(String::as_str) {
+                                    Some("0") => "Add",
+                                    Some("1") => "Edit",
+                                    Some("2") => "Read Only",
+                                    Some("-1") => "-1",
+                                    _ => "-1",
+                                };
+                                args.insert("DataMode".into(), json!(dm_val));
+                            }
+                        }
+                    }
+                }
+            }
+            "conditional" => {
+                if let Some(branches) = obj.get_mut("branches").and_then(|v| v.as_array_mut()) {
+                    for branch in branches {
+                        if let Some(inner) =
+                            branch.get_mut("statements").and_then(|v| v.as_array_mut())
+                        {
+                            repair_cp932_mojibake_macro_statements(inner, known_forms);
+                        }
+                    }
+                }
+            }
+            "group" | "sub_macro" | "data_block" => {
+                if let Some(inner) = obj.get_mut("statements").and_then(|v| v.as_array_mut()) {
+                    repair_cp932_mojibake_macro_statements(inner, known_forms);
                 }
             }
             _ => {}
@@ -2347,6 +2685,7 @@ pub fn jet_export_bundle_with_password(
     }
 
     let form_entries = list_forms(&mut reader).unwrap_or_default();
+    let known_forms: Vec<String> = form_entries.iter().map(|e| e.name.clone()).collect();
     let mut forms = Vec::with_capacity(form_entries.len());
     for entry in &form_entries {
         match read_form_properties_of_type(&mut reader, &entry.name, entry.object_type) {
@@ -2371,7 +2710,11 @@ pub fn jet_export_bundle_with_password(
                                 }
                                 _ => "embedded".to_owned(),
                             };
-                            macro_def_to_json(&label, def)
+                            let mut m = macro_def_to_json(&label, def);
+                            if let Some(stmts) = m.get_mut("statements").and_then(|v| v.as_array_mut()) {
+                                repair_cp932_mojibake_macro_statements(stmts, &known_forms);
+                            }
+                            m
                         })
                         .collect();
                     form_json["embedded_macros"] = serde_json::Value::Array(em_json);
@@ -2393,7 +2736,13 @@ pub fn jet_export_bundle_with_password(
             macros.push(json!({ "name": entry.name }));
         } else {
             match read_macro(&mut reader, &entry.name) {
-                Ok(def) => macros.push(macro_def_to_json(&entry.name, &def)),
+                Ok(def) => {
+                    let mut m = macro_def_to_json(&entry.name, &def);
+                    if let Some(stmts) = m.get_mut("statements").and_then(|v| v.as_array_mut()) {
+                        repair_cp932_mojibake_macro_statements(stmts, &known_forms);
+                    }
+                    macros.push(m);
+                }
                 Err(error) => macros.push(json!({
                     "name": entry.name,
                     "error": error.to_string(),
@@ -4675,5 +5024,75 @@ mod access_improvement_tests {
         assert_eq!(dangling[0]["object_type"], json!("Report"));
         assert_eq!(dangling[0]["kind"], json!("record_source"));
         assert_eq!(dangling[0]["target"], json!("no_such_src"));
+    }
+
+    #[test]
+    fn repairs_access97_cp932_mojibake_macro_openform() {
+        let mut stmts = vec![json!({
+            "type": "action",
+            "name": "OpenForm",
+            "arguments": {
+                "FormName": "뾊骎龌\u{f58d}\u{3000}ⴀ10",
+                "View": "0ㄭ\u{3000}",
+                "DataMode": "ㄭ\u{3000}",
+                "WindowMode": "Normal",
+            }
+        })];
+        let known = vec!["漢字検索".to_string(), "メインメニュー".to_string()];
+        repair_cp932_mojibake_macro_statements(&mut stmts, &known);
+        assert_eq!(stmts[0]["arguments"]["FormName"], json!("漢字検索"));
+        assert_eq!(stmts[0]["arguments"]["View"], json!("Form"));
+        assert_eq!(stmts[0]["arguments"]["DataMode"], json!("-1"));
+    }
+
+    #[test]
+    fn control_layout_extracts_events_default_value_and_styling() {
+        let mut named = serde_json::Map::new();
+        named.insert("DefaultValue".into(), json!("\"0\""));
+        named.insert("Enabled".into(), json!(false));
+        named.insert("Locked".into(), json!(true));
+        named.insert("TextAlign".into(), json!(2));
+        named.insert("FontWeight".into(), json!(700));
+        named.insert("OnClick".into(), json!("検索実行"));
+        named.insert("AfterUpdate".into(), json!("[Event Procedure]"));
+        let layout = extract_control_layout(&named);
+        assert_eq!(layout["default_value"], json!("\"0\""));
+        assert_eq!(layout["enabled"], json!(false));
+        assert_eq!(layout["locked"], json!(true));
+        assert_eq!(layout["text_align"], json!(2));
+        assert_eq!(layout["font_bold"], json!(true));
+        assert_eq!(layout["events"]["OnClick"], json!("検索実行"));
+        assert_eq!(layout["events"]["AfterUpdate"], json!("[Event Procedure]"));
+    }
+
+    #[test]
+    fn vba_transpiler_handles_continuations_select_do_until_and_access_refs() {
+        let src = r#"Attribute VB_Name = "TestMod"
+Function Sample()
+  Dim sql As String
+  sql = "SELECT * FROM T " & _
+        "WHERE x = '" & Forms![F1]![C1] & "'"
+  Set rs = New ADODB.Recordset
+  rs.Open sql
+  Do Until rs.EOF
+    Select Case Me!Mode
+      Case 1
+        Me!Out = Nz(DLookup("Name", "T", "ID=1"))
+      Case Else
+        DoCmd.RunMacro "Macro1"
+    End Select
+    rs.MoveNext
+  Loop
+End Function"#;
+        let out = transpile_vba_source_to_js(src);
+        let js = out["js_code"].as_str().unwrap();
+        assert!(js.contains("// Attribute VB_Name"), "got:\n{js}");
+        assert!(js.contains(r#"forms["F1"]["C1"]"#), "got:\n{js}");
+        assert!(js.contains("db.createRecordset()"), "got:\n{js}");
+        assert!(js.contains("while (!(rs.EOF))"), "got:\n{js}");
+        assert!(js.contains(r#"switch (formState["Mode"])"#), "got:\n{js}");
+        assert!(js.contains("await db.dlookup("), "got:\n{js}");
+        assert!(js.contains("await runMacro(\"Macro1\")"), "got:\n{js}");
+        assert!(js.contains("rs.moveNext();"), "got:\n{js}");
     }
 }

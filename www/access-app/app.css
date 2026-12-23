@@ -57,11 +57,16 @@ h2 {
   color: #9e2929;
 }
 
-.actions, .section-head, .pagination, nav {
+.actions, .section-head, .pagination, nav, .app-toolbar, .app-launcher, .rec-nav {
   display: flex;
   gap: .6rem;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.app-toolbar {
+  justify-content: space-between;
+  margin-top: .5rem;
 }
 
 .section-head {
@@ -155,6 +160,85 @@ input:focus-visible, select:focus-visible, button:focus-visible, .file:focus-wit
 
 #fields input, #fields select {
   width: 100%;
+}
+
+.form-canvas-wrap {
+  margin-top: .8rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: #fafcfb;
+  padding: .5rem;
+}
+
+.form-canvas {
+  position: relative;
+  min-width: 320px;
+  min-height: 220px;
+}
+
+.ac-ctrl {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  font-size: 13px;
+}
+
+.ac-label {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: pre-wrap;
+  line-height: 1.15;
+  pointer-events: none;
+}
+
+.ac-input {
+  padding: 2px 5px;
+  border: 1px solid #9aa8a2;
+  border-radius: 3px;
+  background: white;
+  color: var(--ink);
+}
+
+.ac-input.ac-clickable {
+  cursor: pointer;
+  border-color: #3a7d66;
+}
+
+.ac-btn {
+  padding: 2px 8px;
+  border: 1px solid #6c8077;
+  border-radius: 4px;
+  background: #edf3f0;
+  color: var(--ink);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-btn:hover {
+  background: #dfe9e4;
+}
+
+.ac-line {
+  border-top: 1px solid #94a3b8;
+  height: 0;
+}
+
+.ac-rect {
+  border: 1px solid #cbd5e1;
+  pointer-events: none;
+}
+
+.ac-continuous {
+  position: static;
+  margin-top: .6rem;
+}
+
+.ac-continuous tr.ac-active-row td {
+  background: #e3f0ea;
 }
 
 [hidden] {

@@ -396,13 +396,7 @@ pub(super) fn export_db_xlsx(service: &mut Service, args: &Value) -> Result<Valu
     } else {
         db_to_workbook_with_password(&path, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?
     };
-    let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook)
-        .map_err(|e| ToolError::new("internal", e.to_string()))?;
-    let opened = ibis_formats::open(blank)
-        .map_err(|e| ToolError::new("internal", e.to_string()))?;
-    let bytes = opened
-        .source
-        .save(&presentation, ibis_formats::SaveOptions::default())
+    let bytes = ibis_formats::save_imported_workbook_xlsx(&presentation)
         .map_err(|e| ToolError::new("internal", e.to_string()))?;
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent).map_err(sqlite_error)?;
