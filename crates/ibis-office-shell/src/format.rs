@@ -680,6 +680,20 @@ pub trait FormatEditor {
         None
     }
 
+    /// Re-evaluate the open format's digital signatures against an explicit offline trust policy (e.g. GPKI/LGPKI or custom roots).
+    fn signature_report_with_policy(
+        editor: &BaseEditor,
+        _policy: &ibis_formats::xml_signature::OfflineTrustPolicy,
+        _now_unix_seconds: u64,
+    ) -> Option<String> {
+        Self::signature_report(editor)
+    }
+
+    /// Whether the open format supports interactive offline trust-anchor verification controls in the signature report dialog.
+    fn supports_offline_trust_verification(_editor: &BaseEditor) -> bool {
+        false
+    }
+
     /// Prepare a worker to inspect this format's embedded signature material.
     fn signature_artifacts(_editor: &BaseEditor) -> Option<crate::signature::PkiInspectionJob> {
         None
@@ -1705,6 +1719,13 @@ pub trait FormatDriver: Sync {
     fn panel_message_measured(&self, _editor: &mut BaseEditor, _bounds: Bounds<Pixels>, _cx: &mut Context<BaseEditor>);
     fn infobar_kind(&self, _editor: &BaseEditor) -> Option<crate::infobar::InfoBarKind>;
     fn signature_report(&self, _editor: &BaseEditor) -> Option<String>;
+    fn signature_report_with_policy(
+        &self,
+        _editor: &BaseEditor,
+        _policy: &ibis_formats::xml_signature::OfflineTrustPolicy,
+        _now_unix_seconds: u64,
+    ) -> Option<String>;
+    fn supports_offline_trust_verification(&self, _editor: &BaseEditor) -> bool;
     fn signature_artifacts(&self, _editor: &BaseEditor) -> Option<crate::signature::PkiInspectionJob>;
     fn infobar_action(&self, _editor: &mut BaseEditor, _kind: crate::infobar::InfoBarKind, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn infobar_spec(&self, _kind: crate::infobar::InfoBarKind) -> Option<crate::infobar::InfoBarSpec>;
@@ -2133,6 +2154,17 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn signature_report(&self, _editor: &BaseEditor) -> Option<String> {
         F::signature_report(_editor)
+    }
+    fn signature_report_with_policy(
+        &self,
+        _editor: &BaseEditor,
+        _policy: &ibis_formats::xml_signature::OfflineTrustPolicy,
+        _now_unix_seconds: u64,
+    ) -> Option<String> {
+        F::signature_report_with_policy(_editor, _policy, _now_unix_seconds)
+    }
+    fn supports_offline_trust_verification(&self, _editor: &BaseEditor) -> bool {
+        F::supports_offline_trust_verification(_editor)
     }
     fn signature_artifacts(&self, _editor: &BaseEditor) -> Option<crate::signature::PkiInspectionJob> {
         F::signature_artifacts(_editor)

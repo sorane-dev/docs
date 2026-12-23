@@ -206,6 +206,7 @@ impl BaseEditor {
         self.alert_xml_conflict_path = None;
         self.alert_can_reselect_file = false;
         self.alert_pki = None;
+        self.alert_signature_trust_controls = false;
         self.dialog.drag = None;
         cx.notify();
     }
@@ -214,6 +215,7 @@ impl BaseEditor {
         self.alert_xml_conflict_path = None;
         self.alert_can_reselect_file = false;
         self.alert_pki = None;
+        self.alert_signature_trust_controls = false;
         cx.notify();
     }
     /// The message box of `show_alert`: OK or Escape closes it.
@@ -264,6 +266,43 @@ impl BaseEditor {
                     this.open_path(path, None, window, cx);
                 }
             })))
+        } else {
+            actions
+        };
+        let actions = if self.alert_signature_trust_controls {
+            let gpki_label: SharedString = if self.signature.offline_trust.use_jp_public_anchors {
+                "GPKI/LGPKI: ON".into()
+            } else {
+                "GPKI/LGPKI で検証".into()
+            };
+            let actions = actions
+                .action(
+                    ActionDefinition::new("alert-toggle-gpki-anchors", gpki_label, ActionButtonKind::Normal)
+                        .not_cancel()
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_gpki_trust_anchors(cx))),
+                )
+                .action(
+                    ActionDefinition::new(
+                        "alert-add-trust-evidence",
+                        "証明書・CRL・OCSP を追加…",
+                        ActionButtonKind::Normal,
+                    )
+                    .not_cancel()
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_offline_trust_files(window, cx))),
+                );
+            if self.signature.offline_trust.has_custom_inputs() {
+                actions.action(
+                    ActionDefinition::new(
+                        "alert-clear-trust-evidence",
+                        "追加検証資料をクリア",
+                        ActionButtonKind::Normal,
+                    )
+                    .not_cancel()
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_offline_trust_inputs(cx))),
+                )
+            } else {
+                actions
+            }
         } else {
             actions
         };
