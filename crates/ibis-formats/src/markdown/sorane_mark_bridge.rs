@@ -2,15 +2,15 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.10.3 + `sorane-gov-xml` 0.5.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.11.0 + `sorane-gov-xml` 0.8.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
 //! 2. Unified publication edition selection (`select_publication_markdown_with_options`, `preprocess_publication_edition`
 //!    using `EditionContainerMode::PreserveAuthoring` and `ResolveOptions::expand_front_matter_vars`).
 //! 3. Host-agnostic asset resolution (`resolve_document_assets` with native `FsAssetResolver` / wasm `MemoryAssetResolver`).
-//! 4. Unified declarative fence routing (`fence_routing`) & structured block IR (`render_fence_blocks` + `GovDocument`).
-//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) with `annotate=true` spec pins.
+//! 4. Unified declarative fence routing (`fence_routing` via `RenderExtensions::fence_capabilities`) & structured block IR (`RenderExtensions::render_fence_blocks`).
+//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 0.11.0 CSS `annotate=true` spec overlays.
 //! 6. CriticMarkup extraction, Typst / WebPub manifest export, Japanese typesetting profiles, source map, spec graph/diff, and project config discovery.
 
 use std::collections::BTreeMap;
@@ -18,16 +18,15 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use base64::Engine as _;
-use sorane_gov_xml::{FormatRegistry as GovXmlRegistry, GovDocument, GovXmlFenceRenderer};
+use sorane_gov_xml::GovXmlFenceRenderer;
 #[cfg(not(target_family = "wasm"))]
 use sorane_mark::{FsAssetResolver, ThemeTokenSource, discover_project_config};
 use sorane_mark::{
     AssetResolver, ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, LintOptions,
     Metadata, RenderExtensions, RenderOptions, Renderer, ResolveOptions, StandaloneOptions, Theme,
     build_spec_graph, chunk, diff_specs, export_ai_markdown, export_typst, extract_critic_markup,
-    fence_capabilities, fix_lint, generate_llms_full_txt_from_exported, generate_llms_txt,
-    generate_webpub_manifest, lint, llms_entry_from_source, lookup_fence_spec, render_fence,
-    render_fence_blocks, render_fence_blocks_with_theme, render_fence_svg,
+    fix_lint, generate_llms_full_txt_from_exported, generate_llms_txt, generate_webpub_manifest,
+    lint, llms_entry_from_source, lookup_fence_spec, render_fence, render_fence_svg,
     render_fence_svg_with_theme, render_fence_with_theme, resolve_document_assets,
     resolve_markdown, sarif_log, source_map, standalone_html_from_document,
 };
@@ -36,12 +35,13 @@ pub use sorane_mark::typesetting::{
     Settings as TypesettingSettings,
 };
 pub use sorane_mark::{
-    AiMarkdownDocument, AiMarkdownOptions, AppliedFix, Audience, CriticChange, CriticChangeKind,
-    DocumentSourceMap, EditionContainerMode, FenceBlock, FenceBlockDocument, FenceCapabilities,
-    FenceInline, FenceOutputKind, FenceTableCell, FixReport, LintIssue, LintProfile, LintReport,
-    LintSeverity, LintSummary, LlmsEntry, LlmsOptions, ManualProfile, PublicationConfig,
-    PublicationEntry, RuleLevel, SourceBlock, SourceBlockKind, SpecDiffReport, SpecGraph,
-    TypstExportOptions, WritingMode, estimate_tokens,
+    AiMarkdownDocument, AiMarkdownOptions, AppliedFix, Audience, ChartSeriesSpec, ChartSpec,
+    CriticChange, CriticChangeKind, DocumentSourceMap, EditionContainerMode, FenceBlock,
+    FenceBlockDocument, FenceCapabilities, FenceCellTone, FenceDocumentMode, FenceInline,
+    FenceOutputKind, FenceTableAlign, FenceTableCell, FixReport, LintIssue, LintProfile,
+    LintReport, LintSeverity, LintSummary, LlmsEntry, LlmsOptions, ManualProfile,
+    PublicationConfig, PublicationEntry, RuleLevel, SourceBlock, SourceBlockKind, SpecDiffReport,
+    SpecGraph, TypstExportOptions, WritingMode, estimate_tokens,
 };
 
 pub(super) const MARKER: &str = "__sorane_mark__";
@@ -59,11 +59,24 @@ pub struct ExtensionFenceSpec {
 
 const GOV_XML_FENCE_ATTRS: &[(&str, &str)] = &[
     ("layout=table", "Render structured metadata and record tables (default)"),
-    ("layout=svg", "Render a summary SVG card"),
+    ("layout=svg", "Render a summary or domain SVG preview"),
+    ("layout=diagram", "Render a domain SVG diagram preview"),
+    ("table=true", "Include accompanying structured tables alongside SVG/diagram output"),
     ("layout=markdown", "Render extracted Markdown summary"),
     ("layout=source", "Show original XML source only"),
     ("source=full", "Include collapsible original XML source"),
 ];
+
+/// Build the standard host [`RenderExtensions`] pipeline (`GovXmlFenceRenderer`).
+fn default_extensions() -> RenderExtensions<'static> {
+    RenderExtensions::new().after_builtin(GovXmlFenceRenderer::new())
+}
+
+/// Resolve unified [`FenceCapabilities`] across built-in `sorane-mark` fences and host
+/// extension renderers (currently `sorane-gov-xml`).
+pub fn unified_fence_capabilities(info: &str) -> Option<FenceCapabilities> {
+    default_extensions().fence_capabilities(info)
+}
 
 /// Return metadata specifications for all host-registered extension fences (currently
 /// `sorane-gov-xml` official Japanese XML formats).
@@ -91,7 +104,7 @@ pub fn lookup_extension_fence_spec(lang: &str) -> Option<&'static ExtensionFence
 
 fn gov_xml_fence_summary(lang: &str) -> &'static str {
     match lang {
-        "gov-xml" => "Japanese official XML auto-detected preview (e-Gov, e-Tax, MOJ, MynaPortal, FHIR, ISO 20022, etc.).",
+        "gov-xml" => "Japanese official XML auto-detected preview (e-Gov, e-Tax, MOJ, MynaPortal, FHIR, ISO 20022, geospatial, security, publishing, etc.).",
         "egov-xml" | "egov-notice" => "e-Gov / Japan Pension Service official notice or application XML preview.",
         "etax" => "NTA e-Tax national tax filing XML preview.",
         "eltax" => "eLTAX local tax filing XML preview.",
@@ -99,15 +112,38 @@ fn gov_xml_fence_summary(lang: &str) -> &'static str {
         "moj-touki" | "touki-xml" => "MOJ online registration & deposit (登記・供託) XML preview.",
         "moj-map" | "chizu-xml" => "MOJ cadastral map XML (登記所備付地図) with North-up SVG parcel boundary preview.",
         "edinet-xbrl" | "xbrl-xml" => "EDINET / FSA XBRL financial disclosure XML preview.",
-        "myna-xml" => "MynaPortal HL7 CDA health checkup / medical expense / e-prescription XML preview.",
+        "ixbrl" => "Inline XBRL (iXBRL 2013/2008 XHTML) financial disclosure preview.",
+        "myna-xml" => "MynaPortal HL7 CDA health checkup / medical expense / e-prescription / referral XML preview.",
         "fhir-xml" | "jp-fhir" => "HL7 FHIR R4 / JP Core clinical XML document preview.",
+        "pmda-xml" | "packins-xml" => "PMDA electronic package insert XML (医療用医薬品・医療機器 電子添文) preview.",
         "jp-pint" => "JP PINT / UBL 2.1 Invoice & CreditNote XML preview.",
-        "jma-xml" => "Japan Meteorological Agency (JMA) disaster prevention XML preview.",
+        "peppol-ubl" | "ubl-xml" => "Peppol BIS / UBL 2.1 trade document (Order, DespatchAdvice, ReceiptAdvice, MLR) preview.",
+        "jma-xml" => "Japan Meteorological Agency (JMA) disaster prevention XML & Atom feed preview.",
         "l-alert" => "L-Alert / Public Information Commons EDXL XML preview.",
+        "cap-xml" => "OASIS CAP 1.2/1.1 emergency alert XML preview with area polygon SVG.",
         "egov-law-xml" | "law-xml" => "e-Gov standard Japanese law XML (<Law> / <LawFullText>) preview.",
         "jpo-xml" => "Japan Patent Office (JPO) / WIPO ST.96 & ST.36 patent XML preview.",
         "iso20022" | "zengin-xml" => "ISO 20022 / Zengin EDI (ZEDI) financial XML preview.",
         "cals-xml" => "MLIT/MAFF/municipal CALS/EC electronic delivery XML preview.",
+        "boring-xml" | "kunijiban" => "MLIT geotechnical borehole columnar log XML (ボーリング柱状図) preview with SVG diagram.",
+        "landxml" | "j-landxml" => "MLIT i-Construction J-LandXML / LandXML 1.2 alignment & TIN surface preview.",
+        "gsi-gml" | "fgd-gml" | "ksj-gml" => "GSI Fundamental Geospatial Data (FGD/DKGD/DKGNI) and MLIT KSJ GML preview.",
+        "citygml" | "plateau-gml" => "MLIT PLATEAU / CityGML 2.0 & 3.0 (i-UR) building footprint & flood-risk preview.",
+        "kml" | "kml-xml" | "gpx-xml" => "KML 2.2 / GPX 1.1 geospatial XML preview with North-up SVG map.",
+        "cyclonedx-xml" => "CycloneDX SBOM XML preview.",
+        "spdx-xml" => "SPDX RDF/XML SBOM preview.",
+        "jvn-xml" => "JVN iPedia vulnerability advisory RDF/XML preview.",
+        "scap-xml" | "oval-xml" | "xccdf-xml" => "SCAP / OVAL / XCCDF security benchmark XML preview.",
+        "jats-xml" => "JATS / BITS scholarly article XML preview.",
+        "epub-opf" => "EPUB OPF / NCX publication metadata & spine XML preview.",
+        "tei-xml" => "TEI P5 humanities/text encoding XML preview.",
+        "ifc-xml" | "ifcxml" => "buildingSMART IFCXML BIM model XML preview.",
+        "dcat-xml" => "W3C DCAT RDF/XML data catalog preview.",
+        "saml-xml" => "SAML 2.0 metadata XML preview.",
+        "xacml-xml" => "XACML authorization policy XML preview.",
+        "ooxml-xml" => "OOXML standalone XML document preview.",
+        "odf-xml" => "OpenDocument (ODF) standalone XML preview.",
+        "rss-xml" | "atom-xml" => "RSS 2.0 / RSS 1.0 RDF / Atom 1.0 syndication feed XML preview.",
         _ => "Official XML document preview via sorane-gov-xml.",
     }
 }
@@ -199,7 +235,7 @@ pub fn render_markdown_to_html(
         None if opts.dual_theme => Renderer::with_options(&render_opts).theme_pair(&light, &dark),
         None => Renderer::with_options(&render_opts),
     };
-    let mut extensions = RenderExtensions::new().after_builtin(GovXmlFenceRenderer::new());
+    let mut extensions = default_extensions();
     let rendered = renderer
         .render_with_extensions(source, &mut extensions)
         .map_err(|e| crate::Error::new(e.to_string()))?;
@@ -338,14 +374,14 @@ pub fn diff_markdown_specs(
         .map_err(|e| crate::Error::new(e.to_string()))
 }
 
-/// Query `sorane_mark::fence_capabilities` for a fence info string.
+/// Query unified [`FenceCapabilities`] across built-in `sorane-mark` fences and host extensions.
 pub fn fence_capabilities_info(info: &str) -> Option<FenceCapabilities> {
-    fence_capabilities(info)
+    unified_fence_capabilities(info)
 }
 
-/// Render a recognized `sorane-mark` fence into structured [`FenceBlockDocument`] JSON.
+/// Render a recognized `sorane-mark` or extension fence into structured [`FenceBlockDocument`] JSON.
 pub fn render_fence_blocks_json(source: &str, info: &str) -> Result<Option<String>, crate::Error> {
-    let Some(res) = render_fence_blocks(source, info) else {
+    let Some(res) = default_extensions().render_fence_blocks(source, info, None) else {
         return Ok(None);
     };
     let doc = res.map_err(|e| crate::Error::new(e.to_string()))?;
@@ -1162,70 +1198,30 @@ pub(crate) fn extract_browser_spec_ids(source: &str) -> Vec<String> {
     ids
 }
 
-fn annotate_spec_ids(source: &str) -> String {
-    let mut out = String::with_capacity(source.len() + 256);
-    let mut rest = source;
-    while let Some(pos) = rest.find("data-spec-id=") {
-        let after = &rest[pos + "data-spec-id=".len()..];
-        let (val, val_end_in_rest) = if let Some(quoted) = after.strip_prefix('"') {
-            if let Some(end) = quoted.find('"') {
-                (&quoted[..end], pos + "data-spec-id=".len() + 1 + end + 1)
+fn normalize_browser_annotate_info(info: &str) -> std::borrow::Cow<'_, str> {
+    let mut changed = false;
+    let tokens: Vec<std::borrow::Cow<'_, str>> = info
+        .split_whitespace()
+        .map(|tok| {
+            if tok.eq_ignore_ascii_case("annotate") {
+                changed = true;
+                std::borrow::Cow::Borrowed("annotate=true")
+            } else if let Some((k, v)) = tok.split_once('=')
+                && k.eq_ignore_ascii_case("annotate")
+                && matches!(v.to_ascii_lowercase().as_str(), "1" | "yes")
+            {
+                changed = true;
+                std::borrow::Cow::Borrowed("annotate=true")
             } else {
-                break;
+                std::borrow::Cow::Borrowed(tok)
             }
-        } else if let Some(quoted) = after.strip_prefix('\'') {
-            if let Some(end) = quoted.find('\'') {
-                (&quoted[..end], pos + "data-spec-id=".len() + 1 + end + 1)
-            } else {
-                break;
-            }
-        } else {
-            let end = after
-                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .unwrap_or(after.len());
-            (&after[..end], pos + "data-spec-id=".len() + end)
-        };
-        let Some(tag_close_rel) = rest[val_end_in_rest..].find('>') else {
-            break;
-        };
-        let insert_at = val_end_in_rest + tag_close_rel + 1;
-        out.push_str(&rest[..insert_at]);
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            let escaped = trimmed
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            out.push_str(&format!(
-                "<span style=\"display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;background:#DC2626;color:#FFFFFF;font:700 11px/1.3 sans-serif;vertical-align:top;\">{escaped}</span>"
-            ));
-        }
-        rest = &rest[insert_at..];
+        })
+        .collect();
+    if changed {
+        std::borrow::Cow::Owned(tokens.join(" "))
+    } else {
+        std::borrow::Cow::Borrowed(info)
     }
-    out.push_str(rest);
-    out
-}
-
-fn strip_annotate_flag(info: &str) -> (String, bool) {
-    let mut annotate = false;
-    let mut kept = Vec::new();
-    for tok in info.split_whitespace() {
-        if tok.eq_ignore_ascii_case("annotate") {
-            annotate = true;
-            continue;
-        }
-        if let Some((k, v)) = tok.split_once('=')
-            && k.eq_ignore_ascii_case("annotate")
-        {
-            annotate = matches!(
-                v.to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes"
-            );
-            continue;
-        }
-        kept.push(tok);
-    }
-    (kept.join(" "), annotate)
 }
 
 fn png_dimensions_from_ihdr(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -1247,31 +1243,27 @@ fn extract_embedded_png(html: &str) -> Option<Vec<u8>> {
 }
 
 /// Render a `browser` / `window` (including `browser html ... annotate=true`) fence via
-/// `sorane-mark`'s `browser-mockups` engine, returning raw PNG bytes and pixel dimensions.
+/// `sorane-mark` 0.11.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
+/// returning raw PNG bytes and pixel dimensions.
 pub(super) fn render_browser_fence(
     info: &str,
     content: &str,
     theme: Option<&Theme>,
 ) -> Result<(Vec<u8>, u32, u32), String> {
-    let (cleaned_info, annotate) = strip_annotate_flag(info);
-    let body = if annotate && is_browser_html_info(&cleaned_info) {
-        std::borrow::Cow::Owned(annotate_spec_ids(content))
-    } else {
-        std::borrow::Cow::Borrowed(content)
-    };
+    let normalized_info = normalize_browser_annotate_info(info);
     let rendered = match theme {
-        Some(t) => render_fence_with_theme(&body, &cleaned_info, t),
-        None => render_fence(&body, &cleaned_info),
+        Some(t) => render_fence_with_theme(content, &normalized_info, t),
+        None => render_fence(content, &normalized_info),
     }
     .ok_or_else(|| "Browser HTML preview unavailable.".to_owned())?
     .map_err(|e| e.message)?;
     let png = extract_embedded_png(&rendered)
         .ok_or_else(|| "Browser mockup did not produce a PNG image.".to_owned())?;
     let (w, h) = png_dimensions_from_ihdr(&png).unwrap_or_else(|| {
-        let width = super::fence_routing::fence_attr_value(&cleaned_info, "width")
+        let width = super::fence_routing::fence_attr_value(&normalized_info, "width")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(720);
-        let height = super::fence_routing::fence_attr_value(&cleaned_info, "height")
+        let height = super::fence_routing::fence_attr_value(&normalized_info, "height")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(480);
         (width, height)
@@ -1324,11 +1316,13 @@ fn replace_layout_attr_with_table(info: &str) -> String {
     tokens.join(" ")
 }
 
-/// Render a recognized specification/compliance/legal/diff/terminal fence via
-/// `sorane_mark::render_fence_blocks` into structured [`FenceBlockDocument`] IR without HTML scraping.
+/// Render a recognized built-in or extension fence via `RenderExtensions::render_fence_blocks`
+/// into structured [`FenceBlockDocument`] IR without HTML scraping.
 ///
 /// Automatically selects `layout=table` for DOCX when the author omitted `layout=` and
-/// `sorane_mark::lookup_fence_spec` advertises `layout=table` support.
+/// `sorane_mark::lookup_fence_spec` advertises `layout=table` support. For signed
+/// `sorane-gov-xml` extension blocks, enriches the signature status table with offline
+/// XMLDSig / XAdES / RFC 3161 timestamp verification.
 pub(super) fn render_fence_blocks_for_docx(
     info: &str,
     content: &str,
@@ -1347,27 +1341,36 @@ pub(super) fn render_fence_blocks_for_docx(
         std::borrow::Cow::Borrowed(info)
     };
 
-    let result = match theme {
-        Some(t) => render_fence_blocks_with_theme(content, &effective_info, t),
-        None => render_fence_blocks(content, &effective_info),
-    }?;
-    let doc = result.ok()?;
+    let mut ext = default_extensions();
+    let is_ext = ext
+        .fence_capabilities(&effective_info)
+        .is_some_and(|c| c.is_extension);
+    let mut doc = ext
+        .render_fence_blocks(content, &effective_info, theme)?
+        .ok()?;
+    if is_ext {
+        enrich_gov_xml_signature_blocks(&mut doc, content.as_bytes());
+    }
     (!doc.blocks.is_empty()).then_some(doc)
 }
 
 /// Render the companion table blocks for a dual-mode SVG+table fence (such as
-/// `incident format=events layout=diagram table=true`) by switching `layout=` to `layout=table`.
+/// `incident format=events layout=diagram table=true` or `gov-xml layout=svg table=true`)
+/// by switching `layout=` to `layout=table`.
 pub(super) fn render_fence_table_companion_for_docx(
     info: &str,
     content: &str,
     theme: Option<&Theme>,
 ) -> Option<FenceBlockDocument> {
     let table_info = replace_layout_attr_with_table(info);
-    let result = match theme {
-        Some(t) => render_fence_blocks_with_theme(content, &table_info, t),
-        None => render_fence_blocks(content, &table_info),
-    }?;
-    let doc = result.ok()?;
+    let mut ext = default_extensions();
+    let is_ext = ext
+        .fence_capabilities(&table_info)
+        .is_some_and(|c| c.is_extension);
+    let mut doc = ext.render_fence_blocks(content, &table_info, theme)?.ok()?;
+    if is_ext {
+        enrich_gov_xml_signature_blocks(&mut doc, content.as_bytes());
+    }
     (!doc.blocks.is_empty()).then_some(doc)
 }
 
@@ -1376,228 +1379,117 @@ pub(super) fn render_svg_fence(
     content: &str,
     theme: Option<&Theme>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let result = match theme {
+    if let Some(result) = match theme {
         Some(t) => render_fence_svg_with_theme(content, info, t),
         None => render_fence_svg(content, info),
-    }?;
-    let fence_svg = result.ok()?;
-    let svg_tag = fence_svg
-        .svg
-        .find("<svg")
-        .map_or(fence_svg.svg.as_str(), |idx| &fence_svg.svg[idx..]);
-    let (w, h) = super::parse_svg_dimensions(svg_tag);
-    Some((fence_svg.svg.into_bytes(), w, h))
-}
-
-fn plain_fence_cell(text: impl Into<String>, is_header: bool) -> FenceTableCell {
-    let text = text.into();
-    let inlines = if text.is_empty() {
-        Vec::new()
-    } else {
-        vec![FenceInline::Text { text: text.clone() }]
-    };
-    FenceTableCell {
-        inlines,
-        text,
-        colspan: 1,
-        rowspan: 1,
-        is_header,
-    }
-}
-
-fn gov_document_to_fence_blocks(
-    lang: &str,
-    doc: &GovDocument,
-    raw_xml: &[u8],
-) -> FenceBlockDocument {
-    let mut blocks = Vec::new();
-    let kind_label = doc.kind.label();
-    let heading = if doc.title.trim().is_empty() {
-        kind_label.to_owned()
-    } else if doc.title == kind_label {
-        doc.title.clone()
-    } else {
-        format!("{} — {}", doc.title, kind_label)
-    };
-    blocks.push(FenceBlock::Heading {
-        level: 3,
-        text: heading,
-    });
-
-    if !doc.metadata.is_empty() {
-        let headers = vec![
-            plain_fence_cell("項目", true),
-            plain_fence_cell("値", true),
-        ];
-        let rows = doc
-            .metadata
-            .iter()
-            .map(|kv| {
-                vec![
-                    plain_fence_cell(&kv.label, false),
-                    plain_fence_cell(&kv.value, false),
-                ]
-            })
-            .collect();
-        blocks.push(FenceBlock::Table {
-            caption: None,
-            headers,
-            rows,
-        });
+    } {
+        let fence_svg = result.ok()?;
+        let svg_tag = fence_svg
+            .svg
+            .find("<svg")
+            .map_or(fence_svg.svg.as_str(), |idx| &fence_svg.svg[idx..]);
+        let (w, h) = super::parse_svg_dimensions(svg_tag);
+        return Some((fence_svg.svg.into_bytes(), w, h));
     }
 
-    if let Some(svg) = doc.preview_svg.as_deref()
-        && !svg.trim().is_empty()
-    {
-        blocks.push(FenceBlock::Svg {
-            svg: svg.to_owned(),
-            width: None,
-            height: None,
-            alt: (!doc.title.trim().is_empty()).then(|| doc.title.clone()),
-            caption: None,
-        });
-    }
-
-    for section in &doc.sections {
-        if section.headers.is_empty() && section.rows.is_empty() {
-            continue;
+    let doc = default_extensions()
+        .render_fence_blocks(content, info, theme)?
+        .ok()?;
+    doc.blocks.into_iter().find_map(|block| match block {
+        FenceBlock::Svg {
+            svg,
+            width,
+            height,
+            ..
+        } => {
+            let svg_tag = svg.find("<svg").map_or(svg.as_str(), |idx| &svg[idx..]);
+            let (pw, ph) = super::parse_svg_dimensions(svg_tag);
+            Some((svg.into_bytes(), width.unwrap_or(pw), height.unwrap_or(ph)))
         }
-        let headers = section
-            .headers
-            .iter()
-            .map(|h| plain_fence_cell(h, true))
-            .collect();
-        let rows = section
-            .rows
-            .iter()
-            .map(|row| row.iter().map(|c| plain_fence_cell(c, false)).collect())
-            .collect();
-        blocks.push(FenceBlock::Table {
-            caption: (!section.title.trim().is_empty()).then(|| section.title.clone()),
-            headers,
-            rows,
-        });
-    }
+        _ => None,
+    })
+}
 
-    if !doc.fields.is_empty() {
-        let headers = vec![
-            plain_fence_cell("項目パス", true),
-            plain_fence_cell("値", true),
-        ];
-        let rows = doc
-            .fields
-            .iter()
-            .take(200)
-            .map(|f| {
-                vec![
-                    plain_fence_cell(&f.path, false),
-                    plain_fence_cell(&f.value, false),
-                ]
-            })
-            .collect();
-        blocks.push(FenceBlock::Table {
-            caption: Some("XML 項目".to_owned()),
-            headers,
-            rows,
-        });
-    }
-
-    if !doc.signatures.is_empty() {
-        let verified = crate::xml_signature::verify_official_document_signatures(
-            raw_xml,
-            &crate::xml_signature::OfflineTrustPolicy::default(),
-            1,
+/// Enrich `sorane-gov-xml` signature table cells with offline cryptographic verification
+/// and RFC 3161 timestamp counts (`GovXmlFenceRenderer::render_blocks()` runs without
+/// `VerifyOptions` by default).
+fn enrich_gov_xml_signature_blocks(doc: &mut FenceBlockDocument, raw_xml: &[u8]) {
+    let has_sig_table = doc.blocks.iter().any(|b| {
+        matches!(
+            b,
+            FenceBlock::Table {
+                caption: Some(cap),
+                ..
+            } if cap == "電子署名"
         )
-        .ok();
-        let verified_sigs = match verified.as_ref() {
-            Some(crate::xml_signature::OfficialSignatureReport::StandaloneXml { signatures }) => {
-                signatures.as_slice()
-            }
-            _ => &[],
-        };
-        let items = doc
-            .signatures
-            .iter()
-            .enumerate()
-            .map(|(idx, sig)| {
-                let mut parts = Vec::new();
-                if let Some(cert) = sig.x509_cert.as_ref() {
-                    if let Some(cn) = cert.subject_cn.as_deref() {
-                        parts.push(cn.to_owned());
-                    }
-                    if let Some(ca) = cert.authority_hint.as_deref() {
-                        parts.push(format!("({ca})"));
-                    }
-                } else if let Some(subj) = sig.x509_subject_name.as_deref() {
-                    parts.push(subj.to_owned());
-                }
-                if let Some(ts) = sig.xades_signing_time.as_deref() {
-                    parts.push(format!("署名時刻: {ts}"));
-                }
-                if let Some(v) = verified_sigs.get(idx) {
-                    let status = if v.integrity_matches() {
-                        "署名整合性: 一致"
+    });
+    if !has_sig_table {
+        return;
+    }
+    let Ok(crate::xml_signature::OfficialSignatureReport::StandaloneXml {
+        signatures: verified_sigs,
+    }) = crate::xml_signature::verify_official_document_signatures(
+        raw_xml,
+        &crate::xml_signature::OfflineTrustPolicy::default(),
+        1,
+    )
+    else {
+        return;
+    };
+    if verified_sigs.is_empty() {
+        return;
+    }
+
+    let mut ts_notes = Vec::new();
+    for block in &mut doc.blocks {
+        if let FenceBlock::Table {
+            caption: Some(cap),
+            rows,
+            ..
+        } = block
+            && cap == "電子署名"
+        {
+            for (idx, row) in rows.iter_mut().enumerate() {
+                if let (Some(v), Some(status_cell)) = (verified_sigs.get(idx), row.get_mut(2)) {
+                    let (label, tone) = if v.integrity_matches() {
+                        ("署名整合性: 一致", FenceCellTone::Success)
                     } else if matches!(
                         v.signature_value,
                         sorane_gov_xml::signature::SignatureCheck::Mismatch
                     ) {
-                        "署名整合性: 不一致"
+                        ("署名整合性: 不一致", FenceCellTone::Danger)
                     } else {
-                        "署名整合性: 要確認"
+                        ("署名整合性: 要確認", FenceCellTone::Warning)
                     };
-                    parts.push(status.to_owned());
+                    status_cell.text = label.to_owned();
+                    status_cell.inlines = vec![FenceInline::Text {
+                        text: label.to_owned(),
+                    }];
+                    status_cell.tone = tone;
                     if !v.timestamps.is_empty() {
-                        parts.push(format!("RFC 3161 タイムスタンプ: {} 件", v.timestamps.len()));
+                        ts_notes.push(format!(
+                            "署名 #{}: RFC 3161 タイムスタンプ {} 件",
+                            idx + 1,
+                            v.timestamps.len()
+                        ));
                     }
                 }
-                if parts.is_empty() {
-                    parts.push("XMLDSig 署名要素あり".to_owned());
-                }
-                vec![FenceInline::Text {
-                    text: parts.join(" / "),
-                }]
-            })
-            .collect();
-        blocks.push(FenceBlock::Callout {
+            }
+        }
+    }
+    if !ts_notes.is_empty() {
+        doc.blocks.push(FenceBlock::Callout {
             kind: "note".to_owned(),
-            title: Some(format!("電子署名・タイムスタンプ ({} 件)", doc.signatures.len())),
+            title: Some("タイムスタンプ検証".to_owned()),
             blocks: vec![FenceBlock::List {
                 ordered: false,
-                items,
+                items: ts_notes
+                    .into_iter()
+                    .map(|text| vec![FenceInline::Text { text }])
+                    .collect(),
             }],
         });
     }
-
-    FenceBlockDocument {
-        canonical: lang.to_ascii_lowercase(),
-        output_kind: FenceOutputKind::StructuredBlocks,
-        blocks,
-    }
-}
-
-/// Inspect a `sorane-gov-xml` fenced block into structured [`FenceBlockDocument`] IR for DOCX.
-pub(super) fn render_gov_xml_fence_blocks_for_docx(
-    info: &str,
-    content: &str,
-) -> Option<FenceBlockDocument> {
-    let lang = super::fence_routing::fence_language(info).to_ascii_lowercase();
-    let doc = GovXmlRegistry::default_builtin()
-        .inspect_for_fence(&lang, content.as_bytes())
-        .ok()?;
-    let fence_doc = gov_document_to_fence_blocks(&lang, &doc, content.as_bytes());
-    (!fence_doc.blocks.is_empty()).then_some(fence_doc)
-}
-
-/// Render a `sorane-gov-xml` fenced block (`layout=svg`) into an embedded SVG summary card.
-pub(super) fn render_gov_xml_svg_fence(info: &str, content: &str) -> Option<(Vec<u8>, u32, u32)> {
-    let lang = super::fence_routing::fence_language(info).to_ascii_lowercase();
-    let doc = GovXmlRegistry::default_builtin()
-        .inspect_for_fence(&lang, content.as_bytes())
-        .ok()?;
-    let svg = doc.to_summary_svg();
-    let svg_tag = svg.find("<svg").map_or(svg.as_str(), |idx| &svg[idx..]);
-    let (w, h) = super::parse_svg_dimensions(svg_tag);
-    Some((svg.into_bytes(), w, h))
 }
 
 #[cfg(test)]

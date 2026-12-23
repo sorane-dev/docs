@@ -4,7 +4,7 @@
 
 //! Unified offline signature, RFC 3161 timestamp, and certificate-path
 //! verification adapter for Japanese official XML documents and e-Gov ZIP
-//! packages, backed by `sorane-gov-xml` 0.5.0.
+//! packages, backed by `sorane-gov-xml` 0.8.0.
 //!
 //! Also provides [`OfflineTrustPolicy`], shared across official XML/e-Gov ZIP
 //! and PDF verification UI so users can toggle bundled GPKI/LGPKI root anchors
@@ -29,7 +29,8 @@ use crate::format_util::{
     looks_like_xml, parse_xml_bounded, xml_sniff_head,
 };
 use crate::gov_trust_anchors::{
-    ParsedTrustMaterial, jp_public_document_anchor_ders, parse_trust_material_file,
+    ParsedTrustMaterial, jp_public_document_anchor_ders, jp_public_document_anchors,
+    jp_public_document_intermediate_ders, parse_trust_material_file,
 };
 use crate::zip::Archive;
 
@@ -56,7 +57,7 @@ pub struct TrustImportSummary {
 /// Caller-controlled offline trust configuration shared by XML/e-Gov ZIP and PDF UI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OfflineTrustPolicy {
-    /// Include the 4 bundled Japanese public-document CA roots (GPKI OSCA 2019/2024 + LGPKI R2 2018/2023).
+    /// Include the bundled Japanese public-document CA roots (GPKI / LGPKI) and intermediates.
     pub use_jp_public_anchors: bool,
     /// User-selected CA trust anchor certificates (DER).
     pub custom_trust_anchors: Vec<TrustInput>,
@@ -188,11 +189,14 @@ impl OfflineTrustPolicy {
             .unwrap_or(now_unix_seconds)
             .max(1);
         let mut opts = CertificateValidationOptions::new(eval_time, anchors);
-        opts.intermediates = self
-            .custom_intermediates
-            .iter()
-            .map(|x| x.der.clone())
-            .collect();
+        if self.use_jp_public_anchors {
+            opts.intermediates.extend(jp_public_document_intermediate_ders());
+        }
+        for input in &self.custom_intermediates {
+            if !opts.intermediates.iter().any(|existing| existing == &input.der) {
+                opts.intermediates.push(input.der.clone());
+            }
+        }
         opts.crls = self.crls.iter().map(|x| x.der.clone()).collect();
         opts.ocsp_responses = self.ocsp_responses.iter().map(|x| x.der.clone()).collect();
         opts.require_revocation = self.require_revocation;
@@ -203,7 +207,10 @@ impl OfflineTrustPolicy {
     pub fn describe_ja(&self) -> String {
         let mut parts = Vec::new();
         if self.use_jp_public_anchors {
-            parts.push("公文書ルート (GPKI/LGPKI 4件)".to_owned());
+            parts.push(format!(
+                "公文書ルート (GPKI/LGPKI {}件)",
+                jp_public_document_anchors().len()
+            ));
         }
         if !self.custom_trust_anchors.is_empty() {
             parts.push(format!("追加ルート証明書 {}件", self.custom_trust_anchors.len()));
@@ -851,8 +858,11 @@ mod tests {
 
         policy.use_jp_public_anchors = true;
         assert!(policy.has_trust_anchors());
-        assert_eq!(policy.effective_trust_anchors().len(), 4);
+        assert_eq!(policy.effective_trust_anchors().len(), 5);
         assert!(policy.describe_ja().contains("GPKI/LGPKI"));
+        let gov_opts = policy.to_gov_xml_options(1_766_361_600).unwrap();
+        assert_eq!(gov_opts.trust_anchors.len(), 5);
+        assert_eq!(gov_opts.intermediates.len(), 2);
 
         let crl_der = vec![0x30, 0x03, 0x02, 0x01, 0x01];
         let summary = policy.add_file("issuer.crl", &crl_der).unwrap();

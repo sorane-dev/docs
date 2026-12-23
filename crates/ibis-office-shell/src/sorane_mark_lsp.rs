@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.10.3 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
-//! plus host extension fence specs (`sorane-gov-xml`).
+//! In-process LSP provider backed by `sorane-mark` 0.11.0 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
+//! plus host extension fence specs (`sorane-gov-xml` 0.8.0).
 //!
 //! Works identically on native desktop and WASM without spawning an external
 //! `sorane-lsp` process:
@@ -237,7 +237,8 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
     }
     for fence in &analysis.fences {
         if (fence.span.start..fence.span.end).contains(&offset) {
-            let caps = sorane_mark::fence_capabilities(&fence.info);
+            let caps =
+                ibis_formats::markdown::sorane_mark_bridge::unified_fence_capabilities(&fence.info);
             let ext_spec = ibis_formats::markdown::sorane_mark_bridge::lookup_extension_fence_spec(
                 &fence.language,
             );
@@ -253,9 +254,17 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
             let lines = fence.source.lines().count();
             let mut md = format!("**{kind}** (`{}`) — {lines} lines", fence.language);
             if let Some(c) = caps {
-                md.push_str(&format!("\n\nOutput: `{:?}`", c.output_kind));
+                md.push_str(&format!(
+                    "\n\nOutput: `{:?}` (mode: `{:?}`)",
+                    c.output_kind, c.preferred_document_mode
+                ));
                 if c.produces_svg {
                     md.push_str(" (SVG)");
+                }
+                if c.is_extension
+                    && let Some(ext) = ext_spec
+                {
+                    md.push_str(&format!("\n\nExtension provider: `{}`", ext.provider));
                 }
             } else if let Some(ext) = ext_spec {
                 md.push_str(&format!("\n\nExtension provider: `{}`", ext.provider));
@@ -961,5 +970,32 @@ graph LR
         let xbrl_pos = xbrl_md.find("edinet-xbrl").unwrap();
         let (_, xbrl_hover) = build_hover_markdown(xbrl_md, xbrl_pos).expect("edinet-xbrl hover");
         assert!(xbrl_hover.contains("EDINET"), "{xbrl_hover}");
+        assert!(xbrl_hover.contains("mode:"), "{xbrl_hover}");
+
+        // 5. sorane-gov-xml 0.6.0-0.8.0 fences auto-discovered via extension_fence_specs()
+        for (prefix, expected) in [
+            ("```pmda-", "pmda-xml"),
+            ("```landx", "landxml"),
+            ("```cityg", "citygml"),
+            ("```cyclonedx-", "cyclonedx-xml"),
+            ("```jats-", "jats-xml"),
+            ("```ifc-", "ifc-xml"),
+        ] {
+            let items = build_fence_completions(prefix, prefix.len());
+            assert!(
+                items.iter().any(|i| i.label == expected),
+                "expected {expected} completion for {prefix}, got {items:#?}"
+            );
+        }
+
+        // 6. sorane-mark 0.11.0 LintProfile::Standards diagnostics integration
+        let sdo_md = "---\nlint_profile: standards\n---\n\n# Draft Spec\n\n## 1. Requirements\n\nThe client SHALL verify signatures.\n";
+        assert_eq!(
+            sorane_mark::LintProfile::detect(sdo_md, None),
+            Some(sorane_mark::LintProfile::Standards)
+        );
+        let diags = collect_lint_diagnostics_with_profile(sdo_md, None);
+        // Should execute cleanly without panicking; standards profile accepts RFC 2119 SHALL.
+        let _ = diags;
     }
 }

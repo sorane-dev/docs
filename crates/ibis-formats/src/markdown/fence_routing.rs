@@ -15,7 +15,7 @@
 //! `sorane-gov-xml` requires no changes here: capability queries route it automatically across
 //! DOCX import, PPTX slides, HTML export, and the CommonMark round-trip guard (`guard.rs`).
 
-use sorane_mark::{FenceOutputKind, fence_capabilities};
+use sorane_mark::{FenceDocumentMode, FenceOutputKind};
 
 use super::MarkdownTarget;
 
@@ -47,22 +47,17 @@ pub(super) enum NativeFenceKind {
 pub(super) enum FenceRoute {
     /// Handled by a `soraneDocs` native OOXML renderer.
     Native(NativeFenceKind),
-    /// Delegated to `sorane-mark` SVG rendering with lossless `__sorane_mark__` round-trip.
+    /// Delegated to `sorane-mark` (or extension) SVG rendering with lossless `__sorane_mark__` round-trip.
     SoraneMarkSvg {
         /// Whether failed renders fall back to a language-styled code block (`true`) or plain
         /// code block (`false`, preserving legacy `qr`/`dot`/`d2` fallback behavior).
         preserve_code_style: bool,
     },
-    /// Delegated to `sorane-mark` structured [`sorane_mark::FenceBlockDocument`] IR for DOCX.
+    /// Delegated to `sorane-mark` (or extension) structured [`sorane_mark::FenceBlockDocument`] IR for DOCX.
     SoraneMarkBlocks,
-    /// Delegated to `sorane-mark` both for an SVG diagram and accompanying structured table
-    /// (e.g. `incident format=events layout=diagram table=true`).
+    /// Delegated to `sorane-mark` (or extension) both for an SVG diagram and accompanying structured table
+    /// (e.g. `incident format=events layout=diagram table=true` or `gov-xml layout=svg table=true`).
     SoraneMarkSvgAndBlocks,
-    /// Delegated to `sorane-gov-xml` (`GovXmlFenceRenderer` / `FormatRegistry`).
-    GovXml {
-        /// `true` when `layout=svg` requests a summary SVG image instead of DOCX tables.
-        svg_mode: bool,
-    },
     /// Unrecognized or explicitly `layout=source` / `layout=json` fence rendered as code.
     OrdinaryCode,
 }
@@ -128,16 +123,6 @@ pub(super) fn is_incident_event_fence(info: &str) -> bool {
                 .as_deref(),
             Some("diagram" | "svg")
         )
-}
-
-/// Returns `true` when `info` names a Japanese official XML fence handled by `sorane-gov-xml`.
-pub(super) fn is_gov_xml_fence(info: &str) -> bool {
-    let lang = fence_language(info);
-    if lang.is_empty() {
-        return false;
-    }
-    sorane_gov_xml::FormatRegistry::default_builtin()
-        .supports_fence_language(&lang.to_ascii_lowercase())
 }
 
 fn is_truthy_attr(val: Option<&str>) -> bool {
@@ -236,18 +221,12 @@ pub(super) fn classify_fence(info: &str, target: MarkdownTarget) -> FenceRoute {
 
     let layout = fence_attr_value(info, "layout").map(str::to_ascii_lowercase);
 
-    if is_gov_xml_fence(info) {
-        return match layout.as_deref() {
-            Some("source") => FenceRoute::OrdinaryCode,
-            Some("svg") => FenceRoute::GovXml { svg_mode: true },
-            _ if target == MarkdownTarget::Document => FenceRoute::GovXml { svg_mode: false },
-            _ => FenceRoute::OrdinaryCode,
-        };
-    }
-
-    if let Some(caps) = fence_capabilities(info)
+    if let Some(caps) = super::sorane_mark_bridge::unified_fence_capabilities(info)
         && caps.is_enabled
     {
+        if caps.preferred_document_mode == FenceDocumentMode::SourceCode {
+            return FenceRoute::OrdinaryCode;
+        }
         if caps.produces_svg {
             if target == MarkdownTarget::Document
                 && is_truthy_attr(fence_attr_value(info, "table"))
@@ -293,10 +272,7 @@ pub(super) fn is_dialect_fence(info: &str) -> bool {
     {
         return true;
     }
-    if is_gov_xml_fence(info) {
-        return true;
-    }
-    fence_capabilities(info).is_some_and(|c| c.is_enabled)
+    super::sorane_mark_bridge::unified_fence_capabilities(info).is_some_and(|c| c.is_enabled)
 }
 
 /// Returns `true` when `info` delegates to `sorane-mark` SVG rendering.
@@ -385,11 +361,17 @@ mod tests {
 
         assert_eq!(
             classify_fence("etax", MarkdownTarget::Document),
-            FenceRoute::GovXml { svg_mode: false }
+            FenceRoute::SoraneMarkBlocks
         );
         assert_eq!(
             classify_fence("gov-xml layout=svg", MarkdownTarget::Document),
-            FenceRoute::GovXml { svg_mode: true }
+            FenceRoute::SoraneMarkSvg {
+                preserve_code_style: true,
+            }
+        );
+        assert_eq!(
+            classify_fence("gov-xml layout=svg table=true", MarkdownTarget::Document),
+            FenceRoute::SoraneMarkSvgAndBlocks
         );
         assert_eq!(
             classify_fence("fhir-xml layout=source", MarkdownTarget::Document),
@@ -397,7 +379,13 @@ mod tests {
         );
         assert_eq!(
             classify_fence("iso20022 layout=svg", MarkdownTarget::Presentation),
-            FenceRoute::GovXml { svg_mode: true }
+            FenceRoute::SoraneMarkSvg {
+                preserve_code_style: true,
+            }
+        );
+        assert_eq!(
+            classify_fence("etax", MarkdownTarget::Presentation),
+            FenceRoute::OrdinaryCode
         );
         assert!(is_dialect_fence("etax"));
         assert!(is_dialect_fence("gov-xml"));
@@ -405,20 +393,39 @@ mod tests {
         assert!(is_dialect_fence("iso20022"));
         assert_eq!(
             classify_fence("moj-map", MarkdownTarget::Document),
-            FenceRoute::GovXml { svg_mode: false }
+            FenceRoute::SoraneMarkBlocks
         );
         assert_eq!(
             classify_fence("chizu-xml layout=svg", MarkdownTarget::Presentation),
-            FenceRoute::GovXml { svg_mode: true }
+            FenceRoute::SoraneMarkSvg {
+                preserve_code_style: true,
+            }
         );
         assert_eq!(
             classify_fence("edinet-xbrl", MarkdownTarget::Document),
-            FenceRoute::GovXml { svg_mode: false }
+            FenceRoute::SoraneMarkBlocks
         );
-        assert!(is_dialect_fence("moj-map"));
-        assert!(is_dialect_fence("chizu-xml"));
-        assert!(is_dialect_fence("edinet-xbrl"));
-        assert!(is_dialect_fence("xbrl-xml"));
+        for lang in [
+            "moj-map",
+            "chizu-xml",
+            "edinet-xbrl",
+            "xbrl-xml",
+            "pmda-xml",
+            "landxml",
+            "citygml",
+            "cyclonedx-xml",
+            "jats-xml",
+            "ifc-xml",
+            "saml-xml",
+            "rss-xml",
+        ] {
+            assert!(is_dialect_fence(lang), "expected dialect fence: {lang}");
+            assert_eq!(
+                classify_fence(lang, MarkdownTarget::Document),
+                FenceRoute::SoraneMarkBlocks,
+                "expected SoraneMarkBlocks route for {lang}"
+            );
+        }
     }
 
     #[test]

@@ -2,82 +2,23 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Bundled Japanese public-document root CA trust anchors (GPKI / LGPKI) and
-//! bounded DER/PEM parsers for user-selected offline trust evidence (CA certs,
-//! CRLs, and OCSP responses).
+//! Bundled Japanese public-document root CA trust anchors (re-exported from
+//! `sorane-gov-xml` 0.8.0) and bounded DER/PEM parsers for user-selected
+//! offline trust evidence (CA certs, CRLs, and OCSP responses).
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
+
+pub use sorane_gov_xml::trust_anchors::{
+    PublicTrustAnchor, PublicTrustPreset, all_trust_presets, jp_public_document_anchor_ders,
+    jp_public_document_anchors, jp_public_document_intermediate_ders,
+    jp_public_document_intermediates, jpki_signing_anchors, moj_commercial_registration_anchors,
+};
 
 /// Maximum decoded size of one user-selected certificate (matches `sorane-gov-xml`).
 pub const MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
 /// Maximum decoded size of one user-selected CRL or OCSP response.
 pub const MAX_REVOCATION_BYTES: usize = 16 * 1024 * 1024;
-
-/// A pinned public CA root certificate bundled for explicit offline verification.
-#[derive(Clone, Copy, Debug)]
-pub struct PublicTrustAnchor {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub source_url: &'static str,
-    pub fingerprint_source_url: &'static str,
-    pub sha256: &'static str,
-    pub der: &'static [u8],
-}
-
-const GPKI_OSCA_2024_DER: &[u8] =
-    include_bytes!("../assets/gov_trust_anchors/gpki-osca-2024.der");
-const GPKI_OSCA_2019_DER: &[u8] =
-    include_bytes!("../assets/gov_trust_anchors/gpki-osca-2019.der");
-const LGPKI_ORG_R2_2023_DER: &[u8] =
-    include_bytes!("../assets/gov_trust_anchors/lgpki-organization-r2-2023.der");
-const LGPKI_ORG_R2_2018_DER: &[u8] =
-    include_bytes!("../assets/gov_trust_anchors/lgpki-organization-r2-2018.der");
-
-const JP_PUBLIC_ANCHORS: &[PublicTrustAnchor] = &[
-    PublicTrustAnchor {
-        id: "gpki-osca-2024",
-        label: "GPKI 官職認証局 2024",
-        source_url: "https://www.gpki.go.jp/osca/OSCAroot.der",
-        fingerprint_source_url: "https://www.gpki.go.jp/selfcert/finger_print.html",
-        sha256: "b54db5ab375147951e0e51b6230559d96edb535e7f1180e5ef4319e2ed6d0c1c",
-        der: GPKI_OSCA_2024_DER,
-    },
-    PublicTrustAnchor {
-        id: "gpki-osca-2019",
-        label: "GPKI 官職認証局 2019",
-        source_url: "https://www.gpki.go.jp/osca/OSCAroot_1.der",
-        fingerprint_source_url: "https://www.gpki.go.jp/selfcert/finger_print.html",
-        sha256: "fa6336bbc778ca241a59facf07470123426556046c3cbff08ab860b281f55763",
-        der: GPKI_OSCA_2019_DER,
-    },
-    PublicTrustAnchor {
-        id: "lgpki-organization-r2-2023",
-        label: "LGPKI 組織認証局 R2（2023年鍵更新後）",
-        source_url: "https://www.lgpki.go.jp/CAInfo/ocar2ver2.cer",
-        fingerprint_source_url: "https://www.lgpki.go.jp/CAInfo/install.htm",
-        sha256: "ca137029c6ccceac815684de4243aab411d430eee64ee6f694e451d92ca8b9ed",
-        der: LGPKI_ORG_R2_2023_DER,
-    },
-    PublicTrustAnchor {
-        id: "lgpki-organization-r2-2018",
-        label: "LGPKI 組織認証局 R2（2023年鍵更新前）",
-        source_url: "https://www.lgpki.go.jp/CAInfo/ocar2.cer",
-        fingerprint_source_url: "https://www.lgpki.go.jp/CAInfo/install.htm",
-        sha256: "d606a5337882906fadec3d2930bc699e5c8ae0f435a6f8e3fd49e2e59b3624d0",
-        der: LGPKI_ORG_R2_2018_DER,
-    },
-];
-
-/// Return the bundled Japanese public-document root CA trust anchors (GPKI & LGPKI).
-pub fn jp_public_document_anchors() -> &'static [PublicTrustAnchor] {
-    JP_PUBLIC_ANCHORS
-}
-
-/// Return the DER bytes of all bundled Japanese public-document trust anchors.
-pub fn jp_public_document_anchor_ders() -> Vec<Vec<u8>> {
-    JP_PUBLIC_ANCHORS.iter().map(|a| a.der.to_vec()).collect()
-}
 
 /// Parsed offline trust material supplied by the user from local files.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,26 +171,31 @@ mod tests {
     #[test]
     fn bundled_gpki_and_lgpki_anchors_match_pinned_sha256_and_parse_as_cas() {
         let anchors = jp_public_document_anchors();
-        assert_eq!(anchors.len(), 4);
-        for anchor in anchors {
-            assert_eq!(
-                sha256_hex(anchor.der),
-                anchor.sha256,
-                "SHA-256 mismatch for {}",
-                anchor.id
-            );
-            assert!(
-                sorane_gov_xml::x509::parse_x509_der(anchor.der).is_some(),
-                "failed to parse {}",
-                anchor.id
-            );
+        assert_eq!(anchors.len(), 5);
+        let intermediates = jp_public_document_intermediates();
+        assert_eq!(intermediates.len(), 2);
+        for preset in all_trust_presets() {
+            for cert in preset.anchors.iter().chain(preset.intermediates.iter()) {
+                assert_eq!(
+                    sha256_hex(cert.der),
+                    cert.sha256,
+                    "SHA-256 mismatch for {}",
+                    cert.id
+                );
+                assert!(
+                    sorane_gov_xml::x509::parse_x509_der(cert.der).is_some(),
+                    "failed to parse {}",
+                    cert.id
+                );
+            }
         }
 
-        // Verify sorane-gov-xml's CertificateValidator accepts all 4 bundled anchors
-        let opts = sorane_gov_xml::signature::pki::CertificateValidationOptions::new(
+        // Verify sorane-gov-xml's CertificateValidator accepts all bundled public roots & intermediates
+        let mut opts = sorane_gov_xml::signature::pki::CertificateValidationOptions::new(
             1_766_361_600, // 2025-12-22T00:00:00Z
             jp_public_document_anchor_ders(),
         );
+        opts.intermediates = jp_public_document_intermediate_ders();
         sorane_gov_xml::signature::pki::CertificateValidator::new(&opts)
             .expect("bundled GPKI/LGPKI anchors should be accepted by CertificateValidator");
     }

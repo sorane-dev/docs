@@ -765,7 +765,7 @@ struct Args {
     cbom_hosts: Option<std::path::PathBuf>,
     /// `--export cbom-plan`: optional previous plan workbook (`--previous <prev.xlsx>`).
     cbom_previous: Option<std::path::PathBuf>,
-    /// Optional domain lint profile (`gov-accessible`, `agent-skill`, `madr`) for `--export md-lint|md-lint-sarif`.
+    /// Optional domain lint profile (`gov-accessible`, `agent-skill`, `madr`, `standards`) for `--export md-lint|md-lint-sarif`.
     lint_profile: Option<String>,
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -1295,7 +1295,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         }
         if ibis_formats::markdown::LintProfile::from_name(profile).is_none() {
             return Err(format!(
-                "--lint-profile must be gov-accessible, agent-skill, or madr: {profile}"
+                "--lint-profile must be gov-accessible, agent-skill, madr, or standards: {profile}"
             ));
         }
     }
@@ -3480,7 +3480,7 @@ mod web {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Detect the `sorane-mark` domain lint profile (`gov-accessible`, `agent-skill`, `madr`).
+    /// Detect the `sorane-mark` domain lint profile (`gov-accessible`, `agent-skill`, `madr`, `standards`).
     #[wasm_bindgen]
     pub fn sorane_mark_detect_lint_profile(source: &str, file_name: Option<String>) -> Option<String> {
         ibis_formats::markdown::detect_lint_profile(source, file_name.as_deref())

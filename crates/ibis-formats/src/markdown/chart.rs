@@ -1251,46 +1251,8 @@ pub(super) fn build_sized_picture_paragraph(
 }
 
 pub(super) fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
-    let tag_end = svg.find('>').unwrap_or(svg.len());
-    let header = &svg[..tag_end];
-    let extract_attr = |name: &str| -> Option<f64> {
-        let needle = format!("{name}=");
-        let pos = header.find(&needle)?;
-        let rest = &header[pos + needle.len()..];
-        let quote = rest.chars().next()?;
-        if quote != '"' && quote != '\'' {
-            return None;
-        }
-        let val = rest[1..].split(quote).next()?;
-        let num: String = val
-            .trim()
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        num.parse::<f64>().ok().filter(|v| *v > 0.0 && v.is_finite())
-    };
-    if let (Some(w), Some(h)) = (extract_attr("width"), extract_attr("height")) {
-        return ((w.round() as u32).clamp(64, 2400), (h.round() as u32).clamp(64, 2400));
-    }
-    if let Some(pos) = header.find("viewBox=") {
-        let rest = &header[pos + "viewBox=".len()..];
-        if let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') {
-            if let Some(val) = rest[1..].split(quote).next() {
-                let nums: Vec<f64> = val
-                    .split(|c: char| c.is_whitespace() || c == ',')
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|s| s.parse::<f64>().ok())
-                    .collect();
-                if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
-                    return (
-                        (nums[2].round() as u32).clamp(64, 2400),
-                        (nums[3].round() as u32).clamp(64, 2400),
-                    );
-                }
-            }
-        }
-    }
-    (720, 420)
+    let (w, h) = sorane_mark::parse_svg_dimensions(svg);
+    (w.unwrap_or(720).clamp(64, 2400), h.unwrap_or(420).clamp(64, 2400))
 }
 
 #[inline(never)]
@@ -1405,32 +1367,6 @@ pub(super) fn push_fenced_block(
                 push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
             }
             if blocks.len() == initial_len {
-                blocks.push(build_styled_code_block(content, fence_info, ctx));
-            }
-        }
-        FenceRoute::GovXml { svg_mode: true } => {
-            if let Some((bytes, w, h)) =
-                sorane_mark_bridge::render_gov_xml_svg_fence(fence_info, content)
-            {
-                let source = format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
-                blocks.push(build_diagram_svg_paragraph(
-                    bytes,
-                    w,
-                    h,
-                    sorane_mark_bridge::MARKER,
-                    &source,
-                    ctx,
-                ));
-            } else {
-                blocks.push(build_styled_code_block(content, fence_info, ctx));
-            }
-        }
-        FenceRoute::GovXml { svg_mode: false } => {
-            if let Some(doc) =
-                sorane_mark_bridge::render_gov_xml_fence_blocks_for_docx(fence_info, content)
-            {
-                push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
-            } else {
                 blocks.push(build_styled_code_block(content, fence_info, ctx));
             }
         }
@@ -1986,10 +1922,48 @@ fn push_fence_inlines(
                 fmt.italic = Some(true);
                 push_fence_inlines(children, &fmt, base_link, base_rev, out);
             }
+            FenceInline::Underline { children } => {
+                let mut fmt = base_fmt.clone();
+                fmt.underline = Some(true);
+                push_fence_inlines(children, &fmt, base_link, base_rev, out);
+            }
+            FenceInline::Superscript { children } => {
+                let mut fmt = base_fmt.clone();
+                fmt.position = Some(VerticalPosition::Superscript);
+                push_fence_inlines(children, &fmt, base_link, base_rev, out);
+            }
+            FenceInline::Subscript { children } => {
+                let mut fmt = base_fmt.clone();
+                fmt.position = Some(VerticalPosition::Subscript);
+                push_fence_inlines(children, &fmt, base_link, base_rev, out);
+            }
             FenceInline::Code { text } => {
                 let mut fmt = base_fmt.clone();
                 fmt.font = Some(CODE_FONT.to_owned());
                 out.push(make_run(FlowRunKind::Text(text.clone()), &fmt, base_link, base_rev));
+            }
+            FenceInline::Math { tex, .. } => {
+                let mut fmt = base_fmt.clone();
+                fmt.italic = Some(true);
+                out.push(make_run(FlowRunKind::Text(tex.clone()), &fmt, base_link, base_rev));
+            }
+            FenceInline::Ruby { base, ruby } => {
+                let (size, raise, align) = ibis_doc_model::new_ruby_defaults(
+                    base_fmt.size.unwrap_or(1100),
+                );
+                out.push(make_run(
+                    FlowRunKind::Ruby {
+                        base: base.clone(),
+                        text: ruby.clone(),
+                        size,
+                        raise,
+                        align,
+                        font: None,
+                    },
+                    base_fmt,
+                    base_link,
+                    base_rev,
+                ));
             }
             FenceInline::Ins { children } => {
                 let rev = Revision {
@@ -2017,10 +1991,25 @@ fn push_fence_inlines(
                 };
                 push_fence_inlines(children, base_fmt, Some(&link), base_rev, out);
             }
+            FenceInline::Anchor { children, .. } => {
+                push_fence_inlines(children, base_fmt, base_link, base_rev, out);
+            }
             FenceInline::LineBreak => {
                 out.push(make_run(FlowRunKind::LineBreak, base_fmt, base_link, base_rev));
             }
         }
+    }
+}
+
+fn fence_cell_tone_style(tone: sorane_mark_bridge::FenceCellTone) -> (Option<Rgb>, Option<Rgb>) {
+    use sorane_mark_bridge::FenceCellTone;
+    match tone {
+        FenceCellTone::Neutral => (None, None),
+        FenceCellTone::Info => (Some(Rgb(0xEFF6FF)), Some(Rgb(0x1D4ED8))),
+        FenceCellTone::Success => (Some(Rgb(0xECFDF5)), Some(Rgb(0x047857))),
+        FenceCellTone::Warning => (Some(Rgb(0xFFFBEB)), Some(Rgb(0xB45309))),
+        FenceCellTone::Danger => (Some(Rgb(0xFEF2F2)), Some(Rgb(0xB91C1C))),
+        FenceCellTone::Muted => (Some(Rgb(0xF8FAFC)), Some(Rgb(0x64748B))),
     }
 }
 
@@ -2029,6 +2018,8 @@ fn build_fence_table_block(
     rows: &[Vec<sorane_mark_bridge::FenceTableCell>],
     ctx: &mut ParseContext<'_>,
 ) -> Block {
+    use sorane_mark_bridge::FenceTableAlign;
+
     let all_rows: Vec<(bool, &[sorane_mark_bridge::FenceTableCell])> = if !headers.is_empty() {
         std::iter::once((true, headers))
             .chain(rows.iter().map(|r| (false, r.as_slice())))
@@ -2103,8 +2094,14 @@ fn build_fence_table_block(
             let colspan = cell.colspan.max(1).min(col_count - col_idx);
             let rowspan = cell.rowspan.max(1);
             let is_header = is_hdr_row || cell.is_header;
+            let (tone_bg, tone_fg) = if is_header {
+                (Some(header_bg), None)
+            } else {
+                fence_cell_tone_style(cell.tone)
+            };
             let base_fmt = RunFormat {
                 bold: is_header.then_some(true),
+                color: tone_fg,
                 ..RunFormat::default()
             };
             let mut runs = Vec::new();
@@ -2113,10 +2110,16 @@ fn build_fence_table_block(
             } else if !cell.text.is_empty() {
                 runs = parse_inlines(&cell.text, ctx, &base_fmt);
             }
+            let align = cell.align.map(|a| match a {
+                FenceTableAlign::Left => FlowAlign::Left,
+                FenceTableAlign::Center => FlowAlign::Center,
+                FenceTableAlign::Right => FlowAlign::Right,
+            });
             let mut p = FlowParagraph {
                 id: ctx.fresh_id(),
                 style: ctx.styles.default_paragraph.clone(),
                 direct: ParaFormat {
+                    align,
                     before: Some(EMU_PER_PT),
                     after: Some(EMU_PER_PT),
                     ..ParaFormat::default()
@@ -2140,7 +2143,7 @@ fn build_fence_table_block(
                 merge,
                 blocks: vec![Block::Paragraph(p)],
                 borders: [grid_border; 4],
-                shading: is_header.then_some(header_bg),
+                shading: tone_bg,
                 margins: [3 * EMU_PER_PT, 5 * EMU_PER_PT, 3 * EMU_PER_PT, 5 * EMU_PER_PT],
                 ..FlowCell::default()
             });
@@ -2314,6 +2317,28 @@ fn push_fence_blocks_into(
                     &source,
                     ctx,
                 ));
+            }
+            FenceBlock::Chart(spec) => {
+                if let Some(svg) = spec.fallback_svg.as_deref() {
+                    let svg_tag = svg
+                        .find("<svg")
+                        .map_or(svg, |idx| &svg[idx..]);
+                    let (parsed_w, parsed_h) = parse_svg_dimensions(svg_tag);
+                    let w = spec.width.unwrap_or(parsed_w);
+                    let h = spec.height.unwrap_or(parsed_h);
+                    let source =
+                        format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
+                    blocks.push(build_diagram_svg_paragraph(
+                        svg.as_bytes().to_vec(),
+                        w,
+                        h,
+                        sorane_mark_bridge::MARKER,
+                        &source,
+                        ctx,
+                    ));
+                } else {
+                    blocks.push(build_styled_code_block(content, fence_info, ctx));
+                }
             }
         }
     }

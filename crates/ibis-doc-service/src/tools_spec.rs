@@ -74,7 +74,7 @@ fn spec_diagnose(service: &mut Service, args: &Value) -> Result<Value, ToolError
     let explicit_profile = match args.opt_str("lint_profile")? {
         Some(raw) => Some(LintProfile::from_name(raw).ok_or_else(|| {
             ToolError::invalid(format!(
-                "unsupported lint_profile '{raw}' (expected gov-accessible, agent-skill, or madr)"
+                "unsupported lint_profile '{raw}' (expected gov-accessible, agent-skill, madr, or standards)"
             ))
         })?),
         None => None,
@@ -1040,7 +1040,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("path", string("Readable .md / .markdown file path (mutually exclusive with markdown).")),
                         ("markdown", string("Inline Markdown text to diagnose when path is omitted.")),
                         ("mode", json!({"enum": ["all", "spec", "standards", "sorane-mark"], "description": "Which linter suite to run (default: all; use sorane-mark or set lint_profile/fix/sarif to run sorane-mark linting)."})),
-                        ("lint_profile", json!({"enum": ["gov-accessible", "agent-skill", "madr"], "description": "Preset domain lint profile for sorane-mark (auto-detected from frontmatter lint_profile or SKILL.md when omitted)."})),
+                        ("lint_profile", json!({"enum": ["gov-accessible", "agent-skill", "madr", "standards"], "description": "Preset domain lint profile for sorane-mark (auto-detected from frontmatter lint_profile or SKILL.md when omitted)."})),
                         ("fix", boolean("Apply safe non-destructive sorane-mark auto-fixes and return fixed_markdown + applied_fixes (default: false).")),
                         ("sarif", boolean("Include a SARIF 2.1.0 JSON log in the 'sarif' field (default: false).")),
                     ],
@@ -1310,7 +1310,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_ai_markdown",
-            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.10.3), either writing output_path or returning markdown directly.",
+            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.11.0), either writing output_path or returning markdown directly.",
             access: Access::File,
             returns_content: true,
             schema: &|| {
@@ -1355,7 +1355,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_typst",
-            description: "Export a Markdown document to pure-Rust Typst (.typ) source via sorane-mark 0.10.3.",
+            description: "Export a Markdown document to pure-Rust Typst (.typ) source via sorane-mark 0.11.0.",
             access: Access::File,
             returns_content: true,
             schema: &|| {
@@ -1372,7 +1372,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_webpub_manifest",
-            description: "Generate a W3C / Vivliostyle Web Publication Manifest (publication.json) populated from Markdown front matter metadata via sorane-mark 0.10.3.",
+            description: "Generate a W3C / Vivliostyle Web Publication Manifest (publication.json) populated from Markdown front matter metadata via sorane-mark 0.11.0.",
             access: Access::File,
             returns_content: true,
             schema: &|| {

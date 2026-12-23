@@ -72,8 +72,9 @@ pub use document_template::watermark_commands;
 pub(crate) use document_template::restyle_flow_document_with_theme;
 pub use sorane_mark_bridge::{
     AiMarkdownDocument, AiMarkdownExportOptions, AiMarkdownOptions, AppliedFix, Audience,
-    CriticChange, CriticChangeKind, DocumentSourceMap, EditionContainerMode, ExtensionFenceSpec,
-    FenceBlock, FenceBlockDocument, FenceCapabilities, FenceInline, FenceOutputKind,
+    ChartSeriesSpec, ChartSpec, CriticChange, CriticChangeKind, DocumentSourceMap,
+    EditionContainerMode, ExtensionFenceSpec, FenceBlock, FenceBlockDocument, FenceCapabilities,
+    FenceCellTone, FenceDocumentMode, FenceInline, FenceOutputKind, FenceTableAlign,
     FenceTableCell, FixReport, LintIssue, LintProfile, LintReport, LintSeverity, LintSummary,
     LlmsEntry, LlmsExportOutput, LlmsOptions, ManualProfile, MarkdownHtmlOptions,
     MarkdownHtmlOutput, PublicationConfig, PublicationEntry, PublicationSelectionOptions,
@@ -86,6 +87,7 @@ pub use sorane_mark_bridge::{
     export_markdown_webpub_manifest, extension_fence_specs, extract_markdown_critic_markup,
     fix_markdown_lint, lint_markdown_sarif, lint_markdown_with_profile, lookup_extension_fence_spec,
     render_markdown_to_html, select_publication_markdown, select_publication_markdown_with_options,
+    unified_fence_capabilities,
 };
 pub mod roundtrip;
 
