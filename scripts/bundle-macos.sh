@@ -19,11 +19,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 QUICK=
-MAS=
 for arg in "$@"; do
   case "$arg" in
     --quick) QUICK=1 ;;
-    --mas) MAS=1 ;;
   esac
 done
 # The distribution keeps the release defaults (no incremental, default LTO); Cargo.toml's release profile is for development.
@@ -45,10 +43,7 @@ export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-macos.md"
 python3 scripts/check-gpui-hazards.py --self-test
 python3 scripts/check-gpui-hazards.py
 python3 scripts/gen-web-licenses.py macos
-BUILD_PKGS=(-p ibis-office-app)
-if [[ -z $MAS ]]; then
-  BUILD_PKGS+=(-p ibis-office-updater)
-fi
+BUILD_PKGS=(-p ibis-office-app -p ibis-office-updater)
 # CARGO_HOME and RUSTUP_HOME may be elsewhere than under $HOME (a build with another HOME, a CI machine): the prefixes come from them (GitHub #357, the debug symbols of a release).
 # The last remap that matches wins: the repository's own prefix comes first, so that a CARGO_HOME inside the repository (a test build with its own CARGO_HOME) is still named crates.io, not ./<where it is>.
 # One table of path-prefix pairs feeds both rustc (--remap-path-prefix) and C/C++/Objective-C/ASM via cc / clang (-ffile-prefix-map):
@@ -70,18 +65,10 @@ if [[ -n $QUICK ]]; then
   cargo build --release --locked "${BUILD_PKGS[@]}"
   BIN_DIR=target/release
 elif [[ "$PROFILE" == release ]]; then
-export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-macos.md"
-python3 scripts/check-gpui-hazards.py --self-test
-python3 scripts/check-gpui-hazards.py
-python3 scripts/gen-web-licenses.py macos
-BUILD_PKGS=(-p ibis-office-app)
-if [[ -z $MAS ]]; then
-  BUILD_PKGS+=(-p ibis-office-updater)
-fi
   # The symbol table is dropped from what is distributed (dist-profile.sh, GitHub #357); the line tables and the function names go to a .dSYM beside the executable
   # (rustc runs dsymutil: split-debuginfo=packed), which is kept in work/dsym/<version>/ below for reading a crash log. The machine code does not change.
   # C/C++/ASM crates built via `cc` (e.g. ring) also receive C_REMAP via CFLAGS/CXXFLAGS/ASMFLAGS so their DWARF entries in the .dSYM carry no machine paths.
-  RUSTFLAGS="$REMAP" CFLAGS="$C_REMAP" CXXFLAGS="$C_REMAP" ASMFLAGS="$C_REMAP" CARGO_TARGET_DIR=target/dist CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed cargo build --release --locked -p ibis-office-app -p ibis-office-updater
+  RUSTFLAGS="$REMAP" CFLAGS="$C_REMAP" CXXFLAGS="$C_REMAP" ASMFLAGS="$C_REMAP" CARGO_TARGET_DIR=target/dist CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed cargo build --release --locked "${BUILD_PKGS[@]}"
   BIN_DIR=target/dist/release
 else
   cargo build --locked "${BUILD_PKGS[@]}"
@@ -92,7 +79,7 @@ fi
 # version, per line).
 VERSION=$(awk -F'\t' '$1 == "macOS" { sub(/\r$/, "", $2); print $2 }' crates/build-version.txt)
 [[ -n $VERSION ]] || { echo "build-version.txt has no macOS line" >&2; exit 1; }
-BUNDLE_VERSION="${MAS_BUNDLE_VERSION:-${MACOS_BUNDLE_VERSION:-$VERSION}}"
+BUNDLE_VERSION="${MACOS_BUNDLE_VERSION:-$VERSION}"
 
 # GitHub #357: keep the .dSYM of the distribution's executables (outside the repository's tracked files and outside the .app).
 if [[ "$PROFILE" == release && -z $QUICK ]]; then
@@ -109,12 +96,10 @@ APP="target/$PROFILE/soraneDocs.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/ibisOffice" "$APP/Contents/MacOS/ibisOffice"
-if [[ -z $MAS ]]; then
-  # The automatic update (todo-fix #35): ibisOffice starts the ibisOfficeUpdater of
-  # the NEW app it downloaded, which swaps the apps. It is inside the signed (and
-  # notarized) app, so it cannot be swapped for another.
-  cp "$BIN_DIR/ibisOfficeUpdater" "$APP/Contents/MacOS/ibisOfficeUpdater"
-fi
+# The automatic update (todo-fix #35): ibisOffice starts the ibisOfficeUpdater of
+# the NEW app it downloaded, which swaps the apps. It is inside the signed (and
+# notarized) app, so it cannot be swapped for another.
+cp "$BIN_DIR/ibisOfficeUpdater" "$APP/Contents/MacOS/ibisOfficeUpdater"
 cp crates/ibis-office-app/macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # The icons of the files ibisOffice opens (K0048): the blue document, green spreadsheet and orange presentation icons, which the
 # document types below name (made by scripts/gen-doc-icons.py).
@@ -135,10 +120,6 @@ cp crates/ibis-formats/data/artborders/OfficeOpenXML-WordprocessingMLArtBorders.
 BRAND_NAME=$(python3 -c "import json; print(json.load(open('brand.json'))['productName'])" 2>/dev/null || echo "soraneDocs")
 BRAND_BUNDLE_ID=$(python3 -c "import json; print(json.load(open('brand.json'))['bundleId'])" 2>/dev/null || echo "dev.sorane.docs")
 MIN_SYSTEM_VERSION="11.0"
-if [[ -n $MAS ]]; then
-  # Apple requires macOS 12.0+ deployment target for arm64-only Mac App Store submissions.
-  MIN_SYSTEM_VERSION="12.0"
-fi
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -192,66 +173,17 @@ if [[ "$PROFILE" == release && -x scripts/macos-quicklook-appex.sh && -d apps/ma
   fi
 fi
 
-if [[ -n $MAS ]]; then
-  python3 scripts/set-apple-export-compliance.py "$APP/Contents/Info.plist"
-  ENTITLEMENTS_FILE="crates/ibis-office-app/macos/mas.entitlements"
-  TEMP_ENTITLEMENTS=""
-  if [[ -n "${MAS_PROVISIONING_PROFILE:-}" ]]; then
-    cp "$MAS_PROVISIONING_PROFILE" "$APP/Contents/embedded.provisionprofile"
-    TEMP_ENTITLEMENTS=$(mktemp "${TMPDIR:-/tmp}/mas-entitlements.XXXXXX.plist")
-    security cms -D -i "$MAS_PROVISIONING_PROFILE" | python3 -c '
-import plistlib, sys
-profile = plistlib.loads(sys.stdin.buffer.read())
-prof_ent = profile.get("Entitlements", {})
-with open(sys.argv[1], "rb") as f:
-    ent = plistlib.load(f)
-for key in ("com.apple.application-identifier", "com.apple.developer.team-identifier"):
-    if key in prof_ent:
-        ent[key] = prof_ent[key]
-domain = "webcredentials:docs.sorane.dev"
-domains = prof_ent.get("com.apple.developer.associated-domains", [])
-if prof_ent.get("com.apple.application-identifier") == "B9XQU4JP48.dev.sorane.docs" and (
-    "*" in domains or domain in domains
-):
-    ent["com.apple.developer.associated-domains"] = [domain]
-else:
-    print("The provisioning profile does not authorize Docs Passkey PRF.", file=sys.stderr)
-with open(sys.argv[2], "wb") as f:
-    plistlib.dump(ent, f)
-' "$ENTITLEMENTS_FILE" "$TEMP_ENTITLEMENTS"
-    ENTITLEMENTS_FILE="$TEMP_ENTITLEMENTS"
-  fi
-  SIGN_ID="${MAS_APP_SIGN_IDENTITY:--}"
-  SIGN_OPTS=(--force --sign "$SIGN_ID" --entitlements "$ENTITLEMENTS_FILE")
-  if [[ "$SIGN_ID" != "-" ]]; then
-    SIGN_OPTS+=(--options runtime --timestamp)
-  fi
-  codesign "${SIGN_OPTS[@]}" "$APP"
-  if [[ -n "$TEMP_ENTITLEMENTS" ]]; then
-    rm -f "$TEMP_ENTITLEMENTS"
-  fi
-  if [[ -n "${MAS_INSTALLER_SIGN_IDENTITY:-}" ]]; then
-    PKG="target/$PROFILE/Docs-mas.pkg"
-    rm -f "$PKG"
-    productbuild --component "$APP" /Applications --sign "$MAS_INSTALLER_SIGN_IDENTITY" "$PKG"
-    echo "Built signed Mac App Store package: $PKG"
-  fi
-else
-  # Ad-hoc signature so Apple Silicon runs the copied executables (the updater is
-  # signed on its own first, then the app seals it).
-  codesign --force --sign - "$APP/Contents/MacOS/ibisOfficeUpdater"
-  codesign --force --sign - "$APP"
-fi
+# Ad-hoc signature so Apple Silicon runs the copied executables (the updater is
+# signed on its own first, then the app seals it).
+codesign --force --sign - "$APP/Contents/MacOS/ibisOfficeUpdater"
+codesign --force --sign - "$APP"
 
 # Tell Finder and the Dock the app changed, so they show the current icon
 # instead of a cached (or blank) one after a rebuild in the same place.
 touch "$APP"
 # GitHub #357: what is distributed (the .app and the .dSYMs kept for the release) has none of this machine's paths or names in it: the build fails if it has.
 if [[ "$PROFILE" == release && -z $QUICK ]]; then
-  DSYMS=("$DSYM_DIR/ibisOffice.dSYM")
-  if [[ -z $MAS ]]; then
-    DSYMS+=("$DSYM_DIR/ibisOfficeUpdater.dSYM")
-  fi
+  DSYMS=("$DSYM_DIR/ibisOffice.dSYM" "$DSYM_DIR/ibisOfficeUpdater.dSYM")
   bash scripts/check-symbol-paths.sh "$APP" "${DSYMS[@]}"
 fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true

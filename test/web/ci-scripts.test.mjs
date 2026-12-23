@@ -11,15 +11,13 @@ import {
   pollPlatformBuilds,
 } from '../../scripts/testflight-status.mjs';
 
-test('findBlockingRuns serializes Desktop -> MAS -> iOS without deadlocking', () => {
+test('findBlockingRuns serializes Desktop -> iOS without deadlocking', () => {
   const runs = [
     { id: 100, path: '.github/workflows/desktop-ci.yml', status: 'in_progress' },
-    { id: 101, path: '.github/workflows/mas-release.yml', status: 'in_progress' },
     { id: 102, path: '.github/workflows/ios-release.yml', status: 'in_progress' },
   ];
   const jobsByRunId = new Map([
     [100, [{ name: 'Wait for Apple runner', status: 'in_progress', labels: ['ubuntu-latest'] }]],
-    [101, [{ name: 'Wait for Apple runner', status: 'in_progress', labels: ['ubuntu-latest'] }]],
     [102, [{ name: 'Wait for Apple runner', status: 'in_progress', labels: ['ubuntu-latest'] }]],
   ]);
 
@@ -28,23 +26,19 @@ test('findBlockingRuns serializes Desktop -> MAS -> iOS without deadlocking', ()
     findBlockingRuns({ currentRunId: 100, currentPriority: 0, runs, jobsByRunId }),
     [],
   );
-  // Priority 1 (MAS) yields to Desktop.
-  const masBlockers = findBlockingRuns({ currentRunId: 101, currentPriority: 1, runs, jobsByRunId });
-  assert.equal(masBlockers.length, 1);
-  assert.equal(masBlockers[0].runId, 100);
-  // Priority 2 (iOS) yields to Desktop and MAS.
-  const iosBlockers = findBlockingRuns({ currentRunId: 102, currentPriority: 2, runs, jobsByRunId });
-  assert.deepEqual(iosBlockers.map(b => b.runId), [100, 101]);
+  // Priority 1 (iOS) yields to Desktop.
+  const iosBlockers = findBlockingRuns({ currentRunId: 102, currentPriority: 1, runs, jobsByRunId });
+  assert.deepEqual(iosBlockers.map(b => b.runId), [100]);
 });
 
-test('findBlockingRuns blocks even higher priority when an xcode-27 job is already running', () => {
+test('findBlockingRuns blocks even higher priority when an Apple runner job is already running', () => {
   const runs = [
     { id: 200, path: '.github/workflows/desktop-ci.yml', status: 'in_progress' },
-    { id: 199, path: '.github/workflows/mas-release.yml', status: 'in_progress' },
+    { id: 199, path: '.github/workflows/ios-release.yml', status: 'in_progress' },
   ];
   const jobsByRunId = new Map([
     [200, [{ name: 'Wait for Apple runner', status: 'in_progress', labels: ['ubuntu-latest'] }]],
-    [199, [{ name: 'macOS App Store (arm64)', status: 'in_progress', labels: ['xcode-27'] }]],
+    [199, [{ name: 'iOS / iPadOS App Store (arm64)', status: 'in_progress', labels: ['macos-26'] }]],
   ]);
   const blockers = findBlockingRuns({ currentRunId: 200, currentPriority: 0, runs, jobsByRunId });
   assert.equal(blockers.length, 1);
@@ -54,14 +48,14 @@ test('findBlockingRuns blocks even higher priority when an xcode-27 job is alrea
 test('findBlockingRuns unblocks once Desktop Apple jobs finish even if Windows/Linux still run', () => {
   const runs = [
     { id: 300, path: '.github/workflows/desktop-ci.yml', status: 'in_progress' },
-    { id: 301, path: '.github/workflows/mas-release.yml', status: 'in_progress' },
+    { id: 301, path: '.github/workflows/ios-release.yml', status: 'in_progress' },
   ];
   const jobsByRunId = new Map([
     [300, [
       { name: 'Validate release source', status: 'completed', labels: ['ubuntu-latest'] },
       { name: 'Wait for Apple runner', status: 'completed', labels: ['ubuntu-latest'] },
-      { name: 'macOS arm64', status: 'completed', labels: ['xcode-27'] },
-      { name: 'iOS arm64', status: 'completed', labels: ['xcode-27'] },
+      { name: 'macOS arm64', status: 'completed', labels: ['macos-26'] },
+      { name: 'iOS arm64', status: 'completed', labels: ['macos-26'] },
       { name: 'Windows x64', status: 'in_progress', labels: ['windows-2022'] },
     ]],
     [301, [{ name: 'Wait for Apple runner', status: 'in_progress', labels: ['ubuntu-latest'] }]],
@@ -90,7 +84,7 @@ test('waitForAppleRunner retries transient API errors and unblocks when runner c
     }
     if (path.includes('status=queued')) return { workflow_runs: [] };
     if (path.includes('/runs/10/jobs')) {
-      return { jobs: [{ name: 'macOS arm64', status: 'in_progress', labels: ['xcode-27'] }] };
+      return { jobs: [{ name: 'macOS arm64', status: 'in_progress', labels: ['macos-26'] }] };
     }
     throw new Error(`unexpected path: ${path}`);
   };

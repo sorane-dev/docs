@@ -29,6 +29,14 @@ on:
         required: false
         type: string
         default: ""
+      runner:
+        description: "GitHub Actions macOS runner (macos-26 satisfies Apple's Xcode 26 / iOS 26 SDK requirement; switch to xcode-27 before April 2027)"
+        required: false
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - xcode-27
 
 permissions:
   contents: read
@@ -50,16 +58,19 @@ jobs:
         with:
           sparse-checkout: scripts
           persist-credentials: false
-      - name: Wait for available xcode-27 runner slot
+      - name: Wait for available Apple runner slot
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CURRENT_WORKFLOW_PRIORITY: '2'
+          CURRENT_WORKFLOW_PRIORITY: '1'
         run: node scripts/wait-for-apple-runner.mjs
 
   ios-build:
     name: iOS / iPadOS App Store (arm64)
     needs: wait-for-apple-runner
-    runs-on: xcode-27
+    # Apple App Store Connect minimum SDK:
+    # - Effective April 28, 2026: Xcode 26 / iOS 26 SDK or later (GA `macos-26` runner).
+    # - Starting April 2027: Xcode 27 / iOS 27 SDK or later (plus iOS 15+ target and UIScene lifecycle).
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 90
     outputs:
       marketing_version: ${{ steps.version.outputs.marketing_version }}
@@ -72,14 +83,20 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Select Xcode 27+ for iOS SDK 27+
+      - name: Select latest Xcode 26+ and verify App Store iOS SDK minimum
         run: |
           set -euo pipefail
-          xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_27*.app' | sort -Vr | sed -n '1p')
+          xcode=$(find /Applications -maxdepth 1 -type d \( -name 'Xcode_27*.app' -o -name 'Xcode_26*.app' \) | sort -Vr | sed -n '1p')
           if [[ -n "$xcode" ]]; then sudo xcode-select -s "$xcode/Contents/Developer"; fi
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          xcrun --sdk iphoneos --show-sdk-build-version
+          sdk_ver=$(xcrun --sdk iphoneos --show-sdk-version)
+          sdk_build=$(xcrun --sdk iphoneos --show-sdk-build-version)
+          echo "iOS SDK: ${sdk_ver} (${sdk_build})"
+          sdk_major="${sdk_ver%%.*}"
+          if (( sdk_major < 26 )); then
+            echo "::error::App Store Connect requires iOS 26 SDK or later (found ${sdk_ver})."
+            exit 1
+          fi
 
       - name: Install pinned Rust and iOS target
         run: |
@@ -93,12 +110,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ios-arm64-xcode27-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ios-arm64-xcode27-
+          key: ios-arm64-${{ inputs.runner || 'macos-26' }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ios-arm64-${{ inputs.runner || 'macos-26' }}-
 
       - name: Import Apple signing certificate and iOS provisioning profile
         id: signing
         env:
+          # Shared Apple Distribution certificate secret (originally named MAS_APP_CERT_*).
           MAS_APP_CERT_P12_BASE64: ${{ secrets.MAS_APP_CERT_P12_BASE64 }}
           MAS_APP_CERT_PASSWORD: ${{ secrets.MAS_APP_CERT_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}

@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - platform: macos
-            runner: xcode-27
+            runner: macos-26
           - platform: ios
             runner: macos-26
     name: Capture ${{ matrix.platform }}
