@@ -1,7 +1,5 @@
 //! 国税電子申告 (e-Tax `.xtx`/`.xml`)・地方税 (eLTAX) XML の判定と Markdown サマリ出力。
 
-use roxmltree::Node;
-
 use crate::{Error, format_util::decode_xml_bytes};
 
 #[derive(Debug, Clone)]
@@ -37,181 +35,187 @@ pub struct EtaxReport {
 
 /// バイト列が e-Tax (`.xtx`/`.xml`) または eLTAX XML かどうかを判定する。
 pub fn is_etax(data: &[u8]) -> bool {
-    crate::format_util::matches_xml_root(data, |_, namespace| {
-        let host_and_path = namespace.strip_prefix("http://").or_else(|| namespace.strip_prefix("https://"));
-        host_and_path.is_some_and(|value| {
-            ["xml.e-tax.nta.go.jp/", "www.eltax.jp/", "eltax.jp/"]
-                .iter().any(|prefix| value.starts_with(prefix))
-        })
-    })
-}
-
-fn format_date_node(node: Node<'_, '_>) -> Option<String> {
-    let mut yyyy = None;
-    let mut era = None;
-    let mut yy = None;
-    let mut mm = None;
-    let mut dd = None;
-    let mut other_child = false;
-
-    for child in node.children().filter(|n| n.is_element()) {
-        let name = child.tag_name().name();
-        let val = child.text().map(str::trim).unwrap_or("");
-        match name {
-            "yyyy" => yyyy = Some(val.to_string()),
-            "era" => era = Some(val.to_string()),
-            "yy" => yy = Some(val.to_string()),
-            "mm" => mm = Some(val.to_string()),
-            "dd" => dd = Some(val.to_string()),
-            _ => other_child = true,
-        }
-    }
-    if other_child {
-        return None;
-    }
-    if let Some(y) = yyyy {
-        return match (mm, dd) {
-            (Some(m), Some(d)) => Some(format!("{y}-{m:0>2}-{d:0>2}")),
-            (Some(m), None) => Some(format!("{y}-{m:0>2}")),
-            _ => Some(y),
-        };
-    }
-    if let (Some(e), Some(y)) = (era, yy) {
-        let era_label = match e.as_str() {
-            "1" => "明治",
-            "2" => "大正",
-            "3" => "昭和",
-            "4" => "平成",
-            "5" => "令和",
-            _ => "元号",
-        };
-        return match (mm, dd) {
-            (Some(m), Some(d)) => Some(format!("{era_label}{y}年{m}月{d}日")),
-            _ => Some(format!("{era_label}{y}年")),
-        };
-    }
-    None
-}
-
-fn collect_fields(node: Node<'_, '_>, prefix: &str, out: &mut Vec<EtaxField>) {
-    if out.len() >= 300 {
-        return;
-    }
-    let name = node.tag_name().name();
-    if name == "Signature" {
-        return;
-    }
-    let path = if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{prefix}/{name}")
-    };
-
-    if let Some(date_str) = format_date_node(node) {
-        out.push(EtaxField {
-            path,
-            value: date_str,
-        });
-        return;
-    }
-
-    let elem_children: Vec<Node<'_, '_>> = node.children().filter(|n| n.is_element()).collect();
-    if elem_children.is_empty() {
-        if let Some(txt) = node.text().map(str::trim).filter(|s| !s.is_empty()) {
-            out.push(EtaxField {
-                path,
-                value: txt.to_string(),
-            });
-        }
-        return;
-    }
-
-    for child in elem_children {
-        collect_fields(child, &path, out);
-    }
+    sorane_gov_xml::formats::etax::is_etax_xml(data)
+        || sorane_gov_xml::formats::etax::is_eltax_xml(data)
 }
 
 /// e-Tax / eLTAX XML を解析して構造化レポートを返す。
 pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
-    let text = decode_xml_bytes(data);
-    let doc = crate::format_util::parse_xml_bounded(
-        &text,
-        "e-Tax XML",
-        crate::format_util::DEFAULT_MAX_XML_BYTES,
-        crate::format_util::DEFAULT_MAX_XML_NODES,
-    )?;
-    let root = doc.root_element();
-    let namespace = root.default_namespace().unwrap_or("").to_string();
-    let system_name = if namespace.contains("eltax.jp") {
+    let doc = sorane_gov_xml::formats::etax::inspect(data)
+        .map_err(|e| Error::new(e.to_string()))?;
+    let system_name = if doc.kind == sorane_gov_xml::DocKind::Eltax {
         "eLTAX (地方税電子申告 XML)".to_string()
     } else {
         "e-Tax (国税電子申告・申請 XML)".to_string()
     };
-
-    let version = root.attribute("VR").map(str::to_string);
-    let software = root.attribute("softNM").map(str::to_string);
-    let author = root.attribute("sakuseiNM").map(str::to_string);
-    let created_day = root.attribute("sakuseiDay").map(str::to_string);
+    let meta = |label: &str| {
+        doc.metadata
+            .iter()
+            .find(|kv| kv.label == label)
+            .map(|kv| kv.value.clone())
+    };
+    let version = meta("様式バージョン (VR)");
+    let software = meta("作成ソフト");
+    let author = meta("作成者");
+    let created_day = meta("作成日");
 
     let mut forms = Vec::new();
-    for child in root.children().filter(|n| n.is_element()) {
-        let tag = child.tag_name().name();
-        if tag != "Signature" {
-            if let Some(vr) = child.attribute("VR") {
-                forms.push((tag.to_string(), Some(vr.to_string())));
-            } else if tag == "IT" {
+    if let Some(sec) = doc.sections.iter().find(|s| s.title == "収録帳票一覧") {
+        for row in &sec.rows {
+            let code = row.first().map(String::as_str).unwrap_or("");
+            let vr = row.get(2).map(String::as_str).unwrap_or("-");
+            if code == "IT" {
                 forms.push(("IT (基本メタ情報)".to_string(), None));
+            } else if !code.is_empty() {
+                forms.push((code.to_string(), (vr != "-").then(|| vr.to_string())));
             }
         }
     }
 
-    let sig_node = doc
-        .descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == "Signature");
-    let signature = sig_node.map(|sn| {
-        let signature_method = sn
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "SignatureMethod")
-            .and_then(|n| n.attribute("Algorithm"))
-            .map(str::to_string);
-        let digest_method = sn
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "DigestMethod")
-            .and_then(|n| n.attribute("Algorithm"))
-            .map(str::to_string);
-        let reference_uri = sn
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "Reference")
-            .and_then(|n| n.attribute("URI"))
-            .map(str::to_string);
-        let x509_node = sn
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "X509Certificate");
-        let has_x509 = x509_node.is_some();
-        let (cert_issuer, cert_subject, cert_validity) = x509_node
-            .and_then(|n| n.text())
-            .and_then(crate::xmldsig::parse_x509_summary)
-            .unwrap_or((None, None, None));
+    let mut signature = doc.signatures.first().map(|sig| {
+        let (mut cert_issuer, mut cert_subject, mut cert_validity) =
+            if let Some(cert) = sig.x509_cert.as_ref() {
+                let issuer = cert.issuer_cn.clone().or_else(|| cert.issuer.clone());
+                let subject = cert.subject_cn.clone().or_else(|| cert.subject.clone());
+                let validity = match (&cert.not_before, &cert.not_after) {
+                    (Some(nb), Some(na)) => Some(format!(
+                        "{} 〜 {}",
+                        &nb[..nb.len().min(10)],
+                        &na[..na.len().min(10)]
+                    )),
+                    _ => None,
+                };
+                (issuer, subject, validity)
+            } else {
+                (None, None, None)
+            };
+
+        // Fallback for minimal synthetic DER snippets that lack full X.509 framing.
+        if sig.has_x509_certificate
+            && (cert_issuer.is_none() || cert_subject.is_none() || cert_validity.is_none())
+        {
+            let text = decode_xml_bytes(data);
+            if let Ok(parsed) = crate::format_util::parse_xml_bounded(
+                &text,
+                "e-Tax XML",
+                crate::format_util::DEFAULT_MAX_XML_BYTES,
+                crate::format_util::DEFAULT_MAX_XML_NODES,
+            ) && let Some(b64) = parsed
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "X509Certificate")
+                .and_then(|n| n.text())
+                && let Some((iss, subj, val)) = crate::xmldsig::parse_x509_summary(b64)
+            {
+                if cert_issuer.is_none() {
+                    cert_issuer = iss;
+                }
+                if cert_subject.is_none() {
+                    cert_subject = subj;
+                }
+                if cert_validity.is_none() {
+                    cert_validity = val;
+                }
+            }
+        }
+
         EtaxSignatureInfo {
-            signature_method,
-            digest_method,
-            reference_uri,
-            has_x509,
+            signature_method: sig.signature_method.clone(),
+            digest_method: sig.references.first().and_then(|r| r.digest_method.clone()),
+            reference_uri: sig.references.first().and_then(|r| r.uri.clone()),
+            has_x509: sig.has_x509_certificate,
             cert_issuer,
             cert_subject,
             cert_validity,
         }
     });
 
-    let mut fields = Vec::new();
-    for child in root.children().filter(|n| n.is_element()) {
-        collect_fields(child, "", &mut fields);
+    // Workaround for sorane-gov-xml 0.8.0: `is_xmldsig_or_local` skips `<Signature>`
+    // elements that inherit a non-XMLDSig default namespace (e.g. e-Tax `XSD/hojin`).
+    if signature.is_none() && data.windows(9).any(|w| w == b"Signature") {
+        let text = decode_xml_bytes(data);
+        if let Ok(parsed) = crate::format_util::parse_xml_bounded(
+            &text,
+            "e-Tax XML",
+            crate::format_util::DEFAULT_MAX_XML_BYTES,
+            crate::format_util::DEFAULT_MAX_XML_NODES,
+        ) && let Some(sig_node) = parsed
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "Signature")
+        {
+            let signature_method = sig_node
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "SignatureMethod")
+                .and_then(|n| n.attribute("Algorithm"))
+                .map(str::to_owned);
+            let digest_method = sig_node
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "DigestMethod")
+                .and_then(|n| n.attribute("Algorithm"))
+                .map(str::to_owned);
+            let reference_uri = sig_node
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "Reference")
+                .and_then(|n| n.attribute("URI"))
+                .map(str::to_owned);
+            let x509_b64 = sig_node
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "X509Certificate")
+                .and_then(|n| n.text());
+            let has_x509 = x509_b64.is_some();
+            let (mut cert_issuer, mut cert_subject, mut cert_validity) = (None, None, None);
+            if let Some(b64) = x509_b64 {
+                if let Some(cert) = sorane_gov_xml::x509::parse_x509_base64(b64) {
+                    cert_issuer = cert.issuer_cn.or(cert.issuer);
+                    cert_subject = cert.subject_cn.or(cert.subject);
+                    cert_validity = match (&cert.not_before, &cert.not_after) {
+                        (Some(nb), Some(na)) => Some(format!(
+                            "{} 〜 {}",
+                            &nb[..nb.len().min(10)],
+                            &na[..na.len().min(10)]
+                        )),
+                        _ => None,
+                    };
+                }
+                if (cert_issuer.is_none() || cert_subject.is_none() || cert_validity.is_none())
+                    && let Some((iss, subj, val)) = crate::xmldsig::parse_x509_summary(b64)
+                {
+                    if cert_issuer.is_none() {
+                        cert_issuer = iss;
+                    }
+                    if cert_subject.is_none() {
+                        cert_subject = subj;
+                    }
+                    if cert_validity.is_none() {
+                        cert_validity = val;
+                    }
+                }
+            }
+            signature = Some(EtaxSignatureInfo {
+                signature_method,
+                digest_method,
+                reference_uri,
+                has_x509,
+                cert_issuer,
+                cert_subject,
+                cert_validity,
+            });
+        }
     }
+
+    let fields = doc
+        .fields
+        .into_iter()
+        .take(300)
+        .map(|f| EtaxField {
+            path: f.path,
+            value: f.value,
+        })
+        .collect();
 
     Ok(EtaxReport {
         system_name,
-        root_tag: root.tag_name().name().to_string(),
-        namespace,
+        root_tag: doc.root_element,
+        namespace: doc.namespace.unwrap_or_default(),
         version,
         software,
         author,

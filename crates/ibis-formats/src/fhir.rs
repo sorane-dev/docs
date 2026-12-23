@@ -48,7 +48,14 @@ fn looks_like_cda_xml(trimmed: &str) -> bool {
     if !trimmed.contains("urn:hl7-org:v3") {
         return false;
     }
-    let Ok(doc) = roxmltree::Document::parse(trimmed) else { return false };
+    let Ok(doc) = crate::format_util::parse_xml_bounded(
+        trimmed,
+        "FHIR / CDA XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    ) else {
+        return false;
+    };
     let root = doc.root_element();
     root.tag_name().namespace() == Some("urn:hl7-org:v3") && root.tag_name().name() == "ClinicalDocument"
 }
@@ -266,7 +273,14 @@ fn looks_like_fhir_xml(trimmed: &str) -> bool {
     if !trimmed.contains("http://hl7.org/fhir") {
         return false;
     }
-    let Ok(doc) = roxmltree::Document::parse(trimmed) else { return false };
+    let Ok(doc) = crate::format_util::parse_xml_bounded(
+        trimmed,
+        "FHIR / CDA XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    ) else {
+        return false;
+    };
     let root = doc.root_element();
     root.tag_name().namespace() == Some("http://hl7.org/fhir") && is_fhir_resource(root.tag_name().name())
 }
@@ -520,8 +534,13 @@ fn render_fhir_json_to_markdown(text: &str) -> Result<String, Error> {
 
 /// Convert HL7 CDA `<ClinicalDocument>` (e.g. 特定健診・特定保健指導 XML) into Markdown.
 fn render_cda_xml_to_markdown(text: &str) -> Result<String, Error> {
-    let doc = roxmltree::Document::parse(text)
-        .map_err(|e| Error::new(format!("HL7 CDA XML のパースに失敗しました: {e}")))?;
+    let doc = crate::format_util::parse_xml_bounded(
+        text,
+        "FHIR / CDA XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )
+    .map_err(|e| Error::new(format!("HL7 CDA XML のパースに失敗しました: {e}")))?;
     let root = doc.root_element();
     let title = root
         .children()
@@ -730,8 +749,13 @@ pub fn flow_to_fhir_bundle_json(
 }
 
 fn render_fhir_xml_to_markdown(text: &str) -> Result<String, Error> {
-    let doc = roxmltree::Document::parse(text)
-        .map_err(|e| Error::new(format!("FHIR XML のパースに失敗しました: {e}")))?;
+    let doc = crate::format_util::parse_xml_bounded(
+        text,
+        "FHIR / CDA XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )
+    .map_err(|e| Error::new(format!("FHIR XML のパースに失敗しました: {e}")))?;
     let root = doc.root_element();
     let root_name = root.tag_name().name();
 
