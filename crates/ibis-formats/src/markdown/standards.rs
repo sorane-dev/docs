@@ -541,7 +541,6 @@ pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport
     let mut normative_citations = BTreeSet::new();
     let mut informative_citations = BTreeSet::new();
     let mut defined_refs = BTreeSet::new();
-    let mut cddl_plain_defs = BTreeSet::new();
     let mut headings: Vec<String> = Vec::new();
     let mut has_itu_header = false;
     let mut uses_bcp14_keywords = false;
@@ -570,26 +569,6 @@ pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport
                         }
                     }
                     "itu-header" => has_itu_header = true,
-                    "cddl" => {
-                        for cline in fence_body.lines() {
-                            let code = cline.split(';').next().unwrap_or("").trim();
-                            if let Some((lhs, _)) = code.split_once('=') {
-                                let name = lhs
-                                    .trim()
-                                    .trim_end_matches('/')
-                                    .trim()
-                                    .trim_start_matches('$');
-                                if !name.is_empty()
-                                    && name.bytes().all(|b| {
-                                        b.is_ascii_alphanumeric()
-                                            || matches!(b, b'-' | b'_' | b'.' | b'@')
-                                    })
-                                {
-                                    cddl_plain_defs.insert(name.to_owned());
-                                }
-                            }
-                        }
-                    }
                     _ => {}
                 }
                 in_fence = false;
@@ -723,16 +702,7 @@ pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport
         for issue in lint_report.issues {
             let kind = match issue.rule_id.as_str() {
                 "abnf-undefined-rule" => "abnf_undefined_rule",
-                "cddl-undefined-rule" => {
-                    // Work around sorane-mark 0.11.0 `def_re` (`(?://?=|/=)`) missing plain `=`.
-                    if let Some(after_open) = issue.message.split_once('`').map(|(_, r)| r)
-                        && let Some((rule_name, _)) = after_open.split_once('`')
-                        && cddl_plain_defs.contains(rule_name)
-                    {
-                        continue;
-                    }
-                    "cddl_undefined_rule"
-                }
+                "cddl-undefined-rule" => "cddl_undefined_rule",
                 _ => continue,
             };
             let lang = if kind == "abnf_undefined_rule" {

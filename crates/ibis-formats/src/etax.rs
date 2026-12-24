@@ -72,7 +72,7 @@ pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
         }
     }
 
-    let mut signature = doc.signatures.first().map(|sig| {
+    let signature = doc.signatures.first().map(|sig| {
         let (mut cert_issuer, mut cert_subject, mut cert_validity) =
             if let Some(cert) = sig.x509_cert.as_ref() {
                 let issuer = cert.issuer_cn.clone().or_else(|| cert.issuer.clone());
@@ -128,79 +128,6 @@ pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
             cert_validity,
         }
     });
-
-    // Workaround for sorane-gov-xml 0.8.0: `is_xmldsig_or_local` skips `<Signature>`
-    // elements that inherit a non-XMLDSig default namespace (e.g. e-Tax `XSD/hojin`).
-    if signature.is_none() && data.windows(9).any(|w| w == b"Signature") {
-        let text = decode_xml_bytes(data);
-        if let Ok(parsed) = crate::format_util::parse_xml_bounded(
-            &text,
-            "e-Tax XML",
-            crate::format_util::DEFAULT_MAX_XML_BYTES,
-            crate::format_util::DEFAULT_MAX_XML_NODES,
-        ) && let Some(sig_node) = parsed
-            .descendants()
-            .find(|n| n.is_element() && n.tag_name().name() == "Signature")
-        {
-            let signature_method = sig_node
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "SignatureMethod")
-                .and_then(|n| n.attribute("Algorithm"))
-                .map(str::to_owned);
-            let digest_method = sig_node
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "DigestMethod")
-                .and_then(|n| n.attribute("Algorithm"))
-                .map(str::to_owned);
-            let reference_uri = sig_node
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "Reference")
-                .and_then(|n| n.attribute("URI"))
-                .map(str::to_owned);
-            let x509_b64 = sig_node
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "X509Certificate")
-                .and_then(|n| n.text());
-            let has_x509 = x509_b64.is_some();
-            let (mut cert_issuer, mut cert_subject, mut cert_validity) = (None, None, None);
-            if let Some(b64) = x509_b64 {
-                if let Some(cert) = sorane_gov_xml::x509::parse_x509_base64(b64) {
-                    cert_issuer = cert.issuer_cn.or(cert.issuer);
-                    cert_subject = cert.subject_cn.or(cert.subject);
-                    cert_validity = match (&cert.not_before, &cert.not_after) {
-                        (Some(nb), Some(na)) => Some(format!(
-                            "{} 〜 {}",
-                            &nb[..nb.len().min(10)],
-                            &na[..na.len().min(10)]
-                        )),
-                        _ => None,
-                    };
-                }
-                if (cert_issuer.is_none() || cert_subject.is_none() || cert_validity.is_none())
-                    && let Some((iss, subj, val)) = crate::xmldsig::parse_x509_summary(b64)
-                {
-                    if cert_issuer.is_none() {
-                        cert_issuer = iss;
-                    }
-                    if cert_subject.is_none() {
-                        cert_subject = subj;
-                    }
-                    if cert_validity.is_none() {
-                        cert_validity = val;
-                    }
-                }
-            }
-            signature = Some(EtaxSignatureInfo {
-                signature_method,
-                digest_method,
-                reference_uri,
-                has_x509,
-                cert_issuer,
-                cert_subject,
-                cert_validity,
-            });
-        }
-    }
 
     let fields = doc
         .fields

@@ -228,7 +228,7 @@ impl Definition {
                         let text = leaf_text(node)
                             .ok_or("An XML view field must refer to a leaf element")?;
                         let mut value = if *group_digits {
-                            group_integer(text.trim())
+                            sorane_gov_xml::xml_util::group_integer_digits(&text)
                         } else {
                             text
                         };
@@ -443,22 +443,4 @@ mod tests {
         let xml = br#"<!DOCTYPE TEG800 [<!ENTITY text "forbidden">]><TEG800>&text;</TEG800>"#;
         assert!(read(xml, DEFINITION).is_err());
     }
-}
-
-fn group_integer(text: &str) -> String {
-    let digits = text
-        .strip_prefix('-')
-        .or_else(|| text.strip_prefix('+'))
-        .unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return text.into();
-    }
-    let mut result = text[..text.len() - digits.len()].to_owned();
-    for (index, digit) in digits.bytes().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            result.push(',');
-        }
-        result.push(char::from(digit));
-    }
-    result
 }

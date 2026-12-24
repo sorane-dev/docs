@@ -1010,10 +1010,11 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | sorane-etax | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-etax |
 | sorane-format-kit | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-format-kit |
 | sorane-github | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-github |
-| sorane-gov-xml | 0.8.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
+| sorane-gov-xml | 0.10.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | sorane-http | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-http |
 | sorane-identity | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-identity |
-| sorane-mark | 0.11.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
+| sorane-mark | 0.12.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
+| sorane-xml | 0.10.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | sorane-pki | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-pki |
 | sorane-vc | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-vc |
 | sorane-workspace | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-workspace |
@@ -3096,7 +3097,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **socket2 0.6.5**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2014 Alex Crichton
 - **softaes 0.1.8**：Copyright (c) 2020-2026 Frank Denis
 - **solana-nohash-hasher 0.2.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2018 Parity Technologies (UK) Ltd.
-- **sorane-mark 0.11.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023-2026 Masanori Kusunoki
+- **sorane-mark 0.12.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023-2026 Masanori Kusunoki
 - **spin 0.10.1**：Copyright (c) 2014 Mathijs van de Nes
 - **spin 0.9.9**：Copyright (c) 2014 Mathijs van de Nes
 - **spki 0.7.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2023 The RustCrypto Project Developers

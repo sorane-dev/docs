@@ -18728,28 +18728,12 @@ dependencies = [
 
 [[package]]
 name = "sorane-gov-xml"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f7d996848674d16d6d4f63fa5488d5ea60f538ab39924d19d9f76789727f7f9"
+checksum = "423889e15fdbed3460a3604f562309c9667fa2171fff18b463abcfa3a4932a38"
 dependencies = [
- "base64 0.23.1",
- "bergshamra-c14n",
- "bergshamra-xml",
- "certval",
- "cms 0.3.0-rc.2",
- "der 0.8.3",
- "encoding_rs",
- "hex",
  "js-sys",
- "miniz_oxide 0.8.9",
- "percent-encoding",
- "roxmltree 0.21.1",
- "rsa 0.10.0",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "sorane-mark",
- "x509-cert 0.3.2",
+ "sorane-xml",
 ]
 
 [[package]]
@@ -18789,9 +18773,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67f5d226ab3de936e1c61af7f735db0d140089a8aaa7f2db6ed21e9ddcda71fb"
+checksum = "5de2a6c2e6b72e9da61f75785451bce986d2763119986a4979ad4390ce833b69"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -18917,6 +18901,32 @@ dependencies = [
  "sorane-github",
  "sorane-vc",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "sorane-xml"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46d3ca8b016012effcfef59e68020acafca10fa9921473cdaaadf101b446bfaf"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-xml",
+ "certval",
+ "cms 0.3.0-rc.2",
+ "der 0.8.3",
+ "encoding_rs",
+ "hex",
+ "js-sys",
+ "miniz_oxide 0.8.9",
+ "percent-encoding",
+ "roxmltree 0.21.1",
+ "rsa 0.10.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "sorane-mark",
+ "x509-cert 0.3.2",
 ]
 
 [[package]]
