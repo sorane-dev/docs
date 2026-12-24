@@ -4,7 +4,7 @@ pub mod plateau;
 
 use std::collections::BTreeMap;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::Error;
 
@@ -44,6 +44,9 @@ pub struct CityGmlReport {
 
 /// バイト列が CityGML / PLATEAU GML かどうかを判定する。
 pub fn is_citygml(data: &[u8]) -> bool {
+    if sorane_gov_xml::formats::plateau_citygml::is_plateau_citygml_xml(data) {
+        return true;
+    }
     let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
     if !head.contains('<') {
         return false;
@@ -101,7 +104,7 @@ fn parse_pos_list(text: &str) -> Vec<(f64, f64)> {
         return Vec::new();
     }
     // CityGML posList は通常 3D (lat lon elev または x y z)
-    let stride = if nums.len() % 3 == 0 { 3 } else { 2 };
+    let stride = if nums.len().is_multiple_of(3) { 3 } else { 2 };
     let mut pts = Vec::with_capacity(nums.len() / stride);
     for chunk in nums.chunks_exact(stride) {
         // CityGML / JGD2011 の地理座標 (lat, lon) は (y=lat, x=lon) の順が多いため、
@@ -130,7 +133,12 @@ fn inspect_with_selection(
     let text = std::str::from_utf8(data)
         .map_err(|_| Error::new("CityGML ファイルが有効な UTF-8 ではありません"))?
         .trim_start_matches('\u{FEFF}');
-    let doc = Document::parse(text).map_err(|e| Error::xml("CityGML", e))?;
+    let doc = crate::format_util::parse_xml_bounded(
+        text,
+        "CityGML",
+        96 * 1024 * 1024,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
 
     let header = String::from_utf8_lossy(&text.as_bytes()[..text.len().min(8192)]);
@@ -195,22 +203,21 @@ fn inspect_with_selection(
                 });
             }
 
-            if include_footprints && footprints.len() < 2000 {
-                if let Some(pos_node) = feat
+            if include_footprints
+                && footprints.len() < 2000
+                && let Some(pos_node) = feat
                     .descendants()
                     .find(|n| n.is_element() && n.tag_name().name() == "posList")
-                {
-                    if let Some(txt) = pos_node.text() {
-                        let pts = parse_pos_list(txt);
-                        if pts.len() >= 3 {
-                            footprints.push(FootprintPoly {
-                                points: pts,
-                                kind,
-                                height,
-                                label: name,
-                            });
-                        }
-                    }
+                && let Some(txt) = pos_node.text()
+            {
+                let pts = parse_pos_list(txt);
+                if pts.len() >= 3 {
+                    footprints.push(FootprintPoly {
+                        points: pts,
+                        kind,
+                        height,
+                        label: name,
+                    });
                 }
             }
         }
@@ -315,17 +322,18 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
                 pts.join(" ")
             ));
 
-            if let Some(label) = &poly.label {
-                if !label.is_empty() && poly.points.len() >= 3 {
-                    let cx: f64 = poly.points.iter().map(|p| p.0).sum::<f64>() / poly.points.len() as f64;
-                    let cy: f64 = poly.points.iter().map(|p| p.1).sum::<f64>() / poly.points.len() as f64;
-                    let sx = (cx - min_x) * scale + pad;
-                    let sy = (max_y - cy) * scale + header_h;
-                    out.push_str(&format!(
-                        "<text x=\"{sx:.1}\" y=\"{sy:.1}\" font-family=\"sans-serif\" font-size=\"10\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
-                        escape_xml(label)
-                    ));
-                }
+            if let Some(label) = &poly.label
+                && !label.is_empty()
+                && poly.points.len() >= 3
+            {
+                let cx: f64 = poly.points.iter().map(|p| p.0).sum::<f64>() / poly.points.len() as f64;
+                let cy: f64 = poly.points.iter().map(|p| p.1).sum::<f64>() / poly.points.len() as f64;
+                let sx = (cx - min_x) * scale + pad;
+                let sy = (max_y - cy) * scale + header_h;
+                out.push_str(&format!(
+                    "<text x=\"{sx:.1}\" y=\"{sy:.1}\" font-family=\"sans-serif\" font-size=\"10\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
+                    escape_xml(label)
+                ));
             }
         }
     }

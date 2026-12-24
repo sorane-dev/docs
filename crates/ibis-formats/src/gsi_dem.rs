@@ -5,7 +5,7 @@
 
 use image::{ImageEncoder, Rgba, RgbaImage};
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::{Error, Opened, markdown::encode_base64, zip::Archive};
 
@@ -143,7 +143,13 @@ fn pair<T: std::str::FromStr>(node: Node<'_, '_>) -> Result<(T, T), Error> {
 
 fn parse_tile(data: &[u8]) -> Result<Tile, Error> {
     let text = std::str::from_utf8(data).map_err(|_| Error::new("DEM XML は UTF-8 が必要です"))?;
-    let doc = Document::parse(text).map_err(|e| Error::new(format!("DEM XML が不正です: {e}")))?;
+    let doc = crate::format_util::parse_xml_bounded(
+        text,
+        "GSI DEM XML",
+        MAX_TILE_XML,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )
+    .map_err(|e| Error::new(format!("DEM XML が不正です: {e}")))?;
     let root = doc.root_element();
     if !root.has_tag_name((FGD, "Dataset")) {
         return Err(Error::new("基盤地図情報の Dataset がありません"));
