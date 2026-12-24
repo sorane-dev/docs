@@ -74,7 +74,7 @@ pub(super) fn heading_dividers(metadata: &str, body: &str) -> Vec<u8> {
         text.lines()
             .filter_map(setting)
             .filter_map(|(key, value)| (key == "headingDivider").then_some(value))
-            .last()
+            .next_back()
     }
     let settings = serde_saphyr::from_str::<serde_json::Map<String, serde_json::Value>>(metadata);
     let mut selected = settings
@@ -165,60 +165,38 @@ pub(super) fn block_comment<'a>(
 
 fn is_directive(text: &str) -> bool {
     text.lines().filter_map(setting).any(|(key, _)| {
-        matches!(
-            key.trim_start_matches('_'),
-            "marp"
-                | "theme"
-                | "size"
-                | "headingDivider"
-                | "math"
-                | "paginate"
-                | "header"
-                | "footer"
-                | "class"
-                | "color"
-                | "backgroundColor"
-                | "backgroundImage"
-                | "backgroundPosition"
-                | "backgroundRepeat"
-                | "backgroundSize"
-                | "style"
-                | "title"
-                | "description"
-                | "author"
-                | "keywords"
-                | "url"
-                | "image"
-                | "lang"
-                | "transition"
-                | "layout"
-                | "density"
-                | "animate"
-                | "chart"
-                | "sidebar"
-                | "kicker"
-                | "organization"
-                | "presenter"
-                | "date"
-                | "event"
-                | "sensitivity"
-                | "confidentiality"
-                | "classification"
-                | "classification_profile"
-                | "classification_tags"
-                | "handling_tags"
-                | "restriction_tags"
-                | "classification_owner"
-                | "classification_contact"
-                | "distribution_scope"
-                | "distribution_purpose"
-                | "handling_notice"
-                | "label_placement"
-                | "label_on_cover"
-                | "格付"
-                | "取扱制限"
-                | "連絡先"
-        )
+        let bare = key.trim_start_matches('_');
+        crate::marp::parse::DIRECTIVES.contains(&bare)
+            || matches!(
+                bare,
+                "transition"
+                    | "density"
+                    | "animate"
+                    | "chart"
+                    | "sidebar"
+                    | "kicker"
+                    | "organization"
+                    | "presenter"
+                    | "date"
+                    | "event"
+                    | "sensitivity"
+                    | "confidentiality"
+                    | "classification"
+                    | "classification_profile"
+                    | "classification_tags"
+                    | "handling_tags"
+                    | "restriction_tags"
+                    | "classification_owner"
+                    | "classification_contact"
+                    | "distribution_scope"
+                    | "distribution_purpose"
+                    | "handling_notice"
+                    | "label_placement"
+                    | "label_on_cover"
+                    | "格付"
+                    | "取扱制限"
+                    | "連絡先"
+            )
     })
 }
 
