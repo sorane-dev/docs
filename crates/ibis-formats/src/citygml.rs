@@ -4,8 +4,6 @@ pub mod plateau;
 
 use std::collections::BTreeMap;
 
-use roxmltree::Node;
-
 use crate::Error;
 
 #[derive(Debug, Clone)]
@@ -61,15 +59,6 @@ pub fn is_citygml(data: &[u8]) -> bool {
                 || head.contains("cityObjectMember")))
 }
 
-fn find_descendant_text(node: Node<'_, '_>, local_name: &str) -> Option<String> {
-    node.descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == local_name)
-        .and_then(|n| n.text())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
 fn usage_label(code: &str) -> String {
     let label = match code.trim() {
         "401" => Some("業務施設"),
@@ -95,28 +84,17 @@ fn usage_label(code: &str) -> String {
     }
 }
 
-fn parse_pos_list(text: &str) -> Vec<(f64, f64)> {
-    let nums: Vec<f64> = text
-        .split_whitespace()
-        .filter_map(|t| t.parse::<f64>().ok())
-        .collect();
-    if nums.len() < 6 {
-        return Vec::new();
-    }
-    // CityGML posList は通常 3D (lat lon elev または x y z)
-    let stride = if nums.len().is_multiple_of(3) { 3 } else { 2 };
-    let mut pts = Vec::with_capacity(nums.len() / stride);
-    for chunk in nums.chunks_exact(stride) {
-        // CityGML / JGD2011 の地理座標 (lat, lon) は (y=lat, x=lon) の順が多いため、
-        // 日本付近 (20..46, 122..154) なら (lon, lat) に正規化する
-        let (a, b) = (chunk[0], chunk[1]);
-        if (20.0..=46.0).contains(&a) && (122.0..=154.0).contains(&b) {
-            pts.push((b, a));
-        } else {
-            pts.push((a, b));
-        }
-    }
-    pts
+/// CityGML / JGD2011 の地理座標 (lat, lon) を日本付近 (20..46, 122..154) で (lon, lat) に正規化する。
+fn normalize_footprint_points(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    pts.iter()
+        .map(|&(a, b)| {
+            if (20.0..=46.0).contains(&a) && (122.0..=154.0).contains(&b) {
+                (b, a)
+            } else {
+                (a, b)
+            }
+        })
+        .collect()
 }
 
 /// CityGML / PLATEAU GML を解析する。
@@ -130,106 +108,86 @@ fn inspect_with_selection(
     selected_id: Option<&str>,
     include_footprints: bool,
 ) -> Result<CityGmlReport, Error> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("CityGML ファイルが有効な UTF-8 ではありません"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = crate::format_util::parse_xml_bounded(
-        text,
-        "CityGML",
+    let options = sorane_gov_xml::XmlParseOptions::new(
         96 * 1024 * 1024,
         crate::format_util::DEFAULT_MAX_XML_NODES,
-    )?;
-    let root = doc.root_element();
+    )
+    .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll);
+    let model = sorane_gov_xml::parse_plateau_citygml_with_options(data, options)
+        .map_err(|e| Error::new(format!("CityGML XML error: {e}")))?;
 
-    let header = String::from_utf8_lossy(&text.as_bytes()[..text.len().min(8192)]);
-    let is_plateau = header.contains("chisou") || header.contains("uro") || header.contains("plateau");
+    let header = String::from_utf8_lossy(&data[..data.len().min(8192)]);
+    let is_plateau = !model.iur_modules.is_empty()
+        || header.contains("chisou")
+        || header.contains("uro")
+        || header.contains("plateau");
 
-    let model_name = root
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "name")
-        .and_then(|n| n.text())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let env = doc
-        .descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == "Envelope");
-    let srs_name = env.and_then(|e| e.attribute("srsName")).map(str::to_string);
-    let lower_corner = env.and_then(|e| find_descendant_text(e, "lowerCorner"));
-    let upper_corner = env.and_then(|e| find_descendant_text(e, "upperCorner"));
-
-    let mut feature_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut features = Vec::new();
     let mut footprints = Vec::new();
 
-    for member in root
-        .children()
-        .filter(|n| n.is_element() && n.tag_name().name() == "cityObjectMember")
-    {
-        for feat in member.children().filter(|n| n.is_element()) {
-            let kind = feat.tag_name().name().to_string();
-            *feature_counts.entry(kind.clone()).or_insert(0) += 1;
+    for b in model.buildings {
+        let id = if b.id == "-" { String::new() } else { b.id };
+        if features.len() < limit && selected_id.is_none_or(|expected| id == expected) {
+            let flood_rank = b
+                .flood_risks
+                .first()
+                .and_then(|r| r.rank.clone().or_else(|| r.description.clone()));
+            features.push(CityFeatureSummary {
+                kind: "Building".to_string(),
+                id,
+                name: b.name.clone(),
+                height: b.measured_height_m,
+                storeys: b.storeys_above_ground.map(|n| n.to_string()),
+                usage: b.usage_code,
+                structure_type: b.structure_type,
+                year_of_construction: b.year_of_construction.map(|y| y.to_string()),
+                roof_area: b.roof_edge_area_m2,
+                flood_rank,
+            });
+        }
+        if include_footprints && footprints.len() < 2000 && b.footprint.len() >= 3 {
+            footprints.push(FootprintPoly {
+                points: normalize_footprint_points(&b.footprint),
+                kind: "Building".to_string(),
+                height: b.measured_height_m,
+                label: b.name,
+            });
+        }
+    }
 
-            let name = find_descendant_text(feat, "name");
-            let height = find_descendant_text(feat, "measuredHeight")
-                .and_then(|s| s.parse::<f64>().ok());
-
-            let id = feat.attribute(("http://www.opengis.net/gml", "id"))
-                .or_else(|| feat.attribute(("http://www.opengis.net/gml/3.2", "id")))
-                .or_else(|| feat.attribute("id"))
-                .unwrap_or("");
-            if features.len() < limit && selected_id.is_none_or(|expected| id == expected) {
-                let storeys = find_descendant_text(feat, "storeysAboveGround");
-                let usage = find_descendant_text(feat, "usage");
-                let structure_type = find_descendant_text(feat, "buildingStructureType");
-                let year_of_construction = find_descendant_text(feat, "yearOfConstruction");
-                let roof_area = find_descendant_text(feat, "buildingRoofEdgeArea")
-                    .and_then(|s| s.parse::<f64>().ok());
-                let flood_rank = find_descendant_text(feat, "rank")
-                    .or_else(|| find_descendant_text(feat, "description"));
-
-                features.push(CityFeatureSummary {
-                    kind: kind.clone(),
-                    id: id.to_owned(),
-                    name: name.clone(),
-                    height,
-                    storeys,
-                    usage,
-                    structure_type,
-                    year_of_construction,
-                    roof_area,
-                    flood_rank,
-                });
-            }
-
-            if include_footprints
-                && footprints.len() < 2000
-                && let Some(pos_node) = feat
-                    .descendants()
-                    .find(|n| n.is_element() && n.tag_name().name() == "posList")
-                && let Some(txt) = pos_node.text()
-            {
-                let pts = parse_pos_list(txt);
-                if pts.len() >= 3 {
-                    footprints.push(FootprintPoly {
-                        points: pts,
-                        kind,
-                        height,
-                        label: name,
-                    });
-                }
-            }
+    for f in model.features {
+        let id = if f.id == "-" { String::new() } else { f.id };
+        if features.len() < limit && selected_id.is_none_or(|expected| id == expected) {
+            features.push(CityFeatureSummary {
+                kind: f.kind.clone(),
+                id,
+                name: f.name.clone(),
+                height: f.measured_height_m,
+                storeys: None,
+                usage: f.usage_code,
+                structure_type: None,
+                year_of_construction: None,
+                roof_area: None,
+                flood_rank: None,
+            });
+        }
+        if include_footprints && footprints.len() < 2000 && f.footprint.len() >= 3 {
+            footprints.push(FootprintPoly {
+                points: normalize_footprint_points(&f.footprint),
+                kind: f.kind,
+                height: f.measured_height_m,
+                label: f.name,
+            });
         }
     }
 
     Ok(CityGmlReport {
         is_plateau,
-        model_name,
-        srs_name,
-        lower_corner,
-        upper_corner,
-        feature_counts,
+        model_name: model.model_name,
+        srs_name: model.srs_name,
+        lower_corner: model.lower_corner_raw,
+        upper_corner: model.upper_corner_raw,
+        feature_counts: model.object_counts,
         features,
         footprints,
     })
@@ -536,10 +494,10 @@ mod tests {
       <bldg:usage>401</bldg:usage>
       <bldg:measuredHeight uom="m">45.5</bldg:measuredHeight>
       <bldg:storeysAboveGround>10</bldg:storeysAboveGround>
+      <bldg:yearOfConstruction>1995</bldg:yearOfConstruction>
       <uro:buildingDetailAttribute>
         <uro:BuildingDetailAttribute>
           <uro:buildingStructureType>SRC</uro:buildingStructureType>
-          <uro:yearOfConstruction>1995</uro:yearOfConstruction>
         </uro:BuildingDetailAttribute>
       </uro:buildingDetailAttribute>
       <bldg:lod0FootPrint>
@@ -565,5 +523,35 @@ mod tests {
         assert!(svg.contains("庁舎本館"));
         assert!(svg.contains("高層(30-60m)"));
         assert!(svg.contains("高さ押し出し 擬似 3D 都市モデル"));
+    }
+
+    #[test]
+    fn parses_non_building_citygml_features() {
+        let gml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"
+                xmlns:gml="http://www.opengis.net/gml"
+                xmlns:tran="http://www.opengis.net/citygml/transportation/2.0">
+  <core:cityObjectMember>
+    <tran:Road gml:id="road_001">
+      <gml:name>都道1号</gml:name>
+      <tran:lod1MultiSurface>
+        <gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+          <gml:posList>35.6800 139.7500 0 35.6805 139.7500 0 35.6805 139.7510 0 35.6800 139.7500 0</gml:posList>
+        </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface>
+      </tran:lod1MultiSurface>
+    </tran:Road>
+  </core:cityObjectMember>
+</core:CityModel>"#;
+
+        let report = inspect_citygml(gml.as_bytes()).unwrap();
+        assert_eq!(report.feature_counts.get("Road"), Some(&1));
+        assert_eq!(report.features.len(), 1);
+        assert_eq!(report.features[0].kind, "Road");
+        assert_eq!(report.features[0].id, "road_001");
+        assert_eq!(report.features[0].name.as_deref(), Some("都道1号"));
+        assert_eq!(report.footprints.len(), 1);
+        assert_eq!(report.footprints[0].kind, "Road");
+        assert!(report.footprints[0].points[0].0 > 139.0);
+        assert!(report.footprints[0].points[0].1 > 35.0);
     }
 }

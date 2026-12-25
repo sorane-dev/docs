@@ -284,134 +284,52 @@ pub struct SlideText {
     pub separator: Range<usize>,
 }
 
-/// What a line is to the slide cutting.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Open {
-    /// Nothing open (after a blank line, a heading, a break).
-    None,
-    /// A paragraph of the top level: a `-` line under it is a Setext underline.
-    Paragraph,
-    /// Something else (a list, a quote, a table): a `-` line after it is a break.
-    Other,
-}
-
 /// The slides of the deck `text` (the front matter, `front`, left out). `heading_divider`: the deepest heading that starts a slide (0: none).
 pub fn split_slides(text: &str, front: Option<&Range<usize>>, heading_divider: u8) -> Vec<SlideText> {
     let start = front.map_or(0, |r| r.end);
-    let all: Vec<(Range<usize>, &str)> = lines(text).into_iter().filter(|(r, _)| r.start >= start).collect();
-    let mut slides = Vec::new();
-    let mut slide_start = start;
-    // Whether the slide has anything in it yet (a heading of the divider starts no new slide before it).
-    let mut has_content = false;
-    let mut open = Open::None;
-    let mut fence: Option<(char, usize)> = None;
-    // Active `:::handout` block: `(colon_count, optional_inner_code_fence)`.
-    // Lines inside `:::handout` never split slides on `---`, `***`, `___`, or `headingDivider`.
-    let mut handout: Option<(usize, Option<(char, usize)>)> = None;
-    let mut in_comment = false;
-    let mut in_list = false;
-    let mut after_blank = true;
-    for (range, line) in &all {
-        let line = *line;
-        if let Some((open_colons, inner_fence)) = &mut handout {
-            if let Some((c, n)) = *inner_fence {
-                if fence_close(line, c, n) {
-                    *inner_fence = None;
-                }
-            } else if let Some(f) = fence_open(line) {
-                *inner_fence = Some(f);
-            } else if handout_fence_close(line, *open_colons) {
-                handout = None;
+    let body = &text[start..];
+    let divider_levels: Vec<u8> = if heading_divider > 0 {
+        (1..=heading_divider).collect()
+    } else {
+        Vec::new()
+    };
+    let spans = sorane_mark::split_slides(body, &divider_levels);
+    let mut slides = Vec::with_capacity(spans.len() + 1);
+    for (i, span) in spans.iter().enumerate() {
+        let range = (start + span.span.start)..(start + span.span.end);
+        let separator = if let Some(next) = spans.get(i + 1) {
+            match next.separator {
+                Some(sep) => (start + sep.start)..(start + sep.end),
+                None => (start + next.span.start)..(start + next.span.start),
             }
-            continue;
-        }
-        if let Some((c, n)) = fence {
-            if fence_close(line, c, n) {
-                fence = None;
-            }
-            continue;
-        }
-        if in_comment {
-            if line.contains("-->") {
-                in_comment = false;
-            }
-            continue;
-        }
-        let blank = line.trim().is_empty();
-        if blank {
-            open = Open::None;
-            after_blank = true;
-            continue;
-        }
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        if line.trim_start().starts_with("<!--") {
-            in_comment = !line.contains("-->");
-            open = Open::None;
-            after_blank = false;
-            continue;
-        }
-        if let Some(open_colons) = handout_fence_open(line) {
-            handout = Some((open_colons, None));
-            open = Open::None;
-            has_content = true;
-            in_list = false;
-            after_blank = false;
-            continue;
-        }
-        // A Setext heading's underline is not a break.
-        if open == Open::Paragraph && is_setext_underline(line) {
-            open = Open::None;
-            after_blank = false;
-            has_content = true;
-            continue;
-        }
-        if is_thematic_break(line) {
-            slides.push(SlideText { range: slide_start..range.start, separator: range.clone() });
-            slide_start = range.end;
-            has_content = false;
-            open = Open::None;
-            in_list = false;
-            after_blank = true;
-            continue;
-        }
-        if let Some(f) = fence_open(line) {
-            fence = Some(f);
-            open = Open::None;
-            has_content = true;
-            after_blank = false;
-            continue;
-        }
-        if let Some(level) = atx_level(line) {
-            if heading_divider > 0 && level <= heading_divider && has_content && !in_list {
-                slides.push(SlideText { range: slide_start..range.start, separator: range.start..range.start });
-                slide_start = range.start;
-            }
-            open = Open::None;
-            has_content = true;
-            in_list = false;
-            after_blank = false;
-            continue;
-        }
-        if is_list_marker(line) && indent <= 3 {
-            in_list = true;
-            open = Open::Other;
-        } else if line.trim_start().starts_with('>') || line.trim_start().starts_with('|') {
-            open = Open::Other;
-        } else if indent >= 4 && (after_blank && open == Open::None) && !in_list {
-            // An indented code block.
-            open = Open::None;
-        } else if in_list && (indent >= 2 || !after_blank) {
-            open = Open::Other;
-        } else if open == Open::None || open == Open::Paragraph {
-            in_list = false;
-            open = Open::Paragraph;
-        }
-        has_content = true;
-        after_blank = false;
+        } else if span.span.end < body.len() {
+            // `sorane_mark::split_slides` omits an empty trailing slide after a trailing `---`.
+            // Preserve the separator line and empty trailing slide so `text[start..]` is
+            // partitioned byte-for-byte with zero gaps for lossless Marp writeback.
+            let trailing = &body[span.span.end..];
+            let sep_len = trailing.find('\n').map_or(trailing.len(), |n| n + 1);
+            (start + span.span.end)..(start + span.span.end + sep_len)
+        } else {
+            text.len()..text.len()
+        };
+        slides.push(SlideText { range, separator });
     }
-    slides.push(SlideText { range: slide_start..text.len(), separator: text.len()..text.len() });
-    // A Setext heading (level 1 or 2) starts a slide of the divider too: it is found when the blocks are read (a rare case); the cutting above
-    // does not split at it.
+    if slides
+        .last()
+        .is_some_and(|last| last.separator.end < text.len() || !last.separator.is_empty())
+    {
+        let tail_start = slides.last().map_or(start, |last| last.separator.end);
+        slides.push(SlideText {
+            range: tail_start..text.len(),
+            separator: text.len()..text.len(),
+        });
+    }
+    if slides.is_empty() {
+        slides.push(SlideText {
+            range: start..text.len(),
+            separator: text.len()..text.len(),
+        });
+    }
     slides
 }
 
@@ -930,4 +848,47 @@ fn find_closing(s: &str, mark: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reconstruct(text: &str, slides: &[SlideText]) -> String {
+        let mut out = String::new();
+        for s in slides {
+            out.push_str(&text[s.range.clone()]);
+            out.push_str(&text[s.separator.clone()]);
+        }
+        out
+    }
+
+    #[test]
+    fn split_slides_preserves_byte_for_byte_partition_and_trailing_slides() {
+        for deck in [
+            "a\n\n---\n\nb\n",
+            "a\n\n---\n",
+            "a\n\n---\n   \n",
+            ":::handout\n---\n:::\n# Slide 1\n\n---\n# Slide 2\n",
+        ] {
+            let slides = split_slides(deck, None, 0);
+            assert_eq!(slides.len(), 2, "deck: {deck:?}");
+            assert_eq!(reconstruct(deck, &slides), deck, "deck: {deck:?}");
+        }
+        // `---` directly under a paragraph line is a Setext H2 underline, not a slide break.
+        let setext = "a\n---\nb\n";
+        let slides = split_slides(setext, None, 0);
+        assert_eq!(slides.len(), 1);
+        assert_eq!(reconstruct(setext, &slides), setext);
+
+        let trailing = "a\n\n---\n";
+        let slides = split_slides(trailing, None, 0);
+        assert_eq!(&trailing[slides[1].range.clone()], "");
+
+        let divider = "# One\n\n## Two\n";
+        let slides = split_slides(divider, None, 2);
+        assert_eq!(slides.len(), 2);
+        assert!(slides[0].separator.is_empty());
+        assert_eq!(reconstruct(divider, &slides), divider);
+    }
 }

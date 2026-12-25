@@ -5,12 +5,10 @@
 
 use image::{ImageEncoder, Rgba, RgbaImage};
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
-use roxmltree::Node;
 
 use crate::{Error, Opened, markdown::encode_base64, zip::Archive};
 
 const FGD: &str = "http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema";
-const GML: &str = "http://www.opengis.net/gml/3.2";
 const MAX_CELLS: usize = 1_000_000;
 const MAX_TILES: usize = 128;
 const MAX_TILE_XML: usize = 32 * 1024 * 1024;
@@ -116,143 +114,76 @@ struct Tile {
     cells: Vec<Cell>,
 }
 
-fn child<'a, 'input>(
-    node: Node<'a, 'input>,
-    namespace: &str,
-    name: &str,
-) -> Result<Node<'a, 'input>, Error> {
-    node.children()
-        .find(|n| n.has_tag_name((namespace, name)))
-        .ok_or_else(|| Error::new(format!("DEM に {name} がありません")))
-}
-
-fn descendant<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<'a, 'input>, Error> {
-    node.descendants()
-        .find(|n| n.has_tag_name((GML, name)))
-        .ok_or_else(|| Error::new(format!("DEM に {name} がありません")))
-}
-
-fn pair<T: std::str::FromStr>(node: Node<'_, '_>) -> Result<(T, T), Error> {
-    let mut words = node.text().unwrap_or_default().split_whitespace();
-    match (words.next(), words.next(), words.next()) {
-        (Some(a), Some(b), None) => a.parse().ok().zip(b.parse().ok()),
-        _ => None,
-    }
-    .ok_or_else(|| Error::new(format!("DEM の {} が不正です", node.tag_name().name())))
-}
-
 fn parse_tile(data: &[u8]) -> Result<Tile, Error> {
-    let text = std::str::from_utf8(data).map_err(|_| Error::new("DEM XML は UTF-8 が必要です"))?;
-    let doc = crate::format_util::parse_xml_bounded(
-        text,
-        "GSI DEM XML",
-        MAX_TILE_XML,
-        crate::format_util::DEFAULT_MAX_XML_NODES,
-    )
-    .map_err(|e| Error::new(format!("DEM XML が不正です: {e}")))?;
-    let root = doc.root_element();
-    if !root.has_tag_name((FGD, "Dataset")) {
-        return Err(Error::new("基盤地図情報の Dataset がありません"));
-    }
-    let dem = child(root, FGD, "DEM")?;
-    if root
-        .children()
-        .filter(|n| n.has_tag_name((FGD, "DEM")))
-        .count()
-        != 1
-    {
-        return Err(Error::new("DEM XML には 1 メッシュが必要です"));
-    }
-    let mesh = child(dem, FGD, "mesh")?.text().unwrap_or_default().trim();
+    let options = sorane_gov_xml::DemMergeOptions::default()
+        .with_max_cells(MAX_CELLS)
+        .with_allowed_srs_names([
+            "fguuid:jgd2000.bl",
+            "fguuid:jgd2011.bl",
+            "fguuid:jgd2024.bl",
+        ])
+        .with_strict_point_kinds(true)
+        .with_xml_options(
+            sorane_gov_xml::XmlParseOptions::new(
+                MAX_TILE_XML,
+                crate::format_util::DEFAULT_MAX_XML_NODES,
+            )
+            .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll),
+        );
+    let grid = sorane_gov_xml::parse_dem_tile_with_options("tile.xml", data, &options)
+        .map_err(|e| Error::new(format!("DEM XML が不正です: {e}")))?;
+
+    let meta = grid
+        .tiles
+        .first()
+        .ok_or_else(|| Error::new("DEM がありません"))?;
+    let mesh = meta.mesh_code.as_deref().unwrap_or_default().trim();
     if !matches!(mesh.len(), 6 | 8) || !mesh.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Error::new("DEM のメッシュ番号が不正です"));
     }
-    let coverage = child(dem, FGD, "coverage")?;
-    let envelope = descendant(coverage, "Envelope")?;
-    let crs = envelope
-        .attribute("srsName")
+    let crs = grid
+        .srs_name
         .ok_or_else(|| Error::new("DEM に座標参照系がありません"))?;
-    if !matches!(
-        crs,
-        "fguuid:jgd2000.bl" | "fguuid:jgd2011.bl" | "fguuid:jgd2024.bl"
-    ) {
-        return Err(Error::new(format!(
-            "DEM の座標参照系 {crs} には対応していません"
-        )));
-    }
-    let (south, west): (f64, f64) = pair(child(envelope, GML, "lowerCorner")?)?;
-    let (north, east): (f64, f64) = pair(child(envelope, GML, "upperCorner")?)?;
-    if !((-90.0..=90.0).contains(&south)
-        && (-90.0..=90.0).contains(&north)
-        && (-180.0..=180.0).contains(&west)
-        && (-180.0..=180.0).contains(&east)
-        && south < north
-        && west < east)
+    if !((-90.0..=90.0).contains(&grid.min_lat)
+        && (-90.0..=90.0).contains(&grid.max_lat)
+        && (-180.0..=180.0).contains(&grid.min_lon)
+        && (-180.0..=180.0).contains(&grid.max_lon)
+        && grid.min_lat < grid.max_lat
+        && grid.min_lon < grid.max_lon)
     {
         return Err(Error::new("DEM の座標範囲が不正です"));
     }
-    let grid = descendant(coverage, "GridEnvelope")?;
-    let (low_x, low_y): (i32, i32) = pair(child(grid, GML, "low")?)?;
-    let (high_x, high_y): (i32, i32) = pair(child(grid, GML, "high")?)?;
-    let extent = |low, high| {
-        u32::try_from(i64::from(high) - i64::from(low) + 1)
-            .ok()
-            .filter(|&n| n != 0)
-    };
-    let width = extent(low_x, high_x).ok_or_else(|| Error::new("DEM のグリッド幅が不正です"))?;
-    let height = extent(low_y, high_y).ok_or_else(|| Error::new("DEM のグリッド高が不正です"))?;
-    let count = u64::from(width) * u64::from(height);
-    if count > MAX_CELLS as u64 {
-        return Err(Error::new("DEM のグリッドが大きすぎます"));
-    }
-    let function = descendant(coverage, "GridFunction")?;
-    let rule = child(function, GML, "sequenceRule")?;
-    let order: String = rule
-        .attribute("order")
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect::<String>()
-        .replace('−', "-");
-    if rule.text().map(str::trim) != Some("Linear") || order != "+x-y" {
-        return Err(Error::new("DEM のグリッド走査順には対応していません"));
-    }
-    let (start_x, start_y): (i32, i32) = pair(child(function, GML, "startPoint")?)?;
-    if !(low_x..=high_x).contains(&start_x) || !(low_y..=high_y).contains(&start_y) {
-        return Err(Error::new("DEM の走査開始位置がグリッド外です"));
-    }
-    let start = (start_y - low_y) as usize * width as usize + (start_x - low_x) as usize;
-    let mut cells = vec![Cell::Missing; count as usize];
-    let values = descendant(coverage, "tupleList")?
-        .text()
-        .unwrap_or_default();
-    for (index, value) in values.split_whitespace().enumerate() {
-        let target = cells
-            .get_mut(start + index)
-            .ok_or_else(|| Error::new("DEM の値がセル数を超えています"))?;
-        let (kind, height) = value
-            .split_once(',')
-            .ok_or_else(|| Error::new("DEM の標高値の形式が不正です"))?;
-        let height: f32 = height
-            .parse()
-            .ok()
-            .filter(|h: &f32| h.is_finite())
-            .ok_or_else(|| Error::new("DEM の標高値が不正です"))?;
-        *target = match kind {
-            "データなし" => Cell::Missing,
-            "海水面" | "内水面" => Cell::Water(height),
-            "海水底面" | "内水底面" => Cell::Bed(height),
-            "地表面" | "表層面" | "その他" => Cell::Land(height),
-            _ => return Err(Error::new(format!("DEM の構成点種別 {kind} は不明です"))),
-        };
-    }
+    let width = u32::try_from(grid.cols).map_err(|_| Error::new("DEM のグリッド幅が不正です"))?;
+    let height = u32::try_from(grid.rows).map_err(|_| Error::new("DEM のグリッド高が不正です"))?;
+    let cells = grid
+        .point_kinds
+        .into_iter()
+        .zip(grid.elevations)
+        .map(|(kind, elev)| match kind {
+            sorane_gov_xml::DemPointKind::Missing => Cell::Missing,
+            sorane_gov_xml::DemPointKind::Water => {
+                Cell::Water(if elev.is_nan() { 0.0 } else { elev })
+            }
+            sorane_gov_xml::DemPointKind::Bed => {
+                Cell::Bed(if elev.is_nan() { 0.0 } else { elev })
+            }
+            sorane_gov_xml::DemPointKind::Land => {
+                if elev.is_nan() {
+                    Cell::Missing
+                } else {
+                    Cell::Land(elev)
+                }
+            }
+        })
+        .collect();
     Ok(Tile {
         mesh: mesh.into(),
-        crs: crs.into(),
+        crs,
         bounds: Bounds {
-            west,
-            south,
-            east,
-            north,
+            west: grid.min_lon,
+            south: grid.min_lat,
+            east: grid.max_lon,
+            north: grid.max_lat,
         },
         width,
         height,
@@ -458,6 +389,8 @@ pub(crate) fn open(data: &[u8]) -> Result<Opened, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GML: &str = "http://www.opengis.net/gml/3.2";
 
     fn fixture(
         mesh: &str,
