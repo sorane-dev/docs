@@ -21,7 +21,7 @@ use sorane_gov_xml::signature::{
         CertificateValidator, MAX_TRUST_INPUTS_PER_TYPE, RevocationStatus, TimestampValidator,
     },
     timestamp::TimestampEvidence,
-    xml::{XmlSignatureVerification, verify_xml_signatures_with_policy},
+    xml::{XadesLtvInfo, XmlSignatureVerification, verify_xml_signatures_with_policy},
 };
 
 use crate::format_util::{
@@ -584,6 +584,27 @@ fn format_timestamp_line(index: usize, ts: &TimestampEvidence) -> String {
     format!("　タイムスタンプ #{index}（RFC 3161）：{status} / {time_part}{tsa_trust}")
 }
 
+fn format_xades_ltv_ja(ltv: &XadesLtvInfo) -> String {
+    let mut details = Vec::new();
+    if ltv.certificate_values_count > 0 {
+        details.push(format!("埋込証明書 {}件", ltv.certificate_values_count));
+    }
+    if ltv.crl_values_count > 0 {
+        details.push(format!("CRL {}件", ltv.crl_values_count));
+    }
+    if ltv.ocsp_values_count > 0 {
+        details.push(format!("OCSP {}件", ltv.ocsp_values_count));
+    }
+    if ltv.archive_timestamps_count > 0 {
+        details.push(format!("保管タイムスタンプ {}件", ltv.archive_timestamps_count));
+    }
+    if details.is_empty() {
+        ltv.profile.clone()
+    } else {
+        format!("{}（{}）", ltv.profile, details.join(" / "))
+    }
+}
+
 fn append_sig_lines(lines: &mut Vec<String>, source_label: &str, idx: usize, sig: &XmlSignatureVerification) {
     let overall = if sig.integrity_matches() {
         "整合性一致"
@@ -641,6 +662,9 @@ fn append_sig_lines(lines: &mut Vec<String>, source_label: &str, idx: usize, sig
             "　XAdES 署名証明書照合 (SigningCertificateV2)：{}",
             format_check_ja(binding)
         ));
+    }
+    if let Some(ltv) = &sig.xades_ltv {
+        lines.push(format!("　XAdES プロファイル：{}", format_xades_ltv_ja(ltv)));
     }
     let matched = sig
         .references
@@ -778,9 +802,14 @@ pub fn append_official_signature_markdown(md: &mut String, report: &OfficialSign
             }
             for src in &zip.sources {
                 for (i, sig) in src.signatures.iter().enumerate() {
+                    let ltv_part = sig
+                        .xades_ltv
+                        .as_ref()
+                        .map(|ltv| format!(" / XAdES: {}", format_xades_ltv_ja(ltv)))
+                        .unwrap_or_default();
                     let _ = writeln!(
                         md,
-                        "| `{}` 署名 #{} | 署名値: {} / 参照一致: {}/{} / タイムスタンプ: {} 件 |",
+                        "| `{}` 署名 #{} | 署名値: {} / 参照一致: {}/{} / タイムスタンプ: {} 件{} |",
                         escape_md_cell(&src.name),
                         i + 1,
                         format_check_ja(&sig.signature_value),
@@ -789,7 +818,8 @@ pub fn append_official_signature_markdown(md: &mut String, report: &OfficialSign
                             .filter(|r| matches!(r.digest, SignatureCheck::Match))
                             .count(),
                         sig.references.len(),
-                        sig.timestamps.len()
+                        sig.timestamps.len(),
+                        escape_md_cell(&ltv_part)
                     );
                 }
             }
@@ -802,12 +832,14 @@ pub fn append_official_signature_markdown(md: &mut String, report: &OfficialSign
             if ts_count == 0
                 && signatures
                     .iter()
-                    .all(|s| s.xades_signer_certificate.is_none())
+                    .all(|s| s.xades_signer_certificate.is_none() && s.xades_ltv.is_none())
             {
                 return;
             }
             md.push_str("\n### XAdES タイムスタンプ・証明書バインディング検証\n\n");
-            md.push_str("| 署名 | SigningCertificateV2 | RFC 3161 タイムスタンプ |\n| --- | --- | --- |\n");
+            md.push_str(
+                "| 署名 | SigningCertificateV2 | RFC 3161 タイムスタンプ | XAdES LTV |\n| --- | --- | --- | --- |\n",
+            );
             for (i, sig) in signatures.iter().enumerate() {
                 let bind = sig
                     .xades_signer_certificate
@@ -829,12 +861,18 @@ pub fn append_official_signature_markdown(md: &mut String, report: &OfficialSign
                         .collect::<Vec<_>>()
                         .join("; ")
                 };
+                let ltv_desc = sig
+                    .xades_ltv
+                    .as_ref()
+                    .map(format_xades_ltv_ja)
+                    .unwrap_or_else(|| "-".to_owned());
                 let _ = writeln!(
                     md,
-                    "| 署名 #{} | {} | {} |",
+                    "| 署名 #{} | {} | {} | {} |",
                     i + 1,
                     escape_md_cell(&bind),
-                    escape_md_cell(&ts_desc)
+                    escape_md_cell(&ts_desc),
+                    escape_md_cell(&ltv_desc)
                 );
             }
         }
@@ -901,6 +939,53 @@ mod tests {
         let text = format_official_signature_report_text(&report, &policy);
         assert!(text.contains("Sig1"), "{text}");
         assert!(text.contains("署名値："), "{text}");
+    }
+
+    #[test]
+    fn reports_xades_ltv_profile_and_embedded_validation_counts() {
+        let xades_ltv_xml = br##"<?xml version="1.0" encoding="UTF-8"?>
+<Root xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:xades="http://uri.etsi.org/01903/v1.3.2#">
+  <Body>hello</Body>
+  <ds:Signature Id="SigLtv">
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI=""><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAA</ds:DigestValue></ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>BBBB</ds:SignatureValue>
+    <ds:Object>
+      <xades:QualifyingProperties Target="#SigLtv">
+        <xades:UnsignedProperties>
+          <xades:UnsignedSignatureProperties>
+            <xades:CertificateValues>
+              <xades:EncapsulatedX509Certificate>AAAA</xades:EncapsulatedX509Certificate>
+            </xades:CertificateValues>
+            <xades:RevocationValues>
+              <xades:CRLValues>
+                <xades:EncapsulatedCRLValue>BBBB</xades:EncapsulatedCRLValue>
+              </xades:CRLValues>
+            </xades:RevocationValues>
+            <xades:ArchiveTimeStamp>
+              <xades:EncapsulatedTimeStamp>CCCC</xades:EncapsulatedTimeStamp>
+            </xades:ArchiveTimeStamp>
+          </xades:UnsignedSignatureProperties>
+        </xades:UnsignedProperties>
+      </xades:QualifyingProperties>
+    </ds:Object>
+  </ds:Signature>
+</Root>"##;
+
+        let policy = OfflineTrustPolicy::default();
+        let report = verify_official_document_signatures(xades_ltv_xml, &policy, 1_766_361_600)
+            .expect("XAdES-LTV verification runs");
+        let text = format_official_signature_report_text(&report, &policy);
+        let mut md = String::new();
+        append_official_signature_markdown(&mut md, &report);
+
+        for expected in ["XAdES-A", "埋込証明書 1件", "CRL 1件", "保管タイムスタンプ 1件"] {
+            assert!(text.contains(expected), "missing {expected} in text:\n{text}");
+            assert!(md.contains(expected), "missing {expected} in md:\n{md}");
+        }
     }
 
     #[test]
