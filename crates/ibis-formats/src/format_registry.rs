@@ -623,6 +623,19 @@ const EGOV_ZIP: FormatDesc = FormatDesc {
     )),
 };
 
+const OFFICIAL_XML_ZIP: FormatDesc = FormatDesc {
+    id: "official-xml-zip",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::egov::is_official_xml_package_zip),
+    extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::egov::to_svg)),
+    preview: Some(PreviewHow::Custom(
+        crate::egov::preview_official_xml_package_zip,
+    )),
+};
+
 const EGOV_XML: FormatDesc = FormatDesc {
     id: "egov-xml",
     extensions: &[],
@@ -1130,7 +1143,7 @@ const PKI: FormatDesc = FormatDesc {
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &XVCD, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
-    &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &LEGACY_DB, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
+    &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &LEGACY_DB, &OASYS, &DICOM, &ARCHIVE, &EMAIL, &OFFICIAL_XML_ZIP,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
@@ -1145,7 +1158,7 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
     &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &XBRL_OIM, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &XVCD, &ONENOTE,
     &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
-    &GTFS, &ACCESS, &LEGACY_DB, &ARCHIVE,
+    &GTFS, &ACCESS, &LEGACY_DB, &ARCHIVE, &OFFICIAL_XML_ZIP,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
@@ -1153,7 +1166,7 @@ pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &XVCD, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
-    &ACCESS, &LEGACY_DB, &OASYS, &DICOM, &PKI,
+    &ACCESS, &LEGACY_DB, &OASYS, &DICOM, &PKI, &OFFICIAL_XML_ZIP,
 ];
 
 /// Allow-list used by the doc-service extract tools, in the order shown in
@@ -1205,7 +1218,8 @@ pub fn is_extractable_zip(data: &[u8]) -> bool {
             || crate::myna_xml::is_myna_zip(data)
             || crate::xbrl::is_tdnet_zip(data)
             || crate::xbrl_oim::is_xbrl_oim_zip(data)
-            || crate::moj_map::is_moj_map_zip(data))
+            || crate::moj_map::is_moj_map_zip(data)
+            || crate::egov::is_official_xml_package_zip(data))
 }
 
 /// Walk [`EXTRACT_ORDER`] and return the first match.

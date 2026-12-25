@@ -864,6 +864,37 @@ mod stack_tests {
         assert!(!loaded.jtd_gallery);
         assert!(loaded.jtd_omissions.is_some());
     }
+
+    #[test]
+    fn xsl_less_egov_zip_opens_via_read_file_and_open_any_staged() {
+        let mut writer = ibis_formats::ibis_ooxml::zip::Writer::new();
+        writer
+            .add(
+                "issued.xml",
+                ibis_formats::ibis_ooxml::zip::EntryMeta::new(),
+                br#"<?xml version="1.0" encoding="UTF-8"?><DOC><DATA><Title>Notice</Title></DATA></DOC>"#,
+            )
+            .unwrap();
+        writer
+            .add(
+                "attachment.pdf",
+                ibis_formats::ibis_ooxml::zip::EntryMeta::new(),
+                b"%PDF-1.4\n",
+            )
+            .unwrap();
+        let zip = writer.finish().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("official-issued.zip");
+        std::fs::write(&path, &zip).unwrap();
+
+        let loaded = super::read_file(&path).expect("read_file opens XSL-less e-Gov ZIP");
+        assert!(loaded.structured_preview);
+
+        let (opened, _) = crate::fixed_layout::open_any_staged("official-issued.zip", zip)
+            .expect("open_any_staged opens XSL-less e-Gov ZIP");
+        assert!(opened.source.is_format_preview());
+    }
 }
 
 /// Imports that can be edited and saved to a new OOXML file.
