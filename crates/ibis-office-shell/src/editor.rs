@@ -3364,6 +3364,7 @@ impl BaseEditor {
                 // Editable Office documents need their original package for Save.
                 // View-only links and other formats can take the lightweight startup path.
                 Ok(None) if initial && used_password.is_none() && !production_image && !crate::embed::show_download()
+                    && supports_lightweight_web_read(extension)
                     && (crate::embed::is_view_only() || !extension.is_some_and(|ext| {
                         ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]
                             .iter().any(|format| ext.eq_ignore_ascii_case(format))
@@ -9265,6 +9266,33 @@ mod tests {
         // Normal (non-deactivate) key press clears immediately (K0140 L06).
         assert_eq!(should_clear_ime_entered_on_keystroke(Some("あ"), false, "right", None), (true, false));
     }
+
+    #[test]
+    fn supports_lightweight_web_read_excludes_zip_and_preview_formats() {
+        use super::supports_lightweight_web_read;
+        for unsupported in [None, Some("zip"), Some("ZIP"), Some("xtx"), Some("dxf")] {
+            assert!(!supports_lightweight_web_read(unsupported), "unexpectedly allowed: {unsupported:?}");
+        }
+        for supported in ["docx", "xlsx", "pptx", "doc", "xls", "ppt", "ppsx"] {
+            assert!(supports_lightweight_web_read(Some(supported)), "unexpectedly rejected: {supported}");
+        }
+    }
+}
+
+/// Whether `ibis_formats::read` supports `extension` on the web initial/view-only lightweight path.
+/// Preview/archive formats (such as `.zip`) must go through `ibis_formats::open` instead.
+#[cfg(any(target_family = "wasm", test))]
+fn supports_lightweight_web_read(extension: Option<&str>) -> bool {
+    let Some(ext) = extension else {
+        return false;
+    };
+    ibis_formats::document_types::is_ooxml_package(ext)
+        || [
+            "doc", "dot", "xls", "xlsb", "xlk", "ppt", "pps", "pot", "hwp", "hwpx", "epub",
+            "uot", "wpd", "wp6",
+        ]
+        .iter()
+        .any(|known| ext.eq_ignore_ascii_case(known))
 }
 
 /// K0140 / K0168: decides on `intercept_keystrokes` whether to clear `BaseEditor::ime_entered` and
