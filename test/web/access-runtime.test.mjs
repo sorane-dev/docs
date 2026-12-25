@@ -70,6 +70,14 @@ test('evaluateAccessLike and bgrToCssColor behave as expected', () => {
   assert.equal(evaluateAccessLike('MJ000123', 'MJ*'), true);
   assert.equal(evaluateAccessLike('MJ000123', 'mj??????'), true);
   assert.equal(evaluateAccessLike('GJ0001', 'MJ*'), false);
+  assert.equal(evaluateAccessLike('b', '[a-c]'), true);
+  assert.equal(evaluateAccessLike('B', '[a-c]'), true);
+  assert.equal(evaluateAccessLike('d', '[!a-c]'), true);
+  // Repeated wildcards must not backtrack exponentially.
+  const started = Date.now();
+  assert.equal(evaluateAccessLike('a'.repeat(36) + '!', '*a'.repeat(12) + 'b'), false);
+  assert.equal(evaluateAccessLike('a'.repeat(40), '*a'.repeat(20)), true);
+  assert.ok(Date.now() - started < 500, 'Like matching took too long');
   assert.equal(bgrToCssColor(0x0000ff), 'rgb(255, 0, 0)');
   assert.equal(bgrToCssColor(13408767), 'rgb(255, 153, 204)');
 });
