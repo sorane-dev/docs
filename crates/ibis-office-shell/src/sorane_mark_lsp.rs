@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.11.0 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
-//! plus host extension fence specs (`sorane-gov-xml` 0.8.0).
+//! In-process LSP provider backed by `sorane-mark` 0.14.0 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
+//! plus host extension fence specs (`sorane-gov-xml` 0.12.0).
 //!
 //! Works identically on native desktop and WASM without spawning an external
 //! `sorane-lsp` process:
@@ -988,7 +988,7 @@ graph LR
             );
         }
 
-        // 6. sorane-mark 0.11.0 LintProfile::Standards diagnostics integration
+        // 6. sorane-mark 0.14.0 LintProfile::Standards diagnostics integration
         let sdo_md = "---\nlint_profile: standards\n---\n\n# Draft Spec\n\n## 1. Requirements\n\nThe client SHALL verify signatures.\n";
         assert_eq!(
             sorane_mark::LintProfile::detect(sdo_md, None),

@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.11.0 + `sorane-gov-xml` 0.8.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.14.0 + `sorane-gov-xml` 0.12.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
@@ -10,7 +10,7 @@
 //!    using `EditionContainerMode::PreserveAuthoring` and `ResolveOptions::expand_front_matter_vars`).
 //! 3. Host-agnostic asset resolution (`resolve_document_assets` with native `FsAssetResolver` / wasm `MemoryAssetResolver`).
 //! 4. Unified declarative fence routing (`fence_routing` via `RenderExtensions::fence_capabilities`) & structured block IR (`RenderExtensions::render_fence_blocks`).
-//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 0.11.0 CSS `annotate=true` spec overlays.
+//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 0.14.0 CSS `annotate=true` spec overlays.
 //! 6. CriticMarkup extraction, Typst / WebPub manifest export, Japanese typesetting profiles, source map, spec graph/diff, and project config discovery.
 
 use std::collections::BTreeMap;
@@ -1209,7 +1209,7 @@ fn extract_embedded_png(html: &str) -> Option<Vec<u8>> {
 }
 
 /// Render a `browser` / `window` (including `browser html ... annotate=true`) fence via
-/// `sorane-mark` 0.11.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
+/// `sorane-mark` 0.14.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
 /// returning raw PNG bytes and pixel dimensions.
 pub(super) fn render_browser_fence(
     info: &str,
@@ -1438,6 +1438,9 @@ fn enrich_gov_xml_signature_blocks(doc: &mut FenceBlockDocument, raw_xml: &[u8])
                             idx + 1,
                             v.timestamps.len()
                         ));
+                    }
+                    if let Some(ltv) = &v.xades_ltv {
+                        ts_notes.push(format!("署名 #{}: XAdES LTV ({})", idx + 1, ltv.profile));
                     }
                 }
             }
