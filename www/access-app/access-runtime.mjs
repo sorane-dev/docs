@@ -105,33 +105,120 @@ export function evaluateAccessLike(text, pattern) {
   if (text === null || text === undefined) return false;
   const s = String(text);
   const p = String(pattern ?? '');
-  let re = '^';
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i];
-    if (ch === '*') re += '[\\s\\S]*';
-    else if (ch === '?') re += '[\\s\\S]';
-    else if (ch === '#') re += '\\d';
-    else if (ch === '%') re += '[\\s\\S]*';
-    else if (ch === '_') re += '[\\s\\S]';
+  const atoms = compileAccessLike(p);
+  if (atoms === null) return false;
+  return matchAccessLike(s, atoms);
+}
+
+function foldCase(ch) {
+  return ch.toLowerCase();
+}
+
+function sameChar(a, b) {
+  return a === b || foldCase(a) === foldCase(b);
+}
+
+function compileAccessLike(pattern) {
+  const atoms = [];
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '*' || ch === '%') atoms.push({ kind: 'star' });
+    else if (ch === '?' || ch === '_') atoms.push({ kind: 'any' });
+    else if (ch === '#') atoms.push({ kind: 'digit' });
     else if (ch === '[') {
-      const end = p.indexOf(']', i + 1);
+      const end = pattern.indexOf(']', i + 1);
       if (end > i + 1) {
-        let cls = p.slice(i + 1, end);
-        if (cls.startsWith('!')) cls = '^' + cls.slice(1);
-        re += '[' + cls + ']';
+        const cls = pattern.slice(i + 1, end);
+        const compiled = compileAccessLikeClass(cls);
+        if (compiled === null) return null;
+        atoms.push(compiled);
         i = end;
       } else {
-        re += '\\[';
+        atoms.push({ kind: 'lit', ch: '[' });
       }
-    } else if ('.+^${}()|[]\\'.includes(ch)) re += '\\' + ch;
-    else re += ch;
+    } else {
+      atoms.push({ kind: 'lit', ch });
+    }
   }
-  re += '$';
-  try {
-    return new RegExp(re, 'i').test(s);
-  } catch {
-    return false;
+  return atoms;
+}
+
+function compileAccessLikeClass(cls) {
+  let negated = false;
+  let body = cls;
+  if (body.startsWith('!')) {
+    negated = true;
+    body = body.slice(1);
+  } else if (body.startsWith('^')) {
+    negated = true;
+    body = body.slice(1);
   }
+  // A trailing backslash escapes the closing bracket in the old RegExp form,
+  // which made the pattern invalid and the comparison false.
+  let slashes = 0;
+  for (let i = body.length - 1; i >= 0 && body[i] === '\\'; i--) slashes++;
+  if (slashes % 2 === 1) return null;
+  const ranges = [];
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '\\' && i + 1 < body.length) {
+      ranges.push([body[i + 1], body[i + 1]]);
+      i++;
+      continue;
+    }
+    if (i + 2 < body.length && body[i + 1] === '-' && body[i + 2] !== ']') {
+      const from = body[i];
+      const to = body[i + 2];
+      if (from > to) return null;
+      ranges.push([from, to]);
+      i += 2;
+      continue;
+    }
+    ranges.push([body[i], body[i]]);
+  }
+  return { kind: 'class', negated, ranges };
+}
+
+function classMatches(atom, ch) {
+  const folded = foldCase(ch);
+  let hit = false;
+  for (const [from, to] of atom.ranges) {
+    const a = foldCase(from);
+    const b = foldCase(to);
+    if ((ch >= from && ch <= to) || (folded >= a && folded <= b) || (ch >= a && ch <= b)) {
+      hit = true;
+      break;
+    }
+  }
+  return atom.negated ? !hit : hit;
+}
+
+function atomMatches(atom, ch) {
+  if (atom.kind === 'any') return true;
+  if (atom.kind === 'digit') return ch >= '0' && ch <= '9';
+  if (atom.kind === 'lit') return sameChar(atom.ch, ch);
+  if (atom.kind === 'class') return classMatches(atom, ch);
+  return false;
+}
+
+function matchAccessLike(text, atoms) {
+  const n = text.length;
+  const m = atoms.length;
+  let prev = new Array(m + 1).fill(false);
+  prev[0] = true;
+  for (let j = 1; j <= m; j++) {
+    if (atoms[j - 1].kind === 'star') prev[j] = prev[j - 1];
+  }
+  for (let i = 1; i <= n; i++) {
+    const cur = new Array(m + 1).fill(false);
+    const ch = text[i - 1];
+    for (let j = 1; j <= m; j++) {
+      const atom = atoms[j - 1];
+      if (atom.kind === 'star') cur[j] = cur[j - 1] || prev[j];
+      else cur[j] = prev[j - 1] && atomMatches(atom, ch);
+    }
+    prev = cur;
+  }
+  return prev[m];
 }
 
 export function repairCp932FormName(raw, knownForms = []) {
