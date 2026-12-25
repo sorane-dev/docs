@@ -66,7 +66,7 @@ impl BaseEditor {
                             let result = cx.background_executor().spawn(async move { job() }).await;
                             let _ = editor.update_in(cx, |editor, _, cx| {
                                 match result {
-                                    Ok(written) => editor.set_status(format!("{}: {}", text("docx.convert.exported"), written.display()), cx),
+                                    Ok(written) => editor.set_status(format!("{}: {}", text("docx.convert.exported"), crate::shell::save::shown_path(&written)), cx),
                                     Err(error) => editor.tell_save_failure(&error, cx),
                                 }
                             });
@@ -189,9 +189,9 @@ impl BaseEditor {
             self.document_export_bytes(format)?
         };
         let len = bytes.len();
-        crate::shell::save::write_replacing(path, &bytes).map_err(|e| format!("{}: {}", path.display(), e))?;
+        crate::shell::save::write_replacing(path, &bytes).map_err(|e| crate::shell::save::cannot_write(path, &e))?;
         self.set_status(
-            format!("{}: {}", text("docx.convert.exported"), path.display()),
+            format!("{}: {}", text("docx.convert.exported"), crate::shell::save::shown_path(path)),
             cx,
         );
         Ok(len)

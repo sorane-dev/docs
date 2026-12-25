@@ -410,8 +410,8 @@ pub fn pivot_source_location(presentation: &ibis_doc_model::Presentation, pivot:
         {
             let formula = defined.formula.trim().trim_start_matches('=');
             if let Some(range) = crate::xlsx::parse_range(formula) {
-                let slide = formula.split_once('!')
-                    .and_then(|(sheet, _)| named_slide(sheet.trim().trim_matches('\'')))
+                let slide = formula.rsplit_once('!')
+                    .and_then(|(sheet, _)| named_slide(&ibis_calc::formula::unquote_sheet(sheet)))
                     .filter(|s| ibis_doc_model::sheet_calc::sheet_of_slide(s).is_some())
                     .map(|s| s.id);
                 return Some((slide, range));

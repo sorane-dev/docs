@@ -419,7 +419,7 @@ impl BaseEditor {
                     let mime = crate::shell::web::mime_for_file_name(&zip_name);
                     if !this.browser_export(zip_name, mime, zip_bytes, window, cx) {
                         this.set_status(
-                            crate::shell::i18n::format("docx.form-fill.write-done", &[("count", &count.to_string())]),
+                            crate::shell::i18n::plural("docx.form-fill.write-done", Some(count as u64), &[("count", &count.to_string())]),
                             cx,
                         );
                     }
@@ -498,10 +498,10 @@ impl BaseEditor {
             let picked = crate::shell::save::prompt_new_path(cx, &directory, Some(&name), &[]);
             cx.spawn_in(window, async move |editor, cx| {
                 let Ok(Ok(Some(path))) = picked.await else { return };
-                let result = std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()));
+                let result = crate::shell::save::write_replacing(&path, &bytes).map_err(|e| crate::shell::save::cannot_write(&path, &e));
                 let _ = editor.update(cx, |editor, cx| {
                     match result {
-                        Ok(()) => editor.set_status(format!("{}: {}", text("docx.form-fill.exported"), path.display()), cx),
+                        Ok(()) => editor.set_status(format!("{}: {}", text("docx.form-fill.exported"), crate::shell::save::shown_path(&path)), cx),
                         Err(error) => editor.tell_save_failure(&error, cx),
                     }
                 });
@@ -574,10 +574,10 @@ impl BaseEditor {
             let picked = crate::shell::save::prompt_new_path(cx, &directory, Some(&name), &[]);
             cx.spawn_in(window, async move |editor, cx| {
                 let Ok(Ok(Some(path))) = picked.await else { return };
-                let result = std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()));
+                let result = crate::shell::save::write_replacing(&path, &bytes).map_err(|e| crate::shell::save::cannot_write(&path, &e));
                 let _ = editor.update(cx, |editor, cx| {
                     match result {
-                        Ok(()) => editor.set_status(format!("{}: {}", crate::shell::i18n::text("docx.form-fill.exported"), path.display()), cx),
+                        Ok(()) => editor.set_status(format!("{}: {}", crate::shell::i18n::text("docx.form-fill.exported"), crate::shell::save::shown_path(&path)), cx),
                         Err(error) => editor.tell_save_failure(&error, cx),
                     }
                 });

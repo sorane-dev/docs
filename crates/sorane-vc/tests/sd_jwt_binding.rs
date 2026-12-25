@@ -118,6 +118,7 @@ fn sample_presentation() -> (Presentation, SlideId, ShapeId) {
         state: ibis_doc_model::SheetState::Visible,
         slide: Some(slide_id),
         hidden: None,
+        hidden_shapes: Vec::new(),
         other: false,
     });
     wb.names = vec![

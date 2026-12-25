@@ -66,6 +66,7 @@ mod plantuml_style;
 mod text;
 pub(crate) use text::wrap_piece;
 pub mod diagrams;
+pub mod svg_block;
 #[cfg(test)]
 mod test_support;
 

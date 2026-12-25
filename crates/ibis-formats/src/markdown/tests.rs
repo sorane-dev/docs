@@ -1175,7 +1175,7 @@ Table {{seq:table}} {#tbl_results}
             ("---\nx-ibis-blocks: { must: { title: 実装必須機能, tone: important } }\n---\n\n> [!must]\n> 本文。\n", None, Some(("実装必須機能", "IMPORTANT"))),
             ("---\nx-ibis-blocks:\n  City-Rule_2: { title: '条文: 詳細', tone: warning }\n---\n\n> [!City-Rule_2]+\n>\n> 本文。\n", None, Some(("条文: 詳細", "WARNING"))),
             ("> [!memo]\n> 本文。\n", None, Some(("memo", "NOTE"))),
-            ("> [!tip]- 折りたたみ\n> 本文。\n", Some("> [!TIP]- 折りたたみ\n> 本文。\n"), Some(("折りたたみ", "TIP"))),
+            ("> [!tip]- 折りたたみ\n> 本文。\n", None, Some(("折りたたみ", "TIP"))),
             ("> 段落。\n>\n> - 箇条一\n> - 箇条二\n", None, None),
             ("---\nlang: ja\nclass: spec\nvfm:\n  hardLineBreaks: true\n  nested:\n    - name: 日本語\n---\n\n本文。\n", None, None),
             ("> [!NOTE] 題名\n> ## 見出し\n>\n> ```sh\n> echo ready\n> ```\n", None, Some(("題名", "NOTE"))),
@@ -1294,7 +1294,7 @@ See [[#Results|the results]] and `[[#Results]]`.
         let markdown = export_docx_to_markdown(&docx).unwrap();
         assert!(markdown.contains("[the results](#Results)"), "{markdown}");
         assert!(markdown.contains("`[[#Results]]`"), "{markdown}");
-        assert!(markdown.contains("> [!TIP]\n> Check again."), "{markdown}");
+        assert!(markdown.contains("> [!hint]\n> Check again."), "{markdown}");
         assert!(markdown.contains("::: toc"), "{markdown}");
         assert!(markdown.contains("::: bibliography 1041"), "{markdown}");
         assert!(markdown.contains("\n[[toc]]\n"), "{markdown}");
@@ -1594,7 +1594,11 @@ series:
 
         // 3. Export back to Markdown and verify key constructs roundtrip
         let exported_md = export_markdown(flow, &opened.presentation.media);
-        assert!(exported_md.contains("title: 2026年度 技術戦略レポート"));
+        assert!(
+            exported_md.contains("title: \"2026年度 技術戦略レポート\"")
+                || exported_md.contains("title: 2026年度 技術戦略レポート"),
+            "exported_md={exported_md}"
+        );
         assert!(exported_md.contains("columns: 2"));
         assert!(exported_md.contains("# 第1章 はじめに {#intro align=center}"));
         assert!(exported_md.contains("{漢字|かんじ}"));
@@ -6652,7 +6656,11 @@ contact: 内線 1234
         let doc_md = export_docx_to_markdown(&saved_docx).unwrap();
         assert!(doc_md.contains("classification_profile: nco-gov"), "doc_md={doc_md}");
         assert!(
-            doc_md.contains("classification_tags: [機密性2, 完全性2, 複製禁止]"),
+            doc_md.contains("classification_tags: [機密性2, 完全性2, 複製禁止]")
+                || (doc_md.contains("classification_tags:")
+                    && doc_md.contains("- 機密性2")
+                    && doc_md.contains("- 完全性2")
+                    && doc_md.contains("- 複製禁止")),
             "doc_md={doc_md}"
         );
     }

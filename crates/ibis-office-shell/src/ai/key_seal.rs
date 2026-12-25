@@ -29,6 +29,7 @@ const NONCE: usize = 12;
 #[cfg(not(target_family = "wasm"))]
 mod store {
     use super::SealError;
+    use ibis_office_base::kept_file;
     use std::path::PathBuf;
 
     const FILE: &str = "ai-key-seal.bin";
@@ -44,45 +45,33 @@ mod store {
 
     pub(super) fn read_master_in(dir: Option<std::path::PathBuf>) -> Result<[u8; 32], SealError> {
         let path = path_in(dir).ok_or_else(|| SealError::Unavailable("no settings folder".into()))?;
-        match std::fs::read(&path) {
-            Ok(bytes) => <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| SealError::Damaged),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(SealError::NoSeal),
+        match kept_file::read(&path) {
+            Ok(Some(bytes)) if is_whole(&bytes) => <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| SealError::Damaged),
+            Ok(Some(_)) => Err(SealError::Damaged),
+            Ok(None) => Err(SealError::NoSeal),
             Err(error) => Err(SealError::Unavailable(error.to_string())),
         }
+    }
+
+    /// 32 bytes, and not the zeros that a computer stopped in the middle of a writing leaves.
+    fn is_whole(bytes: &[u8]) -> bool {
+        bytes.len() == 32 && bytes.iter().any(|b| *b != 0)
     }
 
     pub(super) fn make_master() -> Result<[u8; 32], SealError> {
         make_master_in(ibis_office_base::settings::directory())
     }
 
-    pub(super) fn make_master_in(dir: Option<std::path::PathBuf>) -> Result<[u8; 32], SealError> {
+    /// The key of the seal file, made when there is none (two windows or processes that save a key at once get the same one) or when it is damaged (the damaged file is kept beside it, and the user is told that the keys it sealed are to be typed again).
+    pub(super) fn make_master_in(dir: Option<PathBuf>) -> Result<[u8; 32], SealError> {
         let path = path_in(dir).ok_or_else(|| SealError::Unavailable("no settings folder".into()))?;
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key).map_err(|error| SealError::Unavailable(error.to_string()))?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|error| SealError::Unavailable(error.to_string()))?;
-        }
-        let temp = path.with_extension("tmp");
-        write_private(&temp, &key).map_err(|error| SealError::Unavailable(error.to_string()))?;
-        std::fs::rename(&temp, &path).map_err(|error| {
-            let _ = std::fs::remove_file(&temp);
-            SealError::Unavailable(error.to_string())
-        })?;
-        Ok(key)
-    }
-
-    #[cfg(unix)]
-    fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-        file.write_all(bytes)
-    }
-
-    #[cfg(not(unix))]
-    fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-        // The access list of the folder (the user's own application data) is what keeps it private.
-        std::fs::write(path, bytes)
+        let bytes = kept_file::read_or_make_private(&path, is_whole, || {
+            let mut key = [0u8; 32];
+            getrandom::fill(&mut key).map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok(key.to_vec())
+        })
+        .map_err(|error| SealError::Unavailable(error.to_string()))?;
+        <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| SealError::Damaged)
     }
 }
 

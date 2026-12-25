@@ -31,7 +31,7 @@ esac
 REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
 export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-linux.md"
 IBIS_LINUX_TARGET="$(rustc -vV | sed -n 's/^host: //p')" python3 scripts/gen-web-licenses.py linux
-RUSTFLAGS="$REMAP -C link-arg=-Wl,-rpath,\$ORIGIN/../lib" CARGO_TARGET_DIR=target/dist cargo build ${FLAGS[@]+"${FLAGS[@]}"} --locked -p ibis-office-app
+RUSTFLAGS="$REMAP -C link-arg=-Wl,-rpath,\$ORIGIN/../lib" CARGO_TARGET_DIR=target/dist cargo build ${FLAGS[@]+"${FLAGS[@]}"} --locked -p ibis-office-app -p ibis-vba-runtime
 
 VERSION=$(awk -F'\t' '$1 == "Linux" { sub(/\r$/, "", $2); print $2 }' crates/build-version.txt)
 [[ -n $VERSION ]] || { echo "build-version.txt has no Linux line" >&2; exit 1; }
@@ -49,6 +49,7 @@ mkdir -p \
   "$STAGE/share/doc/ibisOffice"
 
 strip -o "$STAGE/bin/ibisOffice" "target/dist/$PROFILE/ibisOffice"
+strip -o "$STAGE/lib/libibis_vba.so" "target/dist/$PROFILE/libibis_vba.so"
 
 # Desktop entry with Icon matching the Flatpak application ID (dev.sorane.Docs).
 cp crates/ibis-office-app/linux/ibisoffice.desktop "$STAGE/share/applications/dev.sorane.Docs.desktop"
@@ -85,8 +86,8 @@ cp crates/ibis-office-app/linux/dev.sorane.Docs.yml "$WORK/dev.sorane.Docs.yml"
   flatpak-builder --force-clean --repo=repo build-dir dev.sorane.Docs.yml
 )
 
-# No bundled shared libraries are expected.
-so_files=$(find "$WORK/build-dir/files" \( -name '*.so' -o -name '*.so.*' \) || true)
+# Verify that no unexpected external shared libraries (.so) were bundled into /app (only ibisOffice's own libibis_vba.so is allowed).
+so_files=$(find "$WORK/build-dir/files" \( -name '*.so' -o -name '*.so.*' \) ! -path '*/lib/libibis_vba.so' || true)
 if [[ -n "$so_files" ]]; then
   echo "STOP: unexpected shared libraries found in Flatpak /app:" >&2
   echo "$so_files" >&2

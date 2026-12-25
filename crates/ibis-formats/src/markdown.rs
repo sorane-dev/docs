@@ -101,7 +101,46 @@ pub(crate) fn embedded_image_format(bytes: &[u8], format: MediaFormat) -> Option
     }
     let sniffed = crate::eml_fetch::sniff_raster_media_format(bytes)?;
     let size = crate::image_limit::declared_size(bytes).or_else(|| infer_image_dimensions_px(bytes, sniffed));
-    size.is_none_or(|(w, h)| crate::image_limit::within(w, h)).then_some(sniffed)
+    // K0298: the one gate: over the limit is kept when the data can fill its size (it is read shrunk when it is shown).
+    size.is_none_or(|(w, h)| crate::image_limit::within(w, h) || crate::image_limit::readable_size(bytes).is_some()).then_some(sniffed)
+}
+
+/// ASCII case-insensitive substring check without allocating a lowercase copy.
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle_lower.len())
+        .any(|w| w.iter().zip(needle_lower).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+}
+
+/// Parse an SVG XML document safely (rejecting NUL bytes and `<!ENTITY` declarations, allowing benign
+/// `<!DOCTYPE svg PUBLIC ...>` headers found in standard vector editors without network fetches).
+pub(crate) fn parse_safe_svg_xml(bytes: &[u8]) -> Option<roxmltree::Document<'_>> {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let trimmed = text.strip_prefix('\u{FEFF}').unwrap_or(text).trim_start();
+    if !trimmed.starts_with('<') {
+        return None;
+    }
+    if contains_ascii_case_insensitive(trimmed, b"<!entity") {
+        return None;
+    }
+    let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let doc = roxmltree::Document::parse_with_options(trimmed, opts).ok()?;
+    if doc.root_element().tag_name().name() != "svg" {
+        return None;
+    }
+    Some(doc)
+}
+
+/// `line` without the attributes a block ends with (`{#anchor align=center}`), for a reader that wants its text alone.
+pub fn without_block_attrs(line: &str) -> &str {
+    strip_trailing_block_attrs(line).0
 }
 
 /// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists, footnotes) enabled.
@@ -547,7 +586,13 @@ pub fn open_markdown_file_for_locale(data: Vec<u8>, base_dir: Option<&std::path:
     if crate::marp::is_marp(&data) {
         return crate::marp::open(&data, base_dir);
     }
+    // The file as it is, for the source pane and a save that writes it back unchanged (K0282). Only a Markdown file keeps it: what other
+    // formats make into Markdown to open (DICOM, FHIR, EPUB, Lawtext...) goes through `open_markdown` and has no Markdown file behind it.
+    let raw = std::str::from_utf8(&data).ok().map(str::to_owned);
     let mut opened = open_markdown_with_base_dir_for_locale(data, base_dir, locale)?;
+    if let Some(raw) = raw {
+        opened.source.set_raw_markdown(raw);
+    }
     crate::apply_pageless_default_view(&mut opened);
     Ok(opened)
 }
@@ -763,7 +808,7 @@ pub fn reparse_markdown_document_with_source_map(
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let preprocessed_buf = preprocess_extended_markdown(text, base_dir);
     let text = preprocessed_buf.as_deref().unwrap_or(text);
-    let opened = crate::save::open(crate::blank::blank_file(crate::Kind::Document)?)?;
+    let opened = crate::save::open(crate::blank::blank_markdown_file()?)?;
     let fallback_baseline = opened.presentation;
     let mut doc = (**fallback_baseline
         .flow
@@ -794,6 +839,11 @@ pub fn parse_markdown_fragment_blocks(
     doc: &mut FlowDocument,
     media: &mut Vec<Media>,
 ) -> Result<Vec<Block>, Error> {
+    let existing_callouts = callout::decode_callout_metas(doc);
+    let next_callout_id = existing_callouts.keys().copied().max().unwrap_or(0) + 1;
+    let callout_defs = callout::get_custom_text_prop(doc, callout::FRONTMATTER_CUSTOM_PROP)
+        .map(callout::parse_x_ibis_blocks)
+        .unwrap_or_default();
     let mut ctx = ParseContext {
         target: MarkdownTarget::Document,
         section_default_direction: doc.page.direction,
@@ -803,17 +853,19 @@ pub fn parse_markdown_fragment_blocks(
         next_shape_id: doc.new_shape_id().max(10),
         next_media_id: media.iter().map(|m| m.id.0).max().unwrap_or(0) + 1,
         next_comment_id: doc.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1,
+        next_callout_id,
         styles: (*doc.styles).clone(),
         bullet_num_id: None,
         ordered_num_id: None,
         markdown_links: HashMap::new(),
-        callout_definitions: serde_json::Value::Null,
         reference_images: HashMap::new(),
         footnote_ids: HashMap::new(),
         footnote_order: Vec::new(),
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        callout_defs,
+        callouts: Vec::new(),
         policy_titles: None,
         gov_cabinet: false,
         indent_paragraphs: None,
@@ -832,6 +884,16 @@ pub fn parse_markdown_fragment_blocks(
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let text = collect_markdown_links(text, &mut ctx);
     let mut blocks = parse_blocks(&text, &mut ctx, &mut footnote_defs)?;
+    if !ctx.callouts.is_empty() {
+        let mut all_callouts: Vec<callout::CalloutMeta> = existing_callouts.into_values().collect();
+        all_callouts.extend(ctx.callouts);
+        all_callouts.sort_by_key(|m| m.id);
+        callout::set_custom_text_prop(
+            doc,
+            callout::CALLOUTS_CUSTOM_PROP,
+            callout::encode_callout_metas(&all_callouts),
+        );
+    }
     doc.styles = Arc::new(ctx.styles);
     resolve_myst_references(&mut blocks, &HashMap::new());
     resolve_all_blocks(&mut blocks, &doc.styles);
@@ -846,17 +908,19 @@ pub fn export_blocks_to_markdown(
 ) -> String {
     let mut out = String::new();
     let comments_by_id: HashMap<u32, &Comment> = doc.comments.iter().map(|c| (c.id, c)).collect();
-    let mut prev_was_list = false;
-    for (index, block) in blocks.iter().enumerate() {
-        let is_list = is_markdown_list_item(block)
-            && !matches!(block, Block::Paragraph(p) if markdown_quote_style(p.style.as_deref()).is_some());
-        if prev_was_list && !is_list && !starts_tight_item_quote(block) && !starts_tight_list_continuation(block) && !starts_item_table(block) && !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        serialize_block(block, doc, media, &comments_by_id, &mut out, &mut Vec::new(), false, None);
-        finish_markdown_quote(block, blocks.get(index + 1), &mut out);
-        prev_was_list = is_list;
-    }
+    let callout_map = callout::decode_callout_metas(doc);
+    serialize_body_blocks(
+        blocks,
+        doc,
+        media,
+        &comments_by_id,
+        &callout_map,
+        &mut out,
+        &mut Vec::new(),
+        false,
+        None,
+        0,
+    );
     out.trim_end().to_string()
 }
 
@@ -1876,7 +1940,9 @@ fn export_workbook_markdown_with_positions(
 
 
 mod anchors;
+mod callout;
 mod ext;
+mod frontmatter;
 mod guard;
 mod hidden;
 mod html;
@@ -1903,7 +1969,6 @@ pub use migrate::{
 
 mod block_parser;
 mod chart;
-mod frontmatter;
 mod inline_parser;
 mod parser;
 mod pipe_table;
@@ -1954,4 +2019,18 @@ mod tests;
 #[doc(hidden)]
 pub fn normalised_html(markdown: &str) -> String {
     guard::normalised_html(markdown)
+}
+
+#[cfg(test)]
+mod k0282_raw_source_tests {
+    /// K0282: a Markdown file keeps its bytes as they are (the BOM and the line ends included) for the source pane; what another format makes
+    /// into Markdown to open (`open_markdown`: DICOM, FHIR, EPUB, Lawtext) has no Markdown file behind it and keeps none.
+    #[test]
+    fn only_a_markdown_file_keeps_its_text() {
+        let file = "\u{feff}# 見出し\r\n\r\n本文 **太字**\r\n";
+        let opened = super::open_markdown_file(file.as_bytes().to_vec(), None).unwrap();
+        assert_eq!(opened.source.raw_markdown(), Some(file));
+        let made = super::open_markdown(file.as_bytes().to_vec()).unwrap();
+        assert_eq!(made.source.raw_markdown(), None);
+    }
 }

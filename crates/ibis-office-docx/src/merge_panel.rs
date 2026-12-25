@@ -688,7 +688,7 @@ impl BaseEditor {
     pub fn write_merged_documents_range(&self, path: &std::path::Path, range: MergePrintRange) -> Result<usize, String> {
         self.check_standard_output(path).map_err(|e| e.to_string())?;
         let (bytes, count) = self.merged_documents_bytes_range(range)?;
-        crate::shell::save::write_replacing(path, &bytes).map_err(|e| e.to_string())?;
+        crate::shell::save::write_replacing(path, &bytes).map_err(|e| crate::shell::save::cannot_write(path, &e))?;
         Ok(count)
     }
 
@@ -774,7 +774,7 @@ impl BaseEditor {
             self.status = Some(msg.into());
         } else if !empty_record_indices.is_empty() {
             let count_str = empty_record_indices.len().to_string();
-            let msg = crate::shell::i18n::format("docx.merge-panel.error-check.empty-records", &[("count", &count_str)]);
+            let msg = crate::shell::i18n::plural("docx.merge-panel.error-check.empty-records", Some(empty_record_indices.len() as u64), &[("count", &count_str)]);
             self.status = Some(msg.into());
         } else if fields_used.is_empty() {
             let msg = crate::shell::i18n::text("docx.merge-panel.error-check.no-fields");
@@ -847,10 +847,12 @@ impl BaseEditor {
     #[cfg(not(target_family = "wasm"))]
     pub fn write_merged_separately_range(&self,directory:&std::path::Path,stem:&str,range:MergePrintRange)->Result<usize,String> {
         let entries = self.merged_separately_entries_range(stem, range)?;
+        let mut before: Option<std::path::PathBuf> = None;
         for (name, bytes) in &entries {
             let target = directory.join(name);
             self.check_standard_output(&target).map_err(|e| e.to_string())?;
-            crate::shell::save::write_replacing(&target, bytes).map_err(|e| e.to_string())?;
+            crate::shell::save::write_beside(before.as_deref(), &target, bytes)?;
+            before = Some(target);
         }
         Ok(entries.len())
     }
@@ -866,7 +868,7 @@ impl BaseEditor {
                 this.update(cx, |this, cx| {
                     let stem = this.file_name.as_ref().map(|n| n.trim_end_matches(".docx").to_string()).unwrap_or_else(|| crate::shell::i18n::text("_docx.merged-result-stem").to_string());
                     this.status = Some(match this.write_merged_separately_range(&directory, &stem,this.current_merge_print_range(cx)) {
-                        Ok(n) => crate::shell::i18n::format("merge.done", &[("n", &n.to_string())]).into(),
+                        Ok(n) => crate::shell::i18n::plural("merge.done", Some(n as u64), &[("n", &n.to_string())]).into(),
                         Err(e) => e.into(),
                     });
                     cx.notify();
@@ -902,7 +904,7 @@ impl BaseEditor {
             let zip_name = format!("{stem}-merged.zip");
             let mime = crate::shell::web::mime_for_file_name(&zip_name);
             if !self.browser_export(zip_name, mime, zip_bytes, window, cx) {
-                self.status = Some(crate::shell::i18n::format("merge.done", &[("n", &count.to_string())]).into());
+                self.status = Some(crate::shell::i18n::plural("merge.done", Some(count as u64), &[("n", &count.to_string())]).into());
                 cx.notify();
             }
         }
@@ -920,7 +922,7 @@ impl BaseEditor {
                 this.update(cx, |this, cx| {
                     match this.write_merged_documents_range(&path,this.current_merge_print_range(cx)) {
                         Ok(n) => {
-                            this.status = Some(crate::shell::i18n::format("merge.done", &[("n", &n)]).into());
+                            this.status = Some(crate::shell::i18n::plural("merge.done", Some(n as u64), &[("n", &n)]).into());
                             cx.notify();
                         }
                         Err(e) => this.tell_save_failure(&e, cx),
@@ -937,7 +939,7 @@ impl BaseEditor {
                 Ok((bytes, n)) => {
                     let name = self.file_name.as_ref().map(|f| crate::shell::i18n::format("_docx.merged-result-n", &[("n", &f)])).unwrap_or_else(|| crate::shell::i18n::text("_docx.merged-result-docx").to_string());
                     if !self.browser_export(name.clone(), crate::shell::web::mime_for_file_name(&name), bytes, window, cx) {
-                        self.status = Some(crate::shell::i18n::format("merge.done", &[("n", &n)]).into());
+                        self.status = Some(crate::shell::i18n::plural("merge.done", Some(n as u64), &[("n", &n)]).into());
                         cx.notify();
                     }
                 }
@@ -1013,7 +1015,11 @@ impl BaseEditor {
 
         let program = crate::shell::file_actions::export_program()?;
         let mut cmd = std::process::Command::new(program);
-        cmd.args(["--export", "pdf", "--out-dir"]).arg(&out).arg(&temp_docx);
+        cmd.args(["--export", "pdf", "--out-dir"]).arg(&out);
+        // As before the CLI's default changed (K0192 #400: `--export pdf` alone now leaves the markup out): whether Word carries the comments and the changes into
+        // the merged letters is to be measured first (the test design's Q3), so the merged PDF keeps printing them.
+        cmd.arg("--print-markup");
+        cmd.arg(&temp_docx);
         let status = cmd.status().map_err(|e| e.to_string())?;
         if !status.success() {
             let _ = std::fs::remove_dir_all(&dir);
@@ -1026,7 +1032,7 @@ impl BaseEditor {
             .find(|p| ibis_formats::document_types::path_has_ext(p, ibis_formats::document_types::EXT_PDF))
             .ok_or_else(|| "Could not find exported PDF".to_string())?;
         let data = std::fs::read(&made).map_err(|e| e.to_string())?;
-        crate::shell::save::write_replacing(pdf_path, &data).map_err(|e| e.to_string())?;
+        crate::shell::save::write_replacing(pdf_path, &data).map_err(|e| crate::shell::save::cannot_write(pdf_path, &e))?;
         let _ = std::fs::remove_dir_all(&dir);
         Ok(count)
     }
@@ -1050,7 +1056,7 @@ impl BaseEditor {
                     }
                     #[cfg(not(target_os = "macos"))]
                     let _ = crate::shell::file_actions::open_pdf_in_default_app(&temp_pdf, cx);
-                    self.status = Some(crate::shell::i18n::format("docx.merge.printed-count", &[("n", &count.to_string())]).into());
+                    self.status = Some(crate::shell::i18n::plural("docx.merge.printed-count", Some(count as u64), &[("n", &count.to_string())]).into());
                     cx.notify();
                 }
                 Err(e) => {
@@ -1102,7 +1108,7 @@ impl BaseEditor {
                     let result = this.write_merged_pdf(&path, range);
                     match result {
                         Ok(n) => {
-                            this.status = Some(crate::shell::i18n::format("docx.merge.exported-pdf-count", &[("n", &n.to_string())]).into());
+                            this.status = Some(crate::shell::i18n::plural("docx.merge.exported-pdf-count", Some(n as u64), &[("n", &n.to_string())]).into());
                             cx.notify();
                         }
                         Err(e) => this.tell_save_failure(&e, cx),

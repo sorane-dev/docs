@@ -366,17 +366,48 @@ pub fn parse_markdown_law_with_diagnostics(
         }
     }
 
-    // An editable DOCX keeps the visible heading and number when exporting
-    // back to Markdown, even if the law-specific front matter is absent.
-    if let Some(number) = body.lines().find_map(|line| line.trim().strip_prefix("> 法令番号:")) {
-        if doc.law_num.is_empty() {
-            doc.law_num = number.trim().to_owned();
+    // An editable DOCX keeps the visible heading and number when exporting back to Markdown
+    // (K0311: body title/number overrides stale front matter, and non-table block attrs like `{#元の題名}` are stripped).
+    fn strip_non_table_attrs(line: &str) -> &str {
+        if line.contains(TABLE_SOURCE_ANCHOR) {
+            line
+        } else {
+            ibis_formats::markdown::without_block_attrs(line)
         }
-        if doc.law_title.is_empty() {
-            if let Some(title) = body.lines().find_map(|line| line.trim().strip_prefix("# ")) {
-                doc.law_title = title.trim().to_owned();
-            }
+    }
+    let cleaned_body: String = body.lines().map(strip_non_table_attrs).collect::<Vec<_>>().join("\n");
+    let body = cleaned_body.as_str();
+    let is_title = |line: &str| {
+        line.trim()
+            .strip_prefix("# ")
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && parse_article_header(s).is_none()
+                    && super::syntax::parse_division_header(s).is_none()
+                    && super::syntax::parse_suppl_header(s).is_none()
+            })
+            .map(str::to_owned)
+    };
+    let title = body
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.trim_start().starts_with('#'))
+        .and_then(|(i, line)| Some((i, is_title(line)?)));
+    let title_line = title.as_ref().map(|(i, _)| *i);
+    if let Some((_, title)) = title {
+        doc.law_title = title;
+    }
+    if let Some(number) = body
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("> 法令番号:"))
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        if !doc.law_num.is_empty() && doc.law_num != number {
+            (doc.era, doc.year, doc.num, doc.law_type) = law_number_attributes(number);
         }
+        doc.law_num = number.to_owned();
     }
 
     // Reconstruct Lawtext lines from Markdown headings/lists and delegate to `parse_lawtext`
@@ -391,9 +422,9 @@ pub fn parse_markdown_law_with_diagnostics(
     }
     let mut seen_first_article = false;
     let mut table_anchors = Vec::new();
-    for raw in body.lines() {
+    for (line_index, raw) in body.lines().enumerate() {
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with("> 法令番号:") {
+        if trimmed.is_empty() || trimmed.starts_with("> 法令番号:") || Some(line_index) == title_line {
             continue;
         }
         if let Some(metadata) = trimmed.strip_prefix("<!-- ").and_then(|line| line.strip_suffix(" -->"))
@@ -477,4 +508,46 @@ pub fn parse_markdown_law_with_diagnostics(
         &mut doc, table_xml.as_deref(), true, &table_anchors, source_ids_required,
     );
     Ok((doc, diagnostics))
+}
+
+/// The `Era`, `Year`, `Num` and `LawType` of e-Gov's `<Law>` that a number like 平成五年法律第八十八号 says (Heisei, 05, 088, Act), each `None` where it says none.
+fn law_number_attributes(
+    number: &str,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    const ERAS: [(&str, &str); 5] = [
+        ("明治", "Meiji"),
+        ("大正", "Taisho"),
+        ("昭和", "Showa"),
+        ("平成", "Heisei"),
+        ("令和", "Reiwa"),
+    ];
+    const KINDS: [(&str, &str); 7] = [
+        ("憲法", "Constitution"),
+        ("法律", "Act"),
+        ("政令", "CabinetOrder"),
+        ("勅令", "ImperialOrder"),
+        ("省令", "MinisterialOrdinance"),
+        ("府令", "MinisterialOrdinance"),
+        ("規則", "Rule"),
+    ];
+    let era = ERAS.iter().find_map(|(ja, en)| number.strip_prefix(ja).map(|rest| (*en, rest)));
+    let year = era.and_then(|(_, rest)| rest.split_once('年')).and_then(|(year, _)| {
+        if year == "元" {
+            Some("1".to_string())
+        } else {
+            super::syntax::kanji_num_to_ascii(year)
+        }
+    });
+    let num = number
+        .rsplit_once('第')
+        .and_then(|(_, n)| n.strip_suffix('号'))
+        .and_then(super::syntax::kanji_num_to_ascii);
+    let head = number.rsplit_once('第').map_or(number, |(head, _)| head);
+    let kind = KINDS.iter().find(|(ja, _)| head.ends_with(ja)).map(|(_, en)| en.to_string());
+    (
+        era.map(|(en, _)| en.to_string()),
+        year.map(|y| format!("{y:0>2}")),
+        num.map(|n| format!("{n:0>3}")),
+        kind,
+    )
 }

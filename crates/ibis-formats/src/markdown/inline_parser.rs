@@ -710,9 +710,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
     }
     let mut out = Vec::new();
     let mut plain = String::new();
-    let mut open_anchors = 0usize;
     let mut i = 0;
-    let bytes = text.as_bytes();
     let inline = markdown_inline_ranges(text);
     let bracket_matches = if text.contains('[') && text.contains(']') {
         let mut matches = HashMap::new();
@@ -890,6 +888,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                         kind: RevisionKind::Insert,
                         author: author.clone(),
                         date: "2026-01-01T00:00:00Z".to_string(),
+                        also: None,
                     });
                 }
                 out.extend(runs);
@@ -910,6 +909,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                         kind: RevisionKind::Delete,
                         author: author.clone(),
                         date: "2026-01-01T00:00:00Z".to_string(),
+                        also: None,
                     });
                 }
                 out.extend(runs);
@@ -931,6 +931,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                             kind: RevisionKind::Delete,
                             author: author.clone(),
                             date: "2026-01-01T00:00:00Z".to_string(),
+                            also: None,
                         });
                     }
                     let mut ins_runs = parse_inlines(new_part, ctx, base_fmt);
@@ -939,6 +940,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                             kind: RevisionKind::Insert,
                             author: author.clone(),
                             date: "2026-01-01T00:00:00Z".to_string(),
+                            also: None,
                         });
                     }
                     out.extend(del_runs);

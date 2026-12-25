@@ -8,9 +8,13 @@
 pub mod connection;
 pub mod key_seal;
 pub mod models;
-/// Whether this build has the AIアシスタント: always on native, host-controlled when embedded in a browser host
-/// (`host::is_connected()`), and enabled with browser-local connections + `fetch` in standalone browser mode.
+/// Whether this build has the AIアシスタント: gated by `mobile_os::has_online_features` (K0301 on Android),
+/// always enabled on desktop, host-controlled when embedded in a browser host (`host::is_connected()`),
+/// and enabled with browser-local connections + `fetch` in standalone browser mode.
 pub fn available() -> bool {
+    if !crate::mobile_os::has_online_features() {
+        return false;
+    }
     if cfg!(not(target_family = "wasm")) {
         true
     } else if crate::host::is_connected() {

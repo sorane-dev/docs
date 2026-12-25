@@ -940,7 +940,7 @@ pub(super) fn parse_blocks_with_lines(
     footnote_defs: &mut HashMap<String, String>,
     block_lines: Option<&mut Vec<std::ops::Range<usize>>>,
 ) -> Result<Vec<Block>, Error> {
-    let mut blocks = parse_blocks_at_quote_depth(body_text, ctx, footnote_defs, 0, block_lines)?;
+    let mut blocks = parse_blocks_at_quote_depth(body_text, ctx, footnote_defs, 0, 0, block_lines)?;
     if !ctx.pending_plantuml.is_empty() {
         render_plantuml_in_sections(&mut blocks, ctx);
     }
@@ -952,6 +952,7 @@ pub(super) fn parse_blocks_at_quote_depth(
     ctx: &mut ParseContext<'_>,
     footnote_defs: &mut HashMap<String, String>,
     quote_depth: usize,
+    callout_depth: u8,
     mut block_lines: Option<&mut Vec<std::ops::Range<usize>>>,
 ) -> Result<Vec<Block>, Error> {
     let lines: Vec<&str> = body_text.lines().collect();
@@ -1002,6 +1003,22 @@ pub(super) fn parse_blocks_at_quote_depth(
             let quote_lines = markdown_quote_lines(std::iter::once(&raw[start_column..])
                 .chain(lines[i + 1..next].iter().map(|line| strip_list_item_indent(line, indent))));
             let quote_lines = quote_lines.iter().map(|line| line.as_ref()).collect::<Vec<_>>();
+            if !starts_item
+                && callout_depth < callout::MAX_CALLOUT_DEPTH
+                && quote_lines.first().is_some_and(|l| callout::parse_callout_header(l).is_some())
+            {
+                let level = parse_list_marker(lines[item_line]).map_or(0, |m| m.level);
+                blocks.extend(build_blockquote_blocks(
+                    &quote_lines,
+                    ctx,
+                    footnote_defs,
+                    quote_depth,
+                    callout_depth,
+                    Some((level, blank_before)),
+                )?);
+                i = next;
+                continue;
+            }
             if let Some(mut quoted) = parse_structured_quote(&quote_lines, ctx, footnote_defs, quote_depth.max(1), None)? {
                 let list = if starts_item && let Some(item) = parse_list_marker(raw) {
                     if let Some(spec) = quoted_items.get(&i) {
@@ -1429,7 +1446,7 @@ pub(super) fn parse_blocks_at_quote_depth(
             match directive {
                 myst::Directive::Alert(alert, body) => {
                     let quote: Vec<_> = std::iter::once(alert).chain(body.iter().copied()).collect();
-                    blocks.extend(build_blockquote_blocks(&quote, ctx, footnote_defs, quote_depth)?);
+                    blocks.extend(build_blockquote_blocks(&quote, ctx, footnote_defs, quote_depth, callout_depth, None)?);
                 }
                 myst::Directive::Equation { label, latex } => {
                     blocks.push(build_display_math_block(&latex, Some(label), ctx));
@@ -1472,7 +1489,7 @@ pub(super) fn parse_blocks_at_quote_depth(
                 && let Some(alert) = myst::alert_kind(fence_info.trim())
             {
                 let quote: Vec<_> = std::iter::once(alert).chain(content_lines.iter().copied()).collect();
-                blocks.extend(build_blockquote_blocks(&quote, ctx, footnote_defs, quote_depth)?);
+                blocks.extend(build_blockquote_blocks(&quote, ctx, footnote_defs, quote_depth, callout_depth, None)?);
                 continue;
             }
             if closed
@@ -1595,12 +1612,13 @@ pub(super) fn parse_blocks_at_quote_depth(
                 body_rows,
                 ctx,
                 0,
+                callout_depth,
                 current_table_opts,
             ));
             continue;
         }
 
-        // Blockquote or GitHub Alert: `> ...`
+        // Blockquote, GitHub Alert, or Obsidian Callout: `> ...`
         if trimmed.starts_with('>') {
             let first = i;
             while i < lines.len()
@@ -1610,7 +1628,7 @@ pub(super) fn parse_blocks_at_quote_depth(
             }
             let quote_lines = markdown_quote_lines(lines[first..i].iter().copied());
             let quote_lines = quote_lines.iter().map(|line| line.as_ref()).collect::<Vec<_>>();
-            blocks.extend(build_blockquote_blocks(&quote_lines, ctx, footnote_defs, quote_depth)?);
+            blocks.extend(build_blockquote_blocks(&quote_lines, ctx, footnote_defs, quote_depth, callout_depth, None)?);
             continue;
         }
 
@@ -2399,7 +2417,7 @@ pub(super) fn parse_structured_quote(
         return Ok(None);
     }
 
-    let mut blocks = parse_blocks_at_quote_depth(&source, ctx, footnote_defs, quote_depth + 1, None)?;
+    let mut blocks = parse_blocks_at_quote_depth(&source, ctx, footnote_defs, quote_depth + 1, 0, None)?;
     if !has_nested && blocks.len() != count {
         return Ok(None);
     }
@@ -2472,30 +2490,127 @@ pub(super) fn markdown_quote_border(color: Rgb) -> FlowBorder {
     }
 }
 
-pub(super) const MARKDOWN_CALLOUT_TITLE_STYLE: &str = "IbisMarkdownCalloutTitle-";
-
-// Three flags encode folding, an explicit title, and a blank before the body.
-// Keep the kind last so it can contain hyphens.
-pub(super) fn markdown_callout_title(style: Option<&str>) -> Option<(&str, &str, bool, bool)> {
-    let encoded = style?.strip_prefix(MARKDOWN_CALLOUT_TITLE_STYLE)?;
-    let (flags, kind) = encoded.split_once('-')?;
-    let [fold, title, blank] = *flags.as_bytes() else { return None };
-    let fold = match fold {
-        b'o' => "+",
-        b'c' => "-",
-        b'n' => "",
-        _ => return None,
-    };
-    Some((kind, fold, title == b'1', blank == b'1'))
+pub(super) fn callout_colors(tone: &str) -> (Rgb, Rgb) {
+    let t = callout::CalloutTone::from_name_ci(tone).unwrap_or(callout::CalloutTone::Note);
+    (t.accent(), t.bg())
 }
 
-pub(super) fn callout_colors(tone: &str) -> (Rgb, Rgb) {
-    match tone {
-        "TIP" => (Rgb(0x1A7F37), Rgb(0xEEFAF2)),
-        "IMPORTANT" => (Rgb(0x8250DF), Rgb(0xF6F0FF)),
-        "WARNING" => (Rgb(0x9A6700), Rgb(0xFFF8E6)),
-        "CAUTION" => (Rgb(0xCF222E), Rgb(0xFFECEB)),
-        _ => (Rgb(0x0969DA), Rgb(0xEDF5FF)),
+pub(super) fn heading_level_of_style(style: Option<&str>, styles: &FlowStyles) -> Option<u8> {
+    let s = style?;
+    if let Some(lvl) = callout::callout_heading_level_of_style_id(s) {
+        return Some(lvl);
+    }
+    s.strip_prefix("Heading")
+        .or_else(|| s.strip_prefix("heading "))
+        .and_then(|n| n.trim().parse::<u8>().ok())
+        .or_else(|| {
+            styles
+                .styles
+                .get(s)
+                .and_then(|st| st.name.strip_prefix("heading "))
+                .and_then(|n| n.trim().parse::<u8>().ok())
+        })
+        .filter(|&l| (1..=6).contains(&l))
+}
+
+fn decorate_callout_body_block(
+    block: &mut Block,
+    tone: callout::CalloutTone,
+    depth: u8,
+    list_indent_level: Option<u8>,
+    list_indent_emu: i64,
+    ctx: &mut ParseContext<'_>,
+) {
+    // Nested callout blocks already carry a strictly deeper callout depth: only add outer list indent if needed.
+    if callout::callout_depth_of_block(block) > depth {
+        if list_indent_emu > 0 {
+            match block {
+                Block::Paragraph(p) => {
+                    let base = p.direct.left.unwrap_or(p.left);
+                    p.direct.left = Some(base + list_indent_emu);
+                    p.resolve(&ctx.styles);
+                }
+                Block::Table(t) => {
+                    t.indent += list_indent_emu;
+                }
+            }
+        }
+        return;
+    }
+
+    match block {
+        Block::Paragraph(p) => {
+            let is_code_block = p.direct.shading.is_some_and(|s| s.is_some())
+                && p.direct.borders[0].is_some_and(|b| b.is_some())
+                && p.direct.borders[2].is_some_and(|b| b.is_some());
+            let is_plain_quote =
+                p.direct.borders[3].is_some_and(|b| b.is_some()) && p.direct.borders[0].is_none();
+            let heading_lvl = heading_level_of_style(p.style.as_deref(), &ctx.styles);
+            let is_list_item = p.list.is_some()
+                || p.runs
+                    .first()
+                    .is_some_and(|r| matches!(r.kind, FlowRunKind::CheckBox { .. }));
+            let list_cont_lvl = p
+                .style
+                .as_deref()
+                .and_then(|id| ctx.styles.styles.get(id))
+                .and_then(|st| {
+                    st.name.strip_prefix("List Continue").map(|rest| {
+                        let clean = rest.strip_suffix(" Loose").unwrap_or(rest).trim();
+                        let lvl = clean
+                            .parse::<u8>()
+                            .ok()
+                            .map(|n| n.saturating_sub(1))
+                            .unwrap_or(0);
+                        (lvl, st.name.ends_with(" Loose"))
+                    })
+                });
+
+            if is_code_block {
+                let lang_base = p.style.clone().filter(|s| markdown_code_language(Some(s.as_str())).is_some());
+                p.style = Some(ctx.ensure_callout_code_style(depth, lang_base.as_deref()));
+                p.direct.left = Some(14 * EMU_PER_PT * depth as i64 + 8 * EMU_PER_PT + list_indent_emu);
+            } else if is_plain_quote {
+                p.style = Some(ctx.ensure_callout_quote_style(depth));
+                p.direct.left = Some(14 * EMU_PER_PT * (depth as i64 + 1) + list_indent_emu);
+            } else if let Some(lvl) = heading_lvl {
+                p.style = Some(ctx.ensure_callout_heading_style(lvl, tone, depth, list_indent_level));
+            } else if is_list_item {
+                let loose = is_loose_paragraph(&ctx.styles, p);
+                p.style = Some(ctx.ensure_callout_list_style(tone, depth, loose, list_indent_level));
+            } else if let Some((inner_lvl, loose)) = list_cont_lvl {
+                p.style = Some(ctx.ensure_callout_list_continue_style(
+                    tone,
+                    depth,
+                    inner_lvl,
+                    loose,
+                    list_indent_level,
+                ));
+            } else {
+                p.style = Some(ctx.ensure_callout_body_style(tone, depth, list_indent_level));
+            }
+            p.resolve(&ctx.styles);
+        }
+        Block::Table(t) => {
+            t.indent += 14 * EMU_PER_PT * depth as i64 + list_indent_emu;
+            let cell_style = ctx.ensure_callout_table_cell_style(depth);
+            for row in &mut t.rows {
+                for cell in &mut row.cells {
+                    for cb in &mut cell.blocks {
+                        if let Block::Paragraph(p) = cb {
+                            let is_default_cell = p.style.is_none()
+                                || p.style.as_deref() == ctx.styles.default_paragraph.as_deref()
+                                || p.style.as_deref()
+                                    == Some(ibis_doc_model::flow::MARKDOWN_TABLE_CELL_STYLE);
+                            if is_default_cell {
+                                p.style = Some(cell_style.clone());
+                                p.resolve(&ctx.styles);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2504,69 +2619,94 @@ pub(super) fn build_blockquote_blocks(
     ctx: &mut ParseContext<'_>,
     footnote_defs: &mut HashMap<String, String>,
     quote_depth: usize,
+    callout_depth: u8,
+    list_continuation: Option<(u8, bool)>,
 ) -> Result<Vec<Block>, Error> {
-    let Some((authored_kind, fold, title)) = lines.first()
-        .and_then(|line| obsidian::callout(line))
-    else {
-        if let Some(blocks) = parse_structured_quote(lines, ctx, footnote_defs, quote_depth, None)? {
-            return Ok(blocks);
+    let first = lines.first().copied().unwrap_or("");
+    if callout_depth < callout::MAX_CALLOUT_DEPTH
+        && let Some(header) = callout::parse_callout_header(first)
+    {
+        let depth = callout_depth + 1;
+        let (tone, default_title) = callout::resolve_kind_look(header.kind, &ctx.callout_defs);
+        let default_title = default_title.to_string();
+        let list_indent_level = (depth == 1).then_some(list_continuation).flatten().map(|(l, _)| l);
+        let list_indent_emu = list_indent_level.map_or(0, |l| (l as i64 + 1) * 18 * EMU_PER_PT);
+
+        let body_slice = &lines[1..];
+        let has_body_content = body_slice.iter().any(|l| !l.trim().is_empty());
+        let blank_after_title =
+            has_body_content && body_slice.first().is_some_and(|l| l.trim().is_empty());
+
+        let (title_runs, implicit_title) = match header.explicit_title {
+            Some(t) => (parse_inlines(t, ctx, &RunFormat::default()), None),
+            None => (
+                vec![FlowRun::new(
+                    FlowRunKind::Text(default_title.clone()),
+                    FlowRunStyle::default(),
+                )],
+                Some(default_title),
+            ),
+        };
+
+        let callout_id = ctx.fresh_callout_id();
+        ctx.callouts.push(callout::CalloutMeta {
+            id: callout_id,
+            depth,
+            kind: header.kind.to_string(),
+            fold: header.fold,
+            blank_after_title,
+            list_continue: (depth == 1).then_some(list_continuation).flatten(),
+            implicit_title,
+        });
+
+        let title_style = ctx.ensure_callout_title_style(tone, depth, list_indent_level);
+        let mut title_p = FlowParagraph {
+            id: ctx.fresh_id(),
+            style: Some(title_style),
+            direct: ParaFormat {
+                shading: Some(Some(tone.bg())),
+                borders: [None, None, None, Some(Some(tone.left_border()))],
+                ..ParaFormat::default()
+            },
+            bookmarks: vec![format!("{}{callout_id}", callout::CALLOUT_BOOKMARK_PREFIX)],
+            runs: title_runs,
+            ..FlowParagraph::default()
+        };
+        title_p.resolve(&ctx.styles);
+        title_p.normalize();
+
+        let mut out = vec![Block::Paragraph(title_p)];
+        if has_body_content {
+            let body_md = body_slice.join("\n");
+            let mut body_blocks = parse_blocks_at_quote_depth(&body_md, ctx, footnote_defs, quote_depth, depth, None)?;
+            for block in &mut body_blocks {
+                decorate_callout_body_block(
+                    block,
+                    tone,
+                    depth,
+                    list_indent_level,
+                    list_indent_emu,
+                    ctx,
+                );
+            }
+            out.extend(body_blocks);
         }
-        return Ok(vec![Block::Paragraph(plain_quote_paragraph(lines, ctx))]);
-    };
-    let canonical = obsidian::canonical_callout_kind(authored_kind);
-    let kind = canonical.unwrap_or(authored_kind);
-    let definition = canonical.is_none().then(|| ctx.callout_definitions.get(authored_kind)).flatten();
-    let displayed_title = title.or_else(|| definition?.get("title")?.as_str()).unwrap_or(kind);
-    let tone = canonical.or_else(|| {
-        obsidian::canonical_callout_kind(definition?.get("tone")?.as_str()?)
-    }).unwrap_or("NOTE");
-    let (accent, background) = callout_colors(tone);
-    let body = &lines[1..];
-    let blank_before_body = body.first().is_some_and(|line| line.trim().is_empty());
-    let fold_flag = match fold { "+" => 'o', "-" => 'c', _ => 'n' };
-    let id = format!("{MARKDOWN_CALLOUT_TITLE_STYLE}{fold_flag}{}{}-{kind}",
-        u8::from(title.is_some()), u8::from(blank_before_body));
-    ctx.styles.styles.entry(id.clone()).or_insert_with(|| FlowStyle {
-        name: id.clone(),
-        kind: StyleKind::Paragraph,
-        based_on: ctx.styles.default_paragraph.clone(),
-        next: ctx.styles.default_paragraph.clone(),
-        run: RunFormat { bold: Some(true), color: Some(accent), ..RunFormat::default() },
-        ..FlowStyle::default()
-    });
-    let displayed_title = displayed_title.to_owned();
-    let mut heading = FlowParagraph {
-        id: ctx.fresh_id(),
-        style: Some(id),
-        direct: ParaFormat {
-            left: Some(14 * EMU_PER_PT),
-            before: Some(4 * EMU_PER_PT),
-            after: Some(4 * EMU_PER_PT),
-            shading: Some(Some(background)),
-            borders: [None, None, None, Some(Some(markdown_quote_border(accent)))],
-            ..ParaFormat::default()
-        },
-        runs: if title.is_some() {
-            parse_inlines(&displayed_title, ctx, &RunFormat::default())
-        } else {
-            vec![FlowRun::new(FlowRunKind::Text(displayed_title), FlowRunStyle::default())]
-        },
-        ..FlowParagraph::default()
-    };
-    heading.resolve(&ctx.styles);
-    heading.normalize();
-    let mut blocks = vec![Block::Paragraph(heading)];
-    if body.iter().any(|line| !line.trim().is_empty()) {
-        if let Some(body) = parse_structured_quote(body, ctx, footnote_defs, quote_depth, Some((accent, background)))? {
-            blocks.extend(body);
-        } else {
-            let mut paragraph = plain_quote_paragraph(body, ctx);
-            paragraph.direct.left = None;
-            apply_quote_paragraph_style(&mut paragraph, "Next", Some((accent, background)), ctx);
-            blocks.push(Block::Paragraph(paragraph));
-        }
+        return Ok(out);
     }
-    Ok(blocks)
+
+    if list_continuation.is_none()
+        && callout_depth == 0
+        && let Some(blocks) = parse_structured_quote(lines, ctx, footnote_defs, quote_depth, None)?
+    {
+        return Ok(blocks);
+    }
+    let mut p = plain_quote_paragraph(lines, ctx);
+    if let Some((level, loose)) = list_continuation {
+        p.direct.left = Some(14 * EMU_PER_PT + (level as i64 + 1) * 18 * EMU_PER_PT);
+        p.style = Some(ctx.ensure_list_continue_style(level, loose));
+        p.resolve(&ctx.styles);
+    }
+    Ok(vec![Block::Paragraph(p)])
 }
 
 pub(super) fn plain_quote_paragraph(lines: &[&str], ctx: &mut ParseContext<'_>) -> FlowParagraph {

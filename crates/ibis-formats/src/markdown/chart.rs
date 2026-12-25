@@ -1974,6 +1974,7 @@ fn push_fence_inlines(
                     kind: RevisionKind::Insert,
                     author: "sorane-mark".to_owned(),
                     date: "2026-01-01T00:00:00Z".to_owned(),
+                    also: None,
                 };
                 push_fence_inlines(children, base_fmt, base_link, Some(&rev), out);
             }
@@ -1984,6 +1985,7 @@ fn push_fence_inlines(
                     kind: RevisionKind::Delete,
                     author: "sorane-mark".to_owned(),
                     date: "2026-01-01T00:00:00Z".to_owned(),
+                    also: None,
                 };
                 push_fence_inlines(children, &fmt, base_link, Some(&rev), out);
             }

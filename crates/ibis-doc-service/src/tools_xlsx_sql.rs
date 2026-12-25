@@ -4,9 +4,9 @@
 //! The `xlsx_*_sql_query` tools (GitHub issue #263, stage 2): a SQL query over several files, kept in the workbook and loaded to a sheet. Names follow
 //! `docs/rule/commandNamingRule.md` (`xlsx_add_sql_query`, `xlsx_refresh_sql_query`, `xlsx_list_sql_queries`). The files are read only inside the
 //! folders the server allows. The tools exist on the desktop builds only (the temporary database is not on the web).
+use ibis_doc_model::query::{Query, Source};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use ibis_doc_model::query::{self, QColumn, QTable, QType, SqlCheck, SqlData, SqlInput, SqlInputKind};
-use ibis_doc_model::query::{Query, Source};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use ibis_doc_model::{CellValue, SheetCommand};
 use serde_json::{Value, json};
@@ -18,9 +18,9 @@ use crate::error::ToolError;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::paths;
 use crate::service::{Args, Service};
+use crate::tools_xlsx::sheets_of;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::tools_xlsx::{sheet_edit, sheet_id};
-use crate::tools_xlsx::sheets_of;
 
 pub(crate) fn list_tool() -> Tool {
     Tool {

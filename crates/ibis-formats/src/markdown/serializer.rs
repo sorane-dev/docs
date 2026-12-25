@@ -10,6 +10,186 @@ pub fn export_markdown(doc: &FlowDocument, media: &[Media]) -> String {
     export_markdown_with_sink(doc, media, None)
 }
 
+fn is_unchanged_implicit_callout_title(p: &FlowParagraph, implicit: &str) -> bool {
+    if p.text() != implicit {
+        return false;
+    }
+    p.runs.iter().all(|r| {
+        let is_code = r.format.font.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(CODE_FONT));
+        let is_kbd = r.format.border.is_some();
+        matches!(r.kind, FlowRunKind::Text(_))
+            && r.link.is_none()
+            && r.format.bold.is_none()
+            && r.format.italic.is_none()
+            && r.format.strike.is_none()
+            && r.format.underline.is_none()
+            && !is_code
+            && !is_kbd
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serialize_callout_group(
+    blocks: &[Block],
+    i: usize,
+    p: &FlowParagraph,
+    meta: &callout::CalloutMeta,
+    doc: &FlowDocument,
+    media: &[Media],
+    comments_by_id: &HashMap<u32, &Comment>,
+    callout_map: &HashMap<u32, callout::CalloutMeta>,
+    out: &mut String,
+    source_diagnostics: &mut Vec<SourceDiagnostic>,
+    form_layout: bool,
+    mut sink: Option<&mut migrate::StructuredExportSink>,
+    prev_was_list: bool,
+) -> (usize, bool) {
+    let is_list_cont = meta.list_continue.is_some();
+    let loose_cont = meta.list_continue.is_none_or(|(_, loose)| loose);
+    if prev_was_list && loose_cont && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    let under = meta
+        .list_continue
+        .map_or_else(String::new, |(lvl, _)| "  ".repeat(lvl as usize + 1));
+    let mut callout_md = String::new();
+    callout_md.push_str("> [!");
+    callout_md.push_str(&meta.kind);
+    callout_md.push(']');
+    if let Some(f) = meta.fold {
+        callout_md.push(f);
+    }
+    let omit_title = meta
+        .implicit_title
+        .as_deref()
+        .is_some_and(|imp| is_unchanged_implicit_callout_title(p, imp));
+    if !omit_title {
+        let title_str = serialize_runs_with_notes_and_sink(&p.runs, media, comments_by_id, Some(doc), sink.as_deref_mut());
+        let title_trimmed = title_str.trim();
+        if !title_trimmed.is_empty() {
+            callout_md.push(' ');
+            callout_md.push_str(title_trimmed);
+        }
+    }
+    callout_md.push('\n');
+
+    let body_start = i + 1;
+    let mut end = body_start;
+    while end < blocks.len() {
+        let b = &blocks[end];
+        let d = callout::callout_depth_of_block(b);
+        if d < meta.depth {
+            break;
+        }
+        if let Block::Paragraph(bp) = b
+            && let Some(next_cid) = callout::callout_bookmark_id(bp)
+            && callout_map
+                .get(&next_cid)
+                .is_some_and(|nm| nm.depth == meta.depth)
+        {
+            break;
+        }
+        end += 1;
+    }
+
+    if end > body_start {
+        let mut inner = String::new();
+        serialize_body_blocks(
+            &blocks[body_start..end],
+            doc,
+            media,
+            comments_by_id,
+            callout_map,
+            &mut inner,
+            source_diagnostics,
+            form_layout,
+            sink.as_deref_mut(),
+            meta.depth + 1,
+        );
+        let inner_trimmed = inner.trim_end_matches(['\n', '\r']);
+        if !inner_trimmed.is_empty() {
+            if meta.blank_after_title {
+                callout_md.push_str(">\n");
+            }
+            for line in inner_trimmed.split('\n') {
+                if line.is_empty() {
+                    callout_md.push_str(">\n");
+                } else {
+                    callout_md.push_str("> ");
+                    callout_md.push_str(line);
+                    callout_md.push('\n');
+                }
+            }
+        }
+    }
+
+    for line in callout_md.lines() {
+        if !under.is_empty() {
+            out.push_str(&under);
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    let loose_cont = meta.list_continue.is_none_or(|(_, loose)| loose);
+    if !is_list_cont || loose_cont {
+        out.push('\n');
+    }
+    (end, is_list_cont)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn serialize_body_blocks(
+    blocks: &[Block],
+    doc: &FlowDocument,
+    media: &[Media],
+    comments_by_id: &HashMap<u32, &Comment>,
+    callout_map: &HashMap<u32, callout::CalloutMeta>,
+    out: &mut String,
+    source_diagnostics: &mut Vec<SourceDiagnostic>,
+    form_layout: bool,
+    mut sink: Option<&mut migrate::StructuredExportSink>,
+    min_callout_depth: u8,
+) {
+    let mut prev_was_list = false;
+    let mut i = 0;
+    while i < blocks.len() {
+        let block = &blocks[i];
+        if let Block::Paragraph(p) = block
+            && let Some(cid) = callout::callout_bookmark_id(p)
+            && let Some(meta) = callout_map.get(&cid)
+            && meta.depth >= min_callout_depth
+        {
+            let (next_i, is_list_cont) = serialize_callout_group(
+                blocks,
+                i,
+                p,
+                meta,
+                doc,
+                media,
+                comments_by_id,
+                callout_map,
+                out,
+                source_diagnostics,
+                form_layout,
+                sink.as_deref_mut(),
+                prev_was_list,
+            );
+            prev_was_list = is_list_cont;
+            i = next_i;
+            continue;
+        }
+        let is_list = is_markdown_list_item(block)
+            && !matches!(block, Block::Paragraph(p) if markdown_quote_style(p.style.as_deref()).is_some());
+        if prev_was_list && !is_list && !starts_tight_item_quote(block) && !starts_tight_list_continuation(block) && !starts_item_table(block) && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        serialize_block(block, doc, media, comments_by_id, out, source_diagnostics, form_layout, sink.as_deref_mut());
+        finish_markdown_quote(block, blocks.get(i + 1), out);
+        prev_was_list = is_list;
+        i += 1;
+    }
+}
+
 pub(super) fn export_markdown_with_sink(
     doc: &FlowDocument,
     media: &[Media],
@@ -20,17 +200,19 @@ pub(super) fn export_markdown_with_sink(
     }
     let mut out = String::new();
     let comments_by_id: HashMap<u32, &Comment> = doc.comments.iter().map(|c| (c.id, c)).collect();
-    let mut prev_was_list = false;
-    for (index, block) in doc.body.iter().enumerate() {
-        let is_list = is_markdown_list_item(block)
-            && !matches!(block, Block::Paragraph(p) if markdown_quote_style(p.style.as_deref()).is_some());
-        if prev_was_list && !is_list && !starts_tight_item_quote(block) && !starts_tight_list_continuation(block) && !starts_item_table(block) && !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        serialize_block(block, doc, media, &comments_by_id, &mut out, &mut Vec::new(), false, sink.as_deref_mut());
-        finish_markdown_quote(block, doc.body.get(index + 1), &mut out);
-        prev_was_list = is_list;
-    }
+    let callout_map = callout::decode_callout_metas(doc);
+    serialize_body_blocks(
+        &doc.body,
+        doc,
+        media,
+        &comments_by_id,
+        &callout_map,
+        &mut out,
+        &mut Vec::new(),
+        false,
+        sink.as_deref_mut(),
+        0,
+    );
     out.trim_end().to_string()
 }
 
@@ -83,6 +265,7 @@ pub(super) fn export_markdown_with_positions<'a>(
     }
 
     let comments_by_id: HashMap<u32, &Comment> = doc.comments.iter().map(|c| (c.id, c)).collect();
+    let callout_map = callout::decode_callout_metas(doc);
 
     // 2. Body blocks
     let mut prev_was_list = false;
@@ -160,6 +343,36 @@ pub(super) fn export_markdown_with_positions<'a>(
                 }
                 continue;
             }
+        }
+
+        // Obsidian / GitHub callout group (`_ibis_callout_<id>` bookmark + `_ibis_md_callouts` metadata)
+        if let Block::Paragraph(p) = block
+            && let Some(cid) = callout::callout_bookmark_id(p)
+            && let Some(meta) = callout_map.get(&cid)
+        {
+            let start = out.len();
+            let (next_i, is_list_cont) = serialize_callout_group(
+                &doc.body,
+                i,
+                p,
+                meta,
+                doc,
+                media,
+                &comments_by_id,
+                &callout_map,
+                &mut out,
+                source_diagnostics,
+                form_layout,
+                None,
+                prev_was_list,
+            );
+            let end_pos = out.len();
+            for idx in i..next_i {
+                record(MarkdownSource::Body(idx, &doc.body[idx]), start, end_pos);
+            }
+            prev_was_list = is_list_cont;
+            i = next_i;
+            continue;
         }
 
         let is_list = is_markdown_list_item(block)
@@ -1129,6 +1342,19 @@ pub(super) fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<So
         if is_law_profile(profile) {
             lines.extend(profile.lines().map(str::to_owned));
         }
+    } else if let Some(raw) = callout::get_custom_text_prop(doc, callout::FRONTMATTER_CUSTOM_PROP).filter(|s| !s.is_empty())
+        && let Ok(read) = open_markdown(format!("---\n{raw}\n---\n").into_bytes())
+        && let Some(read) = read.presentation.flow.as_deref()
+    {
+        let mut output = frontmatter::updated(raw, read, doc, document_has_form_fields(doc));
+        let extra = crate::ai_disclosure::missing_frontmatter(&output, props);
+        if !extra.is_empty() {
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&extra);
+        }
+        return output;
     }
     if let Some(title) = props.title.as_deref().filter(|s| !s.is_empty()) {
         lines.push(format!("title: {}", quote_yaml_if_needed(title)));
@@ -1147,6 +1373,9 @@ pub(super) fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<So
             "description: {}",
             quote_yaml_if_needed(description)
         ));
+    }
+    if let Some(category) = props.category.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("category: {}", quote_yaml_if_needed(category)));
     }
     if let Some(company) = props.company.as_deref().filter(|s| !s.is_empty()) {
         lines.push(format!("company: {}", quote_yaml_if_needed(company)));
@@ -1376,6 +1605,31 @@ pub(super) fn quote_yaml_if_needed(s: &str) -> String {
     }
 }
 
+pub(super) fn style_set_name(preset: StyleSetPreset) -> &'static str {
+    match preset {
+        StyleSetPreset::Default => "default",
+        StyleSetPreset::Casual => "casual",
+        StyleSetPreset::Centered => "centered",
+        StyleSetPreset::Formal => "formal",
+        StyleSetPreset::Elegant => "elegant",
+        StyleSetPreset::Modern => "modern",
+        StyleSetPreset::Simple => "simple",
+        StyleSetPreset::Minimalist => "minimalist",
+    }
+}
+
+pub(super) fn paragraph_spacing_name(preset: ParagraphSpacingPreset) -> &'static str {
+    match preset {
+        ParagraphSpacingPreset::Default => "default",
+        ParagraphSpacingPreset::NoSpace => "no_space",
+        ParagraphSpacingPreset::Compact => "compact",
+        ParagraphSpacingPreset::Tight => "tight",
+        ParagraphSpacingPreset::Open => "open",
+        ParagraphSpacingPreset::Relaxed => "relaxed",
+        ParagraphSpacingPreset::Double => "double",
+    }
+}
+
 pub(super) fn paper_size_name(short: Emu, long: Emu) -> Option<&'static str> {
     let near = |a: Emu, b: Emu| (a - b).abs() < 50_000;
     let mm = |v: f64| (v * EMU_PER_MM as f64).round() as Emu;
@@ -1387,6 +1641,8 @@ pub(super) fn paper_size_name(short: Emu, long: Emu) -> Option<&'static str> {
         Some("A5")
     } else if near(short, mm(182.0)) && near(long, mm(257.0)) {
         Some("B5")
+    } else if near(short, mm(257.0)) && near(long, mm(364.0)) {
+        Some("B4")
     } else if near(short, 8 * EMU_PER_INCH + EMU_PER_INCH / 2) && near(long, 11 * EMU_PER_INCH) {
         Some("Letter")
     } else if near(short, 8 * EMU_PER_INCH + EMU_PER_INCH / 2) && near(long, 14 * EMU_PER_INCH) {
@@ -1470,20 +1726,6 @@ pub(super) fn finish_markdown_quote(block: &Block, next: Option<&Block>, out: &m
     if shared_quote && tight_markdown_html_boundary(current_base, next_base) {
         return;
     }
-    if let Some((_, _, _, blank)) = markdown_callout_title(current_base)
-        && matches!(markdown_quote_style(next_base), Some((true, _)))
-    {
-        if blank {
-            if shared_quote {
-                prefix.push(' ');
-            }
-            prefix.extend(std::iter::repeat_n(' ', item_indent));
-            prefix.push('>');
-            out.push_str(&prefix);
-            out.push('\n');
-        }
-        return;
-    }
     if shared_quote && (
         (markdown_quoted_list_style(current_base).is_some()
             || markdown_continuation_style(current_base).is_some_and(|(_, _, first, _)| first.is_some()))
@@ -1495,7 +1737,6 @@ pub(super) fn finish_markdown_quote(block: &Block, next: Option<&Block>, out: &m
         return;
     }
     if shared_quote || markdown_quote_style(block_markdown_style(block)).is_some()
-        || markdown_callout_title(block_markdown_style(block)).is_some()
         || is_markdown_item_quote(block)
             && next.is_some_and(|next| !is_markdown_list_item(next) && !is_markdown_item_quote(next)
                 && !starts_tight_list_continuation(next))
@@ -1595,16 +1836,6 @@ pub(super) fn serialize_paragraph_with_sink(
         return;
     }
 
-    if let Some((kind, fold, explicit, _)) = markdown_callout_title(p.style.as_deref()) {
-        out.push_str(&format!("> [!{kind}]{fold}"));
-        if explicit {
-            out.push(' ');
-            out.push_str(&serialize_runs_with_sink(&p.runs, media, comments, sink));
-        }
-        out.push('\n');
-        return;
-    }
-
     if let Some((indent, base_style, first, tight)) = markdown_continuation_style(p.style.as_deref()) {
         let mut paragraph = p.clone();
         let list = first.and_then(|_| paragraph.list.take());
@@ -1676,12 +1907,14 @@ pub(super) fn serialize_paragraph_with_sink(
             }
             FlowRunKind::Picture { look, .. }
                 if look.alt_text.title == "__plantuml__"
-                    || look.alt_text.title.starts_with("__plantuml__:") =>
+                    || look.alt_text.title.starts_with("__plantuml__:")
+                    || look.alt_text.title.strip_prefix("__diagram__:").is_some_and(crate::mermaid::is_diagram_language) =>
             {
                 let fence = look
                     .alt_text
                     .title
                     .strip_prefix("__plantuml__:")
+                    .or_else(|| look.alt_text.title.strip_prefix("__diagram__:"))
                     .filter(|lang| !lang.is_empty())
                     .unwrap_or("plantuml");
                 write_named_fence(fence, &look.alt_text.description, out);
@@ -1771,7 +2004,14 @@ pub(super) fn serialize_paragraph_with_sink(
             if !p.runs.is_empty() {
                 code.push('\n');
             }
-            let language = markdown_code_language(p.style.as_deref()).unwrap_or_default();
+            let language = markdown_code_language(p.style.as_deref())
+                .or_else(|| {
+                    p.style
+                        .as_deref()
+                        .and_then(|id| doc.styles.styles.get(id))
+                        .and_then(|st| markdown_code_language(st.based_on.as_deref()))
+                })
+                .unwrap_or_default();
             if ordinary_code_fence(&language) {
                 write_named_fence(&language, &code, out);
             } else if let Some(first) = language.chars().next() {
@@ -1823,23 +2063,9 @@ pub(super) fn serialize_paragraph_with_sink(
     let attr_suffix = format_block_attrs(p, form_layout && !p.runs.is_empty() && p.list.is_none());
 
     // 5. Heading
-    let heading_level = p
-        .style
-        .as_deref()
-        .and_then(|s| {
-            s.strip_prefix("Heading")
-                .or_else(|| s.strip_prefix("heading "))
-                .and_then(|n| n.trim().parse::<u8>().ok())
-                .or_else(|| {
-                    doc.styles
-                        .styles
-                        .get(s)
-                        .and_then(|st| st.name.strip_prefix("heading "))
-                        .and_then(|n| n.trim().parse::<u8>().ok())
-                })
-        });
+    let heading_level = heading_level_of_style(p.style.as_deref(), &doc.styles);
 
-    if let Some(lvl) = heading_level.filter(|&l| (1..=6).contains(&l)) {
+    if let Some(lvl) = heading_level {
         let hashes = "#".repeat(lvl as usize);
         let text = if form_layout {
             serialize_form_runs(p, media, comments, true)
@@ -1903,7 +2129,9 @@ pub(super) fn serialize_paragraph_with_sink(
     }
 
     // 7b. Optional heading promotion for standalone numbered/article bold paragraphs (#420)
+    let in_callout = p.style.as_deref().is_some_and(|id| callout::callout_depth_of_style_id(id) > 0);
     if !form_layout
+        && !in_callout
         && sink.as_deref().is_some_and(|s| s.promote_headings)
         && let Some(level) = migrate::promoted_heading_level(p, doc)
     {
@@ -1957,7 +2185,13 @@ pub(super) fn markdown_list_prefix(
 pub(super) fn format_block_attrs(p: &FlowParagraph, form_layout: bool) -> String {
     let mut parts = Vec::new();
     let by_tag = anchors::tag_names(p);
-    if let Some(bm) = p.bookmarks.iter().find(|b| !b.starts_with("_Toc") && !b.starts_with("__ibis_") && !by_tag.contains(b) && !(anchors::is_heading(p) && anchors::is_automatic(b, anchors::visible_text(p).trim()))) {
+    if let Some(bm) = p.bookmarks.iter().find(|b| {
+        !b.starts_with("_Toc")
+            && !b.starts_with("__ibis_")
+            && !b.starts_with(callout::CALLOUT_BOOKMARK_PREFIX)
+            && !by_tag.contains(b)
+            && !(anchors::is_heading(p) && anchors::is_automatic(b, anchors::visible_text(p).trim()))
+    }) {
         parts.push(format!("#{bm}"));
     }
     for extra in p

@@ -47,7 +47,9 @@ pub enum ManualKind {
     Flatpak,
     /// A build from the source (run out of `target/`, or a Linux binary that is not an AppImage): update the source and build again.
     Source,
-    /// Any other: the folder cannot be written to, or the updates failed twice. Download and install it again.
+    /// The application folder cannot be written to (permission denied): ask an administrator (K0292).
+    NotWritable,
+    /// Any other: the updates failed twice, or another error occurred. Download and install it again.
     Other,
 }
 
@@ -91,7 +93,7 @@ fn log_for(version: &str) -> Option<Log> {
     Some(Log::new(paths::log_file()?, version))
 }
 
-thread_local! {
+ibis_tls::thread_local! {
     /// The last thing 更新のログを表示 said instead of showing the log (for the tests).
     static LOG_NOTICE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -237,7 +239,7 @@ impl SingleFlight {
 
 static CHECK_FLIGHT: SingleFlight = SingleFlight::new();
 
-thread_local! {
+ibis_tls::thread_local! {
     /// The newer version the start-up check found (kept for the About window's 「新しいバージョンがあります。」 button, which asks
     /// the question again whatever was answered, or the setting 起動時に更新を確かめる says, at start-up).
     static AVAILABLE: std::cell::RefCell<Option<Found>> = const { std::cell::RefCell::new(None) };
@@ -364,7 +366,7 @@ pub(crate) fn offer_again(cx: &mut App) {
 
 /// ヘルプ > 更新を確認 / the start page's 更新を確認: the user's own check, whatever the setting 起動時に更新を確かめる says
 /// and whether the start-up question was refused. A newer version asks the update question; none says so (「最新です」);
-/// a check that could not be made says so too. Not in the browser (no updater there; the caller does not show it).
+/// a check that could not be made says so too. Never on iOS and Android (`check_inner`). Not in the browser (no updater there; the caller does not show it).
 pub fn check_now(cx: &mut App) {
     #[cfg(any(test, feature = "scenarios"))]
     {
@@ -423,7 +425,7 @@ pub fn start(cx: &mut App) {
 /// Minutes during which a check that was made is not made again.
 const RECHECK_MILLIS: u64 = 30 * 60 * 1000;
 
-thread_local! {
+ibis_tls::thread_local! {
     /// A background check is running.
     static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When the last background check was started (`clock::unix_millis`).
@@ -511,6 +513,11 @@ fn run_check_with(install_ok: impl FnOnce() -> Result<(), String>) -> Found {
 }
 
 fn check_inner(install_ok: impl FnOnce() -> Result<(), String>) -> Found {
+    // iOS and Android: the store updates the app, so nothing is read from the network, whoever asks (every check comes through here).
+    // The same on a system version.txt has no line for.
+    if crate::mobile_os::is_mobile_os() || version::PLATFORM.is_empty() {
+        return Found::Nothing;
+    }
     cleanup_old_files();
     clear_attempts_if_updated();
 
@@ -553,6 +560,14 @@ fn check_inner(install_ok: impl FnOnce() -> Result<(), String>) -> Found {
     }
 }
 
+/// The check ended with no answer: the reason goes to the log (#501), under the version that runs (the new one is not known).
+fn check_failed(reason: &str) -> Found {
+    if let Some(log) = log_for(CURRENT) {
+        log.fail("check", reason);
+    }
+    Found::Failed
+}
+
 /// The result when this copy cannot update itself (`reason` of `installed_copy`). Not an attempt (`count_attempt` is for updates
 /// that were started and failed): at every start the alert with the download button is shown, once per process.
 fn unusable_copy(latest: &str, reason: &str) -> Found {
@@ -562,6 +577,8 @@ fn unusable_copy(latest: &str, reason: &str) -> Found {
         ManualKind::Flatpak
     } else if reason.starts_with("a build run") {
         ManualKind::Source
+    } else if reason.contains(" is not writable") {
+        ManualKind::NotWritable
     } else {
         ManualKind::Other
     };
@@ -908,12 +925,16 @@ fn alert_words(kind: ManualKind, version: &str) -> (String, String, Vec<String>)
             i18n::format("fix.update.source.detail", &[("url", &RELEASES_URL)]),
             vec![open, "OK".to_string()],
         ),
-        ManualKind::Translocated | ManualKind::Other => {
+        ManualKind::Translocated | ManualKind::NotWritable | ManualKind::Other => {
             let log = paths::log_file().map(|p| p.display().to_string()).unwrap_or_default();
-            let key = if kind == ManualKind::Translocated { "fix.update.translocated.detail" } else { "fix.update.failed.detail" };
+            let body = match kind {
+                ManualKind::Translocated => i18n::format("fix.update.translocated.detail", &[("url", &RELEASES_URL)]),
+                ManualKind::NotWritable => i18n::text("fix.update.not-writable.detail").to_string(),
+                _ => i18n::format("fix.update.failed.detail", &[("url", &RELEASES_URL)]),
+            };
             (
                 i18n::text("fix.update.failed").to_string(),
-                format!("{}\n\n{}", i18n::format(key, &[("url", &RELEASES_URL)]), i18n::format("fix.update.log-path", &[("log", &log)])),
+                format!("{body}\n\n{}", i18n::format("fix.update.log-path", &[("log", &log)])),
                 vec![open, "OK".to_string()],
             )
         }
@@ -1095,9 +1116,109 @@ mod tests {
         assert!(matches!(unusable_copy("99.0.10", "running from macOS's App Translocation"), Found::Manual { kind: ManualKind::Translocated, .. }));
         assert!(matches!(unusable_copy("99.0.10", "a Flatpak (it is updated ...)"), Found::Manual { kind: ManualKind::Flatpak, .. }));
         assert!(matches!(unusable_copy("99.0.10", "a build run from the source tree"), Found::Manual { kind: ManualKind::Source, .. }));
-        assert!(matches!(unusable_copy("99.0.10", "C:\\Program Files\\ibisOffice is not writable"), Found::Manual { kind: ManualKind::Other, .. }));
+        assert!(matches!(unusable_copy("99.0.10", "C:\\Program Files\\ibisOffice is not writable"), Found::Manual { kind: ManualKind::NotWritable, .. }));
 
         settings::set(CHECK_KEY, prev_check.as_deref().unwrap_or("1"));
         settings::set(ATTEMPT_KEY, prev_attempt.as_deref().unwrap_or(""));
+    }
+
+    // ---- K0292: dedicated wording when install folder is not writable ---
+
+    struct LangGuard(i18n::Language);
+    impl Drop for LangGuard {
+        fn drop(&mut self) {
+            i18n::show(self.0);
+        }
+    }
+
+    #[test]
+    fn k0292_t01_unwritable_reasons_classify_as_not_writable() {
+        for reason in [
+            "C:\\Program Files is not writable (a folder cannot be made in it): Access is denied.",
+            "C:\\Program Files\\ibisOffice is not writable: Access is denied.",
+            "/Applications is not writable: Permission denied (os error 13)",
+        ] {
+            let found = unusable_copy("99.0.0", reason);
+            assert!(
+                matches!(found, Found::Manual { ref version, kind: ManualKind::NotWritable } if version == "99.0.0"),
+                "{reason}: expected NotWritable, got {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn k0292_t03_ja_alert_uses_dedicated_not_writable_wording() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang = LangGuard(i18n::language());
+        i18n::show(i18n::Language::Japanese);
+
+        let (title, detail, command) = alert_words_for_test(ManualKind::NotWritable, "9.9.9");
+        assert!(command.is_none());
+        assert_eq!(title, i18n::text("fix.update.failed").as_ref());
+        assert!(detail.contains("書き込み権限がありません。管理者に依頼してください。"), "detail: {detail}"); // i18n-ok: K0292 Japanese requirement check
+        assert!(!detail.contains("ダウンロードのページから入れ直してください"), "must not use generic failed wording: {detail}"); // i18n-ok: K0292 negative check
+        let log_prefix = i18n::format("fix.update.log-path", &[("log", &"")]);
+        assert!(detail.contains(log_prefix.trim()), "log path line missing: {detail}");
+    }
+
+    #[test]
+    fn k0292_t04_all_20_languages_have_not_writable_text() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang = LangGuard(i18n::language());
+
+        i18n::show(i18n::Language::English);
+        let en_text = i18n::text("fix.update.not-writable.detail").to_string();
+        assert!(!en_text.trim().is_empty());
+
+        assert_eq!(i18n::Language::ALL.len(), 20, "expected 20 languages");
+        for lang in i18n::Language::ALL {
+            i18n::show(lang);
+            let dedicated = i18n::text("fix.update.not-writable.detail").to_string();
+            let generic = i18n::format("fix.update.failed.detail", &[("url", &RELEASES_URL)]);
+            assert!(!dedicated.trim().is_empty(), "{}: empty", lang.code());
+            assert_ne!(dedicated, generic, "{}: must differ from generic detail", lang.code());
+            if lang != i18n::Language::Japanese {
+                assert!(
+                    !dedicated.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c)),
+                    "{}: unexpected Japanese kana in {dedicated:?}",
+                    lang.code()
+                );
+            }
+            if lang != i18n::Language::English {
+                assert_ne!(dedicated, en_text, "{}: untranslated English fallback", lang.code());
+            }
+        }
+    }
+
+    #[test]
+    fn k0292_t09_not_writable_detail_has_no_github_url() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang = LangGuard(i18n::language());
+        for lang in i18n::Language::ALL {
+            i18n::show(lang);
+            let (_, detail, _) = alert_words_for_test(ManualKind::NotWritable, "9.9.9");
+            assert!(!detail.to_ascii_lowercase().contains("github"), "{}: unexpected github reference in {detail:?}", lang.code());
+        }
+    }
+
+    #[test]
+    fn k0292_t10_edge_reason_strings() {
+        for other_reason in [
+            "",
+            "unknown error",
+            "C:\\writable\\app failed to start",
+        ] {
+            assert!(
+                matches!(unusable_copy("99.0.0", other_reason), Found::Manual { kind: ManualKind::Other, .. }),
+                "{other_reason:?} must remain Other"
+            );
+        }
+        assert!(
+            matches!(
+                unusable_copy("99.0.0", "C:\\Program Files (x86)\\アプリ テスト is not writable: Access is denied"), // i18n-ok: test path
+                Found::Manual { kind: ManualKind::NotWritable, .. }
+            ),
+            "non-ASCII + spaces path must classify as NotWritable"
+        );
     }
 }

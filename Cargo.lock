@@ -6761,6 +6761,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastbloom"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8858,6 +8869,7 @@ dependencies = [
  "x11rb",
  "xim",
  "xkbcommon 0.8.0",
+ "zbus",
  "zed-scap",
 ]
 
@@ -10192,7 +10204,8 @@ name = "ibis-calc"
 version = "0.8.0"
 dependencies = [
  "encoding_rs",
- "fancy-regex",
+ "fancy-regex 0.17.0",
+ "ibis-tls",
  "regex",
  "serde_json",
  "windows 0.61.3",
@@ -10232,6 +10245,7 @@ dependencies = [
  "ibis-calc",
  "ibis-m-lang",
  "ibis-test-support",
+ "ibis-tls",
  "jetdb",
  "outlook-pst-ost",
  "parquet",
@@ -10351,6 +10365,7 @@ dependencies = [
  "ibis-pdf",
  "ibis-pixels",
  "ibis-test-support",
+ "ibis-tls",
  "image",
  "j2k-rs",
  "js-sys",
@@ -10523,6 +10538,7 @@ dependencies = [
  "ibis-formats",
  "ibis-ooxml",
  "ibis-test-support",
+ "ibis-tls",
  "roxmltree 0.21.1",
  "sorane-format-kit",
 ]
@@ -10585,11 +10601,14 @@ dependencies = [
  "ibis-ooxml",
  "ibis-pdf",
  "ibis-secret-store",
+ "ibis-tls",
+ "ibis-vba-abi",
  "ibis-vsdx",
  "ibis-xps",
  "image",
  "js-sys",
  "krilla",
+ "libc",
  "log",
  "lyon_tessellation",
  "miniz_oxide 0.8.9",
@@ -10624,11 +10643,25 @@ dependencies = [
  "ibis-calc",
  "ibis-doc-model",
  "ibis-formats",
+ "ibis-tls",
  "image",
  "js-sys",
  "log",
  "objc",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "ibis-office-com"
+version = "0.8.0"
+dependencies = [
+ "ibis-doc-model",
+ "ibis-formats",
+ "ibis-vba-abi",
+ "serde",
+ "serde_json",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -10648,6 +10681,7 @@ dependencies = [
  "ibis-office-render",
  "ibis-office-shell",
  "ibis-ooxml",
+ "ibis-tls",
  "image",
  "log",
  "wasm-bindgen-futures",
@@ -10703,6 +10737,7 @@ dependencies = [
  "ibis-office-macros",
  "ibis-office-render",
  "ibis-office-shell",
+ "ibis-tls",
  "image",
  "log",
 ]
@@ -10724,6 +10759,7 @@ dependencies = [
  "ibis-formats",
  "ibis-office-base",
  "ibis-pixels",
+ "ibis-tls",
  "icu_normalizer",
  "image",
  "js-sys",
@@ -10791,6 +10827,7 @@ dependencies = [
  "ibis-office-updater",
  "ibis-ooxml",
  "ibis-pdf",
+ "ibis-tls",
  "ibis-vsdx",
  "ibis-wgpu-viewport",
  "ibis-xdw",
@@ -10806,6 +10843,7 @@ dependencies = [
  "moxcms",
  "notify",
  "objc",
+ "openssl-probe",
  "percent-encoding",
  "pollster 0.4.0",
  "pulldown-cmark",
@@ -10813,6 +10851,9 @@ dependencies = [
  "ring",
  "rmcp",
  "rpassword",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "rustls-webpki",
  "same-file",
  "serde",
  "serde_json",
@@ -10892,10 +10933,13 @@ dependencies = [
  "ibis-office-macros",
  "ibis-office-render",
  "ibis-office-shell",
+ "ibis-tls",
+ "ibis-vba-abi",
  "ibis-vc",
  "image",
  "js-sys",
  "log",
+ "serde",
  "serde_json",
  "sorane-vc",
  "tempfile",
@@ -10913,6 +10957,7 @@ dependencies = [
  "cbc",
  "getrandom 0.2.17",
  "hmac 0.12.1",
+ "ibis-tls",
  "image",
  "md-5 0.10.6",
  "miniz_oxide 0.8.9",
@@ -11005,6 +11050,51 @@ dependencies = [
 [[package]]
 name = "ibis-test-support"
 version = "0.8.0"
+
+[[package]]
+name = "ibis-tls"
+version = "0.8.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "ibis-vba"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "codepage",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "encoding_rs",
+ "fancy-regex 0.20.2",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "rust_decimal",
+ "sys-locale",
+ "unicode-segmentation",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "ibis-vba-abi"
+version = "0.8.0"
+
+[[package]]
+name = "ibis-vba-runtime"
+version = "0.8.0"
+dependencies = [
+ "cfb 0.10.0",
+ "codepage",
+ "ibis-calc",
+ "ibis-vba",
+ "ibis-vba-abi",
+ "ovba",
+ "serde",
+ "serde_json",
+ "turso_core",
+]
 
 [[package]]
 name = "ibis-vc"
@@ -17170,6 +17260,16 @@ dependencies = [
  "siphasher",
  "toml 0.8.23",
  "triomphe",
+]
+
+[[package]]
+name = "rust_decimal"
+version = "1.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7653272e75dcac41dc199fbea6f5797633994fafd339943c06c9af16bf29cd3a"
+dependencies = [
+ "arrayvec",
+ "num-traits",
 ]
 
 [[package]]

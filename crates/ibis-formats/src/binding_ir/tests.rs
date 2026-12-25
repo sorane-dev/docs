@@ -58,6 +58,7 @@ fn make_sheet_presentation(name: &str, sheet: Sheet) -> (Presentation, SlideId) 
             state: SheetState::Visible,
             slide: Some(slide_id),
             hidden: None,
+            hidden_shapes: Vec::new(),
             other: false,
         }],
         ..Workbook::default()

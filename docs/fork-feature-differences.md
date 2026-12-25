@@ -1,10 +1,10 @@
 # soraneDocs と upstream ibisOffice（main）の差分
 
-2026-12-19 時点。比較対象は upstream [`ibisjp/ibis-office`](https://github.com/ibisjp/ibis-office)（`v0.8.13` 追跡コミット [`549b2390`](https://github.com/ibisjp/ibis-office/commit/549b2390)）と [`sorane-dev/docs` (`sorane`)](https://github.com/sorane-dev/docs)。
+2026-12-25 時点。比較対象は upstream [`ibisjp/ibis-office`](https://github.com/ibisjp/ibis-office)（`v0.8.14` 追跡コミット [`b500bf0f`](https://github.com/ibisjp/ibis-office/commit/b500bf0f)）と [`sorane-dev/docs` (`sorane`)](https://github.com/sorane-dev/docs)。
 
 ## 配布物・コード規模の目安
 
-下表のバイナリサイズは `v0.8.12` 時点の参考スナップショット（`sorane-v0.8.13` の確定後に更新）。
+下表のバイナリサイズは `v0.8.12` 時点の参考スナップショット（`sorane-v0.8.14` の確定後に更新）。
 
 | 対象 | ibisOffice (`v0.8.12` 参考) | soraneDocs (`sorane` CI 参考) | 差分目安 |
 | --- | ---: | ---: | ---: |
@@ -14,11 +14,11 @@
 | Web (WASM + glue) | 48.05 MiB (`Web.zip`) | 56.57 MiB (`wasm-ci-bom`※) | +8.5 MiB (+18%) |
 | Android / iOS | — | 39.68 MiB / 57.36 MiB※ | Fork 独自 |
 
-※ `soraneDocs` 側の CI アーティファクトには CycloneDX SBOM/CBOM・`build-info.json` 等を含みます。Web 配信全体（フォントチャンク・ギャラリー含む `tested-web-assets`）は約 150 MiB です。ソースコードは `sorane` 時点でワークスペース **67 パッケージ**（`crates/` 63 クレート・`tools/` 4 ツール）となっています。
+※ `soraneDocs` 側の CI アーティファクトには CycloneDX SBOM/CBOM・`build-info.json` 等を含みます。Web 配信全体（フォントチャンク・ギャラリー含む `tested-web-assets`）は約 150 MiB です。ソースコードは `v0.8.14` 統合時点でワークスペース **72 パッケージ**（`crates/` 68 クレート・`tools/` 4 ツール）となっています。
 
 ## upstream 統合後の継承状況
 
-`sorane` ブランチは upstream `v0.8.13`（`549b2390`）を取り込み、統合レビュー `#601`–`#607` の重複整理を実施したうえで、`sorane-dev/docs` 側の拡張を統合している。
+`sorane` ブランチは upstream `v0.8.14`（`b500bf0f`）までを取り込み、`#601`–`#607` および `v0.8.14` 統合時の重複整理を実施したうえで、`sorane-dev/docs` 側の拡張を統合している。
 
 ### 機械可読性チェック（Harunobu 0.2.3 相当）
 
@@ -32,6 +32,11 @@
 - **Web フォント配信・文書配信分離**: 旧 R2 動的フォントサブセット配信も `631403f` で廃止し、upstream 由来の `tools/ibis-font-subsetter` による静的フォントチャンク配信へ統一している。旧レガシー文書配信機能も `#474` で削除し、暗号化文書配信は [`sorane-dev/send`](https://github.com/sorane-dev/send) へ分離した。
 - **v0.8.13 統合・`#601`–`#607` 重複整理**: ブラウザ版 WebCrypto VC 鍵ストアの旧フォーク独自実装を削除し、upstream の `crates/ibis-vc` に完全統一。あわせて PDF 黒塗り・アクセシビリティ・シェル補助処理の重複を整理した。
 - **`sorane-mark` 0.14.0 深い統合（`#600`）**: Docs 側に重複していた `browser_html.rs`・`diagrams.rs`・`qr::render_qr_svg` / `render_browser_mock_svg`・`roxmltree` による HTML スクレイピングを削除し、構造化 IR（`FenceBlockDocument`）と能力照会（`fence_capabilities`）へ一本化した。なお、`aasvg` の `marker-end` 矢印保持のため `ascii_art.rs` 優先フォールバックと、upstream `mermaid-compat.yml` 互換および構文互換のため `mermaid/plantuml*.rs` フォールバックは維持している。
+- **v0.8.14 統合・重複整理**:
+  - **Markdown 分割表示の一本化**: sorane の `MarkdownSplitHost`（`crates/ibis-office-shell/src/markdown_split.rs`）および各エディタの `markdown_source.rs` を単一実装として維持し、upstream 側の重複 `BaseEditor::markdown_split` を除外。メニューコマンド ID は upstream の `view.show-markdown-source` に統一した。
+  - **Obsidian Callouts・YAML フロントマター統合**: upstream の `callout.rs`（`_ibis_callout_<id>` ブックマーク・`_ibis_md_callouts` カスタムプロパティ・複数ブロック／ネスト対応・K0381 YAML フロントマター外科的保持）を sorane のモジュール分割版 `markdown/` に統合し、旧 `IbisMarkdownCalloutTitle-` 試作実装を廃止した。なお、K0188 R5/R6 の HTML-in-Markdown（`markdown/html.rs`）はモジュールを取り込み済みだが、sorane 側の CommonMark 0.31.2 652 例互換パーサとの整合確認のため、インライン HTML／HTML テーブル描画フックの本接続は別フォローアップ対象としている。
+  - **医療データの品質チェック（`#246`）**: upstream の `xlsx.medical-data-check` / `xlsx.apply-medical-master`・`MedicalQualityAudit` に統一し、fork 独自の対話的レビュー UI（`date_review.rs`・`variant_review.rs` および関連メニュー／i18n キー）を廃止した（MJ/GJ 異体字入力の `variant_input.rs`・`variant_pup_fonts.rs` は維持）。
+  - **メニューレイアウト TSV 移行（K0283）・Android オンライン機能制限（K0301）**: soraneDocs 独自メニュー項目を `menu-layout/{doc,sheet,slide,pdf}.tsv` と `menus.register` へ移行してゴールデンを更新。Android での AI・フォント取得・VC のゲートは upstream の `mobile_os::has_online_features()` に統一した。
 
 | 比較した機能 | soraneDocs 側で引き続き維持・拡張している処理 |
 | --- | --- |
@@ -51,7 +56,7 @@
 | BI・外部データ・EDINET・分析 | Power Query M 言語インタプリタ（`crates/ibis-m-lang`）、Turso/SQLite による CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite の結合クエリ（Web 版の Parquet/Arrow/JSONL SQL クエリ・XLSX データクエリ対応）・Excel テーブル書き出し・一括更新・スキーマ変更検知・品質チェックゲート。表・グラフからのピン留めエンティティ比較、EDINET 財務データ・単体 Inline XBRL・TDnet 決算短信 ZIP・JP PINT / Peppol BIS / UBL 2.1 Invoice XML の双方向対応とポータブル Markdown レポート／スライド生成。コホート分析、統計パネル、予測シート、ソルバー、文字コード保持 CSV 上書き保存。 | `crates/ibis-m-lang`、`crates/ibis-doc-service/src/tools_sqlite.rs`、`crates/ibis-office-xlsx/src/table_compare.rs`、[CSV 保存](design/csv-in-place-encoding.md) |
 | 暗号危殆化対応・PKI / CBOM インスペクタ | ローカル完結の pure-Rust RustCrypto ベース PKI インスペクタ拡張（独立クレート `sorane-pki`）：PQC（FIPS 203/204/205）・Composite / Catalyst デュアル鍵 OID・量子耐性属性・CT SCT 拡張、長期署名（CAdES / PDF CMS・RFC 3161 タイムスタンプ）の危殆化タイムライン＆Mermaid 可視化、IETF PLANTS マークル木証明書（MTC）包含パス可視化、Sigstore Bundle / GitHub Artifact Attestations (`.intoto.jsonl`) / in-toto SLSA 来歴インスペクタ、OpenPGP（v4/v6・暗号化エンベロープ含む）・OpenSSH 公開鍵／証明書／SSHSIG・JWK/JWKS（秘密鍵秘匿）インスペクタ、XMLDSig / XAdES 署名メタデータ検査。CBOM 拡張：NIST IR 8547 / CNSA 2.0 / CRYPTREC 基準の PQC 移行リスク分類・HNDL 優先度・版間引き継ぎ移行レビュー台帳（`--export cbom-migration`）、実物 PKI からの CBOM ドラフト生成＆申告 CBOM 乖離チェック、複数ビルド横断 SQLite 暗号資産検索。 | `crates/sorane-pki`、`crates/ibis-formats/src/pki/`、`crates/ibis-formats/src/xmldsig.rs`、`crates/ibis-formats/src/sbom_review/`、[署名検査](signature-inspection.md)、[CBOM・サプライチェーンレビュー](supply-chain-review-example.md) |
 | 測量点群 | LAS/LAZ の平面図、ファイルに記録された座標参照系、点数、標高範囲、分類別の件数。 | `crates/ibis-formats/src/point_cloud.rs` |
-| 名簿・日本語データ・Reconcile | `FIELDMATCH` 系の氏名・異体字・読み・住所・日付・識別番号等の突合、`ExternalReconcileRegistry` の法人・氏名・異体字・電話番号ドメイン拡張、ABR 住所照合、日付レビュー、異体字辞書、行政 PUP/外字確認と Unicode/IVS 正規化。 | [サンプル](samples/field-match.xlsx)、[異体字調査](design/variant-review-upstream-assessment.md) |
+| 名簿・日本語データ・Reconcile | `FIELDMATCH` 系の氏名・異体字・読み・住所・日付・識別番号等の突合、`ExternalReconcileRegistry` の法人・氏名・異体字・電話番号ドメイン拡張、ABR 住所照合、異体字辞書、行政 PUP/外字入力・確認と Unicode/IVS 正規化（和暦日付・異体字の品質チェックは `v0.8.14` で upstream の医療データ品質チェックに統一）。 | [サンプル](samples/field-match.xlsx)、[異体字調査](design/variant-review-upstream-assessment.md) |
 | 建築確認申請ワークフロー | 共通物件データ検証、確認申請書 DOCX・建築工事届／省エネ仕様表 XLSX 差し込み（既存セル・書式保持）、ICBA 確認申請 XML 双方向変換・補正差分比較、IFC メタデータ抽出。 | [建築確認フォーム](building-confirmation-forms-ja.md)、[ICBA XML](building-icba-xml-ja.md)、[CAD/BIM ロードマップ](building-cad-bim-roadmap-ja.md) |
 | 法令・行政電子申請・医療 | e-Gov 法令 XML／Lawtext 双方向変換・新旧対照表、e-Gov 電子申請・公文書 XML+XSL ZIP／日本年金機構通知書 XML、マイナポータル医療費通知 XML、特許庁 JPO（ST.96/ST.36）XML。第4期特定健診・特定保健指導 CDA XML/ZIP、UKE/DPC、FHIR/CDA/HL7 v2、非診断用 DICOM（Non-SaMD 範囲、Web 匿名化ダイアログ含む）の取り込み・閲覧。 | [法令五点セット](lawtext-five-set-ja.md)、[医療拡張](design/medical-domain-extension.md) |
 | アクセシビリティ（WCAG 2.1 AA / PDF/UA-1） | ワークスペース／キャンバス AccessKit UIA メタデータ、Web セマンティック DOM ブリッジ、タグ付き PDF/UA-1 出力・メタデータ付与、SVG a11y、PPTX/XLSX/DOCX/CUD リント、Web UI WCAG AA 改善（基本検査ペイン・PDF/UA-1 は 0.8.13 で upstream 採用）。 | `crates/ibis-office-shell`、`crates/ibis-pdf`、`www/` |

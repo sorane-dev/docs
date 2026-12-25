@@ -40,6 +40,7 @@ c2pa-provenance = ["dep:c2pa"]
 
 [dependencies]
 glam = "0.30"
+ibis-tls.workspace = true
 log = "0.4"
 base64 = "0.22"
 chrono = "0.4"

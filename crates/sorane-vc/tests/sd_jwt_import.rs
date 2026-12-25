@@ -21,6 +21,7 @@ fn blank_worksheet() -> (Presentation, SlideId) {
         state: SheetState::Visible,
         slide: Some(slide_id),
         hidden: None,
+        hidden_shapes: Vec::new(),
         other: false,
     });
     let mut pres = Presentation::new();

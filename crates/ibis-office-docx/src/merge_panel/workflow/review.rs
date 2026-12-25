@@ -1012,7 +1012,7 @@ impl BaseEditor {
     pub fn write_merge_recipient_list(&self, path: &std::path::Path) -> Result<(), String> {
         self.check_standard_output(path).map_err(|e| e.to_string())?;
         let bytes = self.merge_recipient_list_bytes()?;
-        crate::shell::save::write_replacing(path, &bytes).map_err(|e| e.to_string())
+        crate::shell::save::write_replacing(path, &bytes).map_err(|e| crate::shell::save::cannot_write(path, &e))
     }
 
     pub(crate) fn save_merge_recipient_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {

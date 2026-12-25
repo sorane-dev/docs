@@ -514,7 +514,7 @@ pub(super) fn build_table_block(
     ctx: &mut ParseContext<'_>,
     depth: usize,
 ) -> Block {
-    build_table_block_with_options(header_cells, alignments, body_rows, ctx, depth, None)
+    build_table_block_with_options(header_cells, alignments, body_rows, ctx, depth, 0, None)
 }
 
 #[inline(never)]
@@ -524,6 +524,7 @@ pub(super) fn build_table_block_with_options(
     body_rows: Vec<Vec<String>>,
     ctx: &mut ParseContext<'_>,
     depth: usize,
+    callout_depth: u8,
     table_opts: Option<TableCommentOptions>,
 ) -> Block {
     let gfm_col_count = (!header_cells.is_empty()
@@ -619,13 +620,21 @@ pub(super) fn build_table_block_with_options(
                 active_merges.insert(c_idx, span);
             }
             let align = alignments.get(c_idx).copied().flatten();
-            let base_fmt = if styled_header {
+            // Inside a callout, apply header boldness via paragraph style so plain `| Col |`
+            // round-trips without synthetic `**Col**` markers while preserving visual bold.
+            let use_callout_header_style = styled_header && callout_depth > 0;
+            let base_fmt = if styled_header && !use_callout_header_style {
                 RunFormat {
                     bold: Some(true),
                     ..RunFormat::default()
                 }
             } else {
                 RunFormat::default()
+            };
+            let cell_style = if use_callout_header_style {
+                Some(ctx.ensure_callout_table_header_cell_style(callout_depth))
+            } else {
+                ctx.styles.default_paragraph.clone()
             };
             let paragraph = |text: &str, ctx: &mut ParseContext<'_>| {
                 let mut text = text.trim_start();
@@ -649,7 +658,7 @@ pub(super) fn build_table_block_with_options(
                 }
                 let mut p = FlowParagraph {
                     id: ctx.fresh_id(),
-                    style: ctx.styles.default_paragraph.clone(),
+                    style: cell_style.clone(),
                     bookmarks,
                     table_style: Some("TableGrid".to_string()),
                     direct,

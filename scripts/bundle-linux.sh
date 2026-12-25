@@ -35,7 +35,7 @@ if [[ "${1:-}" == "--release" ]]; then PROFILE=release; FLAGS=(--release); fi
 REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
 export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-linux.md"
 python3 scripts/gen-web-licenses.py linux
-RUSTFLAGS="$REMAP -C link-arg=-Wl,-rpath,\$ORIGIN/../lib" CARGO_TARGET_DIR=target/dist cargo build ${FLAGS[@]+"${FLAGS[@]}"} --locked -p ibis-office-app -p ibis-office-updater -p ibis-appimage
+RUSTFLAGS="$REMAP -C link-arg=-Wl,-rpath,\$ORIGIN/../lib" CARGO_TARGET_DIR=target/dist cargo build ${FLAGS[@]+"${FLAGS[@]}"} --locked -p ibis-office-app -p ibis-office-updater -p ibis-appimage -p ibis-vba-runtime
 
 VERSION=$(awk -F'\t' '$1 == "Linux" { sub(/\r$/, "", $2); print $2 }' crates/build-version.txt)
 [[ -n $VERSION ]] || { echo "build-version.txt has no Linux line" >&2; exit 1; }
@@ -46,6 +46,8 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/applications" "$
 # Without the symbols (half of the file): panics still name their place.
 strip -o "$APPDIR/usr/bin/ibisOffice" "target/dist/$PROFILE/ibisOffice"
 strip -o "$APPDIR/usr/bin/ibisOfficeUpdater" "target/dist/$PROFILE/ibisOfficeUpdater"
+# On-demand VBA runtime library (GitHub issue #252).
+strip -o "$APPDIR/usr/lib/libibis_vba.so" "target/dist/$PROFILE/libibis_vba.so"
 ln -s usr/bin/ibisOffice "$APPDIR/AppRun"
 
 cp crates/ibis-office-app/linux/ibisoffice.desktop "$APPDIR/dev.sorane.Docs.desktop"

@@ -16,6 +16,8 @@ pub mod cache_cleanup;
 pub mod brand;
 pub mod plain_path;
 pub mod clock;
+#[cfg(not(target_family = "wasm"))]
+pub mod end;
 pub mod cmyk;
 pub mod body_picture;
 pub mod frame_stats;
@@ -24,4 +26,5 @@ pub mod text_direction;
 pub mod touch_mode;
 pub mod i18n;
 pub mod scenario_prompt;
+pub mod kept_file;
 pub mod settings;

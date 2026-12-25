@@ -1066,22 +1066,22 @@ pub(super) fn extract_rich_blocks<'a>(
                     continue;
                 }
 
-                // 2. Callout block (title paragraph + following quote paragraphs)
-                if let Some((kind, _, _, _)) = super::markdown_callout_title(p.style.as_deref()) {
+                // 2. Callout block (title paragraph + following callout body paragraphs)
+                if super::callout::callout_bookmark_id(p).is_some() {
                     let accent = p
                         .direct
                         .borders[3]
                         .as_ref()
                         .and_then(|b| b.as_ref())
                         .map(|b| b.color)
-                        .unwrap_or_else(|| super::callout_colors(kind).0);
+                        .unwrap_or_else(|| super::callout_colors("NOTE").0);
                     let background = if palette.is_dark {
                         blend_rgb(palette.surface_subtle, accent, 16)
                     } else {
                         p.direct
                             .shading
                             .flatten()
-                            .unwrap_or_else(|| super::callout_colors(kind).1)
+                            .unwrap_or_else(|| super::callout_colors("NOTE").1)
                     };
                     let mut paras = Vec::new();
                     if let Some(mut title_para) = convert_flow_paragraph(
@@ -1097,11 +1097,14 @@ pub(super) fn extract_rich_blocks<'a>(
                         title_para.space_after = 350;
                         paras.push(title_para);
                     }
+                    let start_depth = p.style.as_deref().map(super::callout::callout_depth_of_style_id).unwrap_or(1).max(1);
                     i += 1;
                     while i < body_blocks.len() {
                         if let Block::Paragraph(next_p) = body_blocks[i]
-                            && is_quote_style(next_p.style.as_deref())
-                            && super::markdown_callout_title(next_p.style.as_deref()).is_none()
+                            && (is_quote_style(next_p.style.as_deref())
+                                || next_p.style.as_deref().is_some_and(|s| super::callout::callout_depth_of_style_id(s) >= start_depth))
+                            && !(super::callout::callout_bookmark_id(next_p).is_some()
+                                && next_p.style.as_deref().map(super::callout::callout_depth_of_style_id).unwrap_or(1) == start_depth)
                         {
                             if let Some(mut body_p) = convert_flow_paragraph(
                                 next_p,
@@ -1139,7 +1142,7 @@ pub(super) fn extract_rich_blocks<'a>(
                             && para.direct.borders[0].is_none()
                             && para.direct.borders[1].is_none()
                             && para.direct.borders[2].is_none()))
-                        && super::markdown_callout_title(para.style.as_deref()).is_none()
+                        && super::callout::callout_bookmark_id(para).is_none()
                 };
                 if is_plain_or_styled_quote(p) {
                     let mut paras = Vec::new();

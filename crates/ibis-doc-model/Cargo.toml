@@ -27,6 +27,7 @@ data-sources = [
 report-profiling = []
 
 [dependencies]
+ibis-tls.workspace = true
 ibis-calc.workspace = true
 ibis-m-lang.workspace = true
 ruzstd = "0.9"

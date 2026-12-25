@@ -640,6 +640,9 @@ fn assemble_workbook<'a>(
             let mut cells = Vec::new();
             for (row, fields) in std::iter::once(header).chain(rows).enumerate() {
                 for (column, text) in fields.into_iter().enumerate() {
+                    if column >= widths.len() {
+                        widths.resize(column + 1, 12);
+                    }
                     if text.is_empty() {
                         continue;
                     }

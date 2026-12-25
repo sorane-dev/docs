@@ -43,7 +43,7 @@ export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-macos.md"
 python3 scripts/check-gpui-hazards.py --self-test
 python3 scripts/check-gpui-hazards.py
 python3 scripts/gen-web-licenses.py macos
-BUILD_PKGS=(-p ibis-office-app -p ibis-office-updater)
+BUILD_PKGS=(-p ibis-office-app -p ibis-office-updater -p ibis-vba-runtime)
 # CARGO_HOME and RUSTUP_HOME may be elsewhere than under $HOME (a build with another HOME, a CI machine): the prefixes come from them (GitHub #357, the debug symbols of a release).
 # The last remap that matches wins: the repository's own prefix comes first, so that a CARGO_HOME inside the repository (a test build with its own CARGO_HOME) is still named crates.io, not ./<where it is>.
 # One table of path-prefix pairs feeds both rustc (--remap-path-prefix) and C/C++/Objective-C/ASM via cc / clang (-ffile-prefix-map):
@@ -85,7 +85,7 @@ BUNDLE_VERSION="${MACOS_BUNDLE_VERSION:-$VERSION}"
 if [[ "$PROFILE" == release && -z $QUICK ]]; then
   DSYM_DIR="work/dsym/$VERSION"
   mkdir -p "$DSYM_DIR"
-  for d in "$BIN_DIR"/ibisOffice.dSYM "$BIN_DIR"/ibisOfficeUpdater.dSYM; do
+  for d in "$BIN_DIR"/ibisOffice.dSYM "$BIN_DIR"/ibisOfficeUpdater.dSYM "$BIN_DIR"/libibis_vba.dylib.dSYM; do
     # cp -RL: cargo's file in target/dist/release is a link into deps/, which would be dangling once target/dist is cleaned. Relocations/*.yml (dsymutil's record of the
     # binary it read, with its absolute path) is not needed to read a crash log, and it holds the path of this machine: it is not kept.
     if [[ -d $d ]]; then rm -rf "$DSYM_DIR/$(basename "$d")"; cp -RL "$d" "$DSYM_DIR/"; rm -rf "$DSYM_DIR/$(basename "$d")/Contents/Resources/Relocations"; else echo "warning: $d was not made (no .dSYM kept for it)" >&2; fi
@@ -94,12 +94,16 @@ fi
 
 APP="target/$PROFILE/soraneDocs.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$BIN_DIR/ibisOffice" "$APP/Contents/MacOS/ibisOffice"
 # The automatic update (todo-fix #35): ibisOffice starts the ibisOfficeUpdater of
 # the NEW app it downloaded, which swaps the apps. It is inside the signed (and
 # notarized) app, so it cannot be swapped for another.
 cp "$BIN_DIR/ibisOfficeUpdater" "$APP/Contents/MacOS/ibisOfficeUpdater"
+# On-demand VBA runtime library (GitHub issue #252): kept in Contents/Frameworks alongside libibis_quicklook.dylib.
+cp "$BIN_DIR/libibis_vba.dylib" "$APP/Contents/Frameworks/libibis_vba.dylib"
+# Its own name in it is the path it was built at, on this machine (cargo's default for a dylib): named as the other library here is.
+install_name_tool -id @rpath/libibis_vba.dylib "$APP/Contents/Frameworks/libibis_vba.dylib"
 cp crates/ibis-office-app/macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # The icons of the files ibisOffice opens (K0048): the blue document, green spreadsheet and orange presentation icons, which the
 # document types below name (made by scripts/gen-doc-icons.py).
@@ -175,6 +179,7 @@ fi
 
 # Ad-hoc signature so Apple Silicon runs the copied executables (the updater is
 # signed on its own first, then the app seals it).
+codesign --force --sign - "$APP/Contents/Frameworks/libibis_vba.dylib"
 codesign --force --sign - "$APP/Contents/MacOS/ibisOfficeUpdater"
 codesign --force --sign - "$APP"
 
@@ -183,7 +188,7 @@ codesign --force --sign - "$APP"
 touch "$APP"
 # GitHub #357: what is distributed (the .app and the .dSYMs kept for the release) has none of this machine's paths or names in it: the build fails if it has.
 if [[ "$PROFILE" == release && -z $QUICK ]]; then
-  DSYMS=("$DSYM_DIR/ibisOffice.dSYM" "$DSYM_DIR/ibisOfficeUpdater.dSYM")
+  DSYMS=("$DSYM_DIR/ibisOffice.dSYM" "$DSYM_DIR/ibisOfficeUpdater.dSYM" "$DSYM_DIR/libibis_vba.dylib.dSYM")
   bash scripts/check-symbol-paths.sh "$APP" "${DSYMS[@]}"
 fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true

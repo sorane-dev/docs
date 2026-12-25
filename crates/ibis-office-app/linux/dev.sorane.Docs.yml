@@ -30,6 +30,7 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 staged/bin/ibisOffice /app/bin/ibisOffice
+      - install -Dm755 staged/lib/libibis_vba.so /app/lib/libibis_vba.so
       - install -Dm644 staged/share/applications/dev.sorane.Docs.desktop /app/share/applications/dev.sorane.Docs.desktop
       - install -Dm644 staged/share/mime/packages/dev.sorane.Docs.xml /app/share/mime/packages/dev.sorane.Docs.xml
       - install -Dm644 staged/share/metainfo/dev.sorane.Docs.metainfo.xml /app/share/metainfo/dev.sorane.Docs.metainfo.xml

@@ -47,20 +47,37 @@ pub struct DocumentFrontmatter<'a> {
     pub damaged: bool,
 }
 
+fn has_x_ibis_blocks_marker(metadata: &str) -> bool {
+    metadata
+        .lines()
+        .any(|line| !line.starts_with(char::is_whitespace) && line.trim_start().starts_with("x-ibis-blocks:"))
+}
+
 pub fn document_frontmatter(text: &str) -> Option<DocumentFrontmatter<'_>> {
     let (metadata, body) = frontmatter_frame(text)?;
     if let Some(fields) = yaml_mapping(metadata) {
         return Some(DocumentFrontmatter { metadata, body, lawtext: law_profile(&fields), damaged: false });
     }
-    has_recoverable_law_marker(metadata).then_some(DocumentFrontmatter {
-        metadata, body, lawtext: true, damaged: true,
+    if has_recoverable_law_marker(metadata) {
+        return Some(DocumentFrontmatter { metadata, body, lawtext: true, damaged: true });
+    }
+    has_x_ibis_blocks_marker(metadata).then_some(DocumentFrontmatter {
+        metadata,
+        body,
+        lawtext: false,
+        damaged: false,
     })
 }
 
 pub(crate) fn frontmatter(text: &str) -> Option<(&str, &str)> {
     let (metadata, body) = frontmatter_frame(text)?;
     // Unmarked ambiguous thematic breaks are Markdown, not metadata.
-    yaml_mapping(metadata).map(|_| (metadata, body))
+    // Explicit `x-ibis-blocks:` frontmatter with damaged YAML is still framed and preserved verbatim (#286 T20).
+    if yaml_mapping(metadata).is_some() || has_x_ibis_blocks_marker(metadata) {
+        Some((metadata, body))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn metadata_value<'a>(metadata: &'a str, key: &str) -> Option<&'a str> {

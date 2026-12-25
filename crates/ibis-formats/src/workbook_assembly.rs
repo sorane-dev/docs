@@ -2,7 +2,7 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-use crate::{Error, Kind, Opened};
+use crate::{Error, Opened};
 use ibis_doc_model::sheet::{CellKind, Sheet, SheetCell};
 use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::sheet_ops::{StructureEdit, apply_structure};
@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub(crate) fn assemble(
     prepare: impl FnOnce(&Sheet) -> Result<Vec<(String, Sheet)>, Error>,
 ) -> Result<Opened, Error> {
-    let mut opened = crate::save::open_blank_for_import(crate::blank_file(Kind::Workbook)?)?;
+    let mut opened = crate::save::open_blank_for_import(crate::csv::workbook_for_import()?)?;
     let book = &mut opened.presentation;
     let template = book
         .slides

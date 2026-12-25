@@ -884,6 +884,7 @@ fn pptx_xlsx_cud_and_svg_accessibility_checks() {
         state: ibis_doc_model::SheetState::Visible,
         slide: Some(SlideId(1)),
         hidden: None,
+        hidden_shapes: Vec::new(),
         other: false,
     });
     let mut wb_pres = Presentation::default();

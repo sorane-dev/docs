@@ -451,6 +451,10 @@ impl FormatEditor for Presentation {
         editor.replace_pptx_mermaid_picture(slide, shape, source, cx).map_err(|key| crate::shell::i18n::text(key).to_string())
     }
 
+    fn back(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> bool {
+        editor.back_from_slideshow(window, cx)
+    }
+
     const INFO: &'static crate::shell::format::FormatInfo = &crate::shell::format::FormatInfo {
         order: 2,
         extension: ibis_formats::document_types::EXT_PPTX,
@@ -920,7 +924,6 @@ impl FormatEditor for Presentation {
         match kind {
             InfoBarKind::LegacyFormat => Some(("pptx-infobar-legacy", "infobar-btn-convert-legacy", "pptx.infobar.legacy.title", "pptx.infobar.legacy.message", "pptx.infobar.legacy.convert")),
             InfoBarKind::MarkAsFinal => Some(("pptx-infobar-final", "infobar-btn-edit-anyway", "pptx.infobar.final.title", "pptx.infobar.final.message", "pptx.infobar.final.edit-anyway")),
-            InfoBarKind::ReadOnlyRecommended => Some(("pptx-infobar-readonly", "infobar-btn-enable-editing", "pptx.infobar.readonly.title", "pptx.infobar.readonly.message", "pptx.infobar.readonly.enable-editing")),
             _ => None,
         }
     }
@@ -1032,6 +1035,18 @@ impl FormatEditor for Presentation {
         editor.pptx_shows_markdown_bar()
     }
 
+    /// Non-pointer zoom anchors on the active text-editing caret when a caret is shown
+    /// (PowerPoint 365 P3, `#470`), and falls back to the workspace center otherwise (P1).
+    fn zoom_anchor(editor: &BaseEditor, ws: Bounds<Pixels>) -> Option<Point<Pixels>> {
+        if editor.text_editing().is_none() {
+            return None;
+        }
+        let b = editor.caret_bounds()?;
+        let rx = f32::from(b.origin.x + b.size.width * 0.5 - ws.origin.x);
+        let ry = f32::from(b.origin.y + b.size.height * 0.5 - ws.origin.y);
+        Some(point(px(rx), px(ry)))
+    }
+
     /// The slide list beside the slide, or the slide sorter grid view.
     fn render_body(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> AnyElement {
         // The slide list is not on screen (a narrow window, K0083): the focus it had goes back to the editor, or the keys (the menu bar's Alt+letter)
@@ -1068,7 +1083,7 @@ impl FormatEditor for Presentation {
                 .child(editor.render_slide_workspace(window, cx));
             if !visio_draft {
                 center = center
-                    .children(editor.render_notes_divider(cx))
+                    .children(editor.render_notes_divider(window, cx))
                     .children(editor.render_notes_pane(window, cx));
             }
             let left_pane = if visio_draft {
@@ -1128,7 +1143,8 @@ impl FormatEditor for Presentation {
         if editor.pptx_is_markdown_source_focused(window, cx) {
             return false;
         }
-        editor.text_editing().is_some() || editor.is_outline_editing()
+        // A slide show takes no text, though what was being typed is still open under it: a tap on the slide goes on, and must not bring a phone's keyboard up (K0305 A9).
+        editor.slideshow().is_none() && (editor.text_editing().is_some() || editor.is_outline_editing())
     }
 
     fn text_for_range(editor: &mut BaseEditor, range: std::ops::Range<usize>, adjusted: &mut Option<std::ops::Range<usize>>, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> Option<String> {

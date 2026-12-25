@@ -32,8 +32,16 @@ pub struct EditPanels {
     pub(crate) queries: Option<super::query_editor::QueriesPanel>,
     /// 挿入… / 削除… of the cell menu.
     pub(crate) cells_dialog: Option<super::cells_dialog::CellsDialog>,
+    /// 並べ替える範囲の確認 (K0397).
+    pub(crate) sort_ask: Option<super::sort_range::SortAsk>,
     /// 形式を選択して貼り付け… dialog panel.
     pub paste_special_dialog: Option<super::paste_special_dialog::PasteSpecialDialog>,
+    /// 表示 > Visual Basic エディター… (GitHub issue #252 Phase 3).
+    pub vba_editor: Option<super::vba_ui::VbaEditorPanel>,
+    /// 表示 > マクロ… (GitHub issue #252 Phase 3).
+    pub vba_macros: Option<super::vba_ui::VbaMacrosPanel>,
+    /// Live VBA UserForm dialog (GitHub issue #252 T16).
+    pub vba_userform: Option<super::vba_ui::VbaUserFormPanel>,
     /// 形式を選択して貼り付け > 空白セルを無視する: copied cells with
     /// nothing in them leave the cells pasted on as they are.
     pub(crate) skip_blanks: bool,
@@ -61,7 +69,6 @@ pub struct EditPanels {
     pub(crate) function: Option<super::function_dialog::FunctionPanel>,
     /// ツール > 文字カウント.
     pub(crate) word_count: Option<super::word_count::WordCountPanel>,
-    pub(crate) date_review: Option<super::date_review::DateReviewPanel>,
     pub(crate) reconcile_datasets: Option<super::reconcile_datasets::ReconcileDatasetsPanel>,
     pub(crate) data_cleanse: Option<super::data_cleanse_panel::DataCleansePanel>,
     /// ツール > 辞書 / 校閲 > 類義語辞典.
@@ -202,6 +209,7 @@ impl EditPanels {
         }
         self.queries = None;
         self.cells_dialog = None;
+        self.sort_ask = None;
         self.paste_special_dialog = None;
         self.external_links = None;
         self.goto_special = None;
@@ -212,7 +220,6 @@ impl EditPanels {
         self.goal_seek = None;
         self.function = None;
         self.word_count = None;
-        self.date_review = None;
         self.reconcile_datasets = None;
         self.data_cleanse = None;
         self.thesaurus = None;
@@ -294,6 +301,7 @@ impl crate::shell::editor::BaseEditor {
             .or_else(|| self.queries_panel(cx))
             .or_else(|| self.table_comparison_panel(cx))
             .or_else(|| self.cells_dialog_panel(cx).map(|panel| panel.modal_named("cells_dialog_panel")))
+            .or_else(|| self.sort_ask_panel(cx).map(|panel| panel.modal_named("sort_ask_panel")))
             .or_else(|| self.external_links_panel(cx).map(|panel| panel.modal_named("external_links_panel")))
             .or_else(|| self.goto_special_panel(cx).map(|panel| panel.modal_named("goto_special_panel")))
             .or_else(|| self.paste_names_panel(cx).map(|panel| panel.modal_named("paste_names_panel")))
@@ -304,7 +312,6 @@ impl crate::shell::editor::BaseEditor {
             .or_else(|| self.series_panel(cx).map(|panel| panel.modal_named("series_panel")))
             .or_else(|| self.goal_seek_panel(cx).map(|panel| panel.modal_named("goal_seek_panel")))
             .or_else(|| self.function_panel(cx).map(|panel| panel.modeless_named("function_panel")))
-            .or_else(|| self.sheet_date_review_panel(cx).map(|panel| panel.modal_named("sheet_date_review_panel")))
             .or_else(|| self.reconcile_datasets_panel(cx).map(|panel| panel.modal_named("reconcile_datasets_panel")))
             .or_else(|| self.sheet_word_count_panel(cx).map(|panel| panel.modal_named("sheet_word_count_panel")))
             .or_else(|| self.data_table_panel(cx).map(|panel| panel.modal_named("data_table_panel")))
@@ -348,6 +355,9 @@ impl crate::shell::editor::BaseEditor {
             .or_else(|| self.phonetic_panel(cx).map(|panel| panel.modal_named("phonetic_panel")))
             .or_else(|| self.row_col_size_panel(cx).map(|panel| panel.modal_named("row_col_size_panel")))
             .or_else(|| self.paste_special_panel(cx).map(|panel| panel.modal_named("paste_special_panel")))
+            .or_else(|| self.vba_editor_panel(cx).map(|panel| panel.modal_named("vba_editor_panel")))
+            .or_else(|| self.vba_macros_panel(cx).map(|panel| panel.modal_named("vba_macros_panel")))
+            .or_else(|| self.vba_userform_panel(cx).map(|(panel, modal)| if modal { panel.modal_named("vba_userform_panel") } else { panel.modeless_named("vba_userform_panel") }))
     }
 
     /// Resident right-pane panels of the editing basics (checked by `sidebars_cover_pane_chain`).
