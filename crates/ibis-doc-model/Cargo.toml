@@ -75,6 +75,8 @@ datacraft-jet = "0.2"
 ruzstd = "0.9"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+# Access 97 のマクロ修復（jet_source.rs）で CP932 を復号する。jet_source はブラウザ向けにもビルドされる。
+encoding_rs = "0.8"
 # The SQL query of the browser version: a database in memory (GitHub issue #263).
 turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"], optional = true }
 turso_parser = { version = "0.8", optional = true }
