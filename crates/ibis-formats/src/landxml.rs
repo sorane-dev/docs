@@ -3,7 +3,6 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Plan-view preview of J-LandXML terrain and alignments.
 
-use std::collections::HashMap;
 use std::fmt::Write;
 
 use roxmltree::Node;
@@ -15,6 +14,7 @@ mod alignment;
 
 const NS: &str = "http://www.landxml.org/schema/LandXML-1.2";
 const MAX_PREVIEW_FACES: usize = 20_000;
+const MAX_XML_BYTES: usize = 96 * 1024 * 1024;
 
 pub fn is_landxml(data: &[u8]) -> bool {
     crate::format_util::matches_xml_root(data, |name, namespace| {
@@ -30,14 +30,14 @@ fn children<'a, 'input>(
         .filter(move |child| child.has_tag_name((NS, name)))
 }
 
-fn triple<T: std::str::FromStr>(node: Node<'_, '_>) -> Option<[T; 3]> {
-    let mut parts = node.text()?.split_whitespace();
-    let values = [
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ];
-    parts.next().is_none().then_some(values)
+fn map_landxml_error(error: sorane_gov_xml::GovXmlError) -> Error {
+    let message = error.to_string();
+    if let Some(rest) = message.split_once("duplicate <P id=\"").map(|(_, r)| r)
+        && let Some(id) = rest.split_once("\">").map(|(id, _)| id)
+    {
+        return Error::new(format!("J-LandXML TIN has duplicate point ID {id}"));
+    }
+    Error::new(format!("Invalid J-LandXML: {message}"))
 }
 
 fn label(value: Option<&str>) -> String {
@@ -66,31 +66,11 @@ struct Preview {
 }
 
 impl Preview {
-    fn add_surface(
-        &mut self,
-        group: Node<'_, '_>,
-        surface: Node<'_, '_>,
-        definition: Node<'_, '_>,
-        render: bool,
-    ) -> Result<(), Error> {
-        let mut points = HashMap::new();
-        let mut invalid_points = 0;
+    fn add_surface(&mut self, surface: &sorane_gov_xml::LandXmlTinSurface, render: bool) {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
-        for point in children(definition, "Pnts").flat_map(|node| children(node, "P")) {
-            let id = point
-                .attribute("id")
-                .and_then(|value| value.trim().parse::<i64>().ok());
-            let xyz = triple::<f64>(point).filter(|xyz| xyz.iter().all(|value| value.is_finite()));
-            let (Some(id), Some(xyz)) = (id, xyz) else {
-                invalid_points += 1;
-                continue;
-            };
-            if points.insert(id, xyz).is_some() {
-                return Err(Error::new(format!(
-                    "J-LandXML TIN has duplicate point ID {id}"
-                )));
-            }
+        for v in &surface.vertices {
+            let xyz = [v.northing, v.easting, v.elevation];
             for axis in 0..3 {
                 min[axis] = min[axis].min(xyz[axis]);
                 max[axis] = max[axis].max(xyz[axis]);
@@ -98,34 +78,32 @@ impl Preview {
         }
 
         let mut visible = 0;
-        let mut hidden = 0;
-        let mut invalid_faces = 0;
+        let hidden = surface.hidden_faces;
+        let invalid_points = surface.invalid_points;
+        let mut invalid_faces = surface.invalid_faces;
         let mut feature = GisFeature::default();
-        for face in children(definition, "Faces").flat_map(|node| children(node, "F")) {
-            if face
-                .attribute("i")
-                .and_then(|value| value.trim().parse::<i64>().ok())
-                == Some(1)
-            {
-                hidden += 1;
-                continue;
-            }
-            let triangle = triple::<i64>(face).and_then(|[a, b, c]| {
-                // J-LandXML X is northing and Y is easting. SVG uses easting horizontally.
-                let xy = |id| points.get(&id).map(|&[x, y, _]| (y, x));
-                let [(ax, ay), (bx, by), (cx, cy)] = [xy(a)?, xy(b)?, xy(c)?];
-                let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-                (area.is_finite() && area != 0.0).then_some([(ax, ay), (bx, by), (cx, cy)])
-            });
-            let Some(triangle) = triangle else {
+        for tri in &surface.triangles {
+            let (a, b, c) = (
+                &surface.vertices[tri.v1],
+                &surface.vertices[tri.v2],
+                &surface.vertices[tri.v3],
+            );
+            // J-LandXML X is northing and Y is easting. SVG uses easting horizontally.
+            let [(ax, ay), (bx, by), (cx, cy)] = [
+                (a.easting, a.northing),
+                (b.easting, b.northing),
+                (c.easting, c.northing),
+            ];
+            let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            if !(area.is_finite() && area != 0.0) {
                 invalid_faces += 1;
                 continue;
-            };
+            }
             visible += 1;
             if render && self.rendered < MAX_PREVIEW_FACES {
                 feature
                     .geometries
-                    .push(GisGeometry::Polygon(vec![triangle.to_vec()]));
+                    .push(GisGeometry::Polygon(vec![vec![(ax, ay), (bx, by), (cx, cy)]]));
                 self.rendered += 1;
             }
         }
@@ -135,7 +113,7 @@ impl Preview {
         self.visible += visible;
 
         let range = |axis: usize| {
-            if points.is_empty() {
+            if surface.vertices.is_empty() {
                 "—".to_string()
             } else {
                 format!("{} ～ {}", min[axis], max[axis])
@@ -144,25 +122,38 @@ impl Preview {
         let _ = writeln!(
             self.markdown,
             "| {} | {} | {} | {visible} | {hidden} | {invalid_points} | {invalid_faces} | {} | {} | {} |",
-            label(group.attribute("name")),
-            label(surface.attribute("name")),
-            points.len(),
+            label(surface.group_name.as_deref()),
+            label((surface.name != "-").then_some(surface.name.as_str())),
+            surface.vertices.len(),
             range(0),
             range(1),
             range(2),
         );
-        Ok(())
     }
 }
 
 fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
-    let xml = crate::xml::parse_format(data, "J-LandXML requires UTF-8", |error| {
-        Error::new(format!("Invalid J-LandXML: {error}"))
-    })?;
-    let root = xml.root_element();
+    let xml_options = sorane_gov_xml::XmlParseOptions::new(
+        MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )
+    .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll);
+    let prepared = sorane_gov_xml::PreparedXml::from_bytes_with_options(data, xml_options)
+        .map_err(|e| Error::new(format!("Invalid J-LandXML: {e}")))?;
+    let parsed = prepared
+        .parse_with_options(data, xml_options)
+        .map_err(|e| Error::new(format!("Invalid J-LandXML: {e}")))?;
+    let root = parsed.root();
     if !root.has_tag_name((NS, "LandXML")) {
         return Err(Error::new("Expected a LandXML 1.2 document"));
     }
+
+    let landxml_options = sorane_gov_xml::LandXmlOptions::default()
+        .with_xml_options(xml_options)
+        .with_tin_surfaces_only(true)
+        .with_allow_invalid_point_ids(true);
+    let model = sorane_gov_xml::parse_landxml_parsed(&parsed, landxml_options)
+        .map_err(map_landxml_error)?;
 
     let mut preview = Preview::default();
     let markdown = &mut preview.markdown;
@@ -187,15 +178,7 @@ fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
     let _ = writeln!(markdown, "- 水平測地基準：{}", crs_attr("horizontalDatum"));
     let _ = writeln!(markdown, "- 標高基準：{}", crs_attr("verticalDatum"));
 
-    let surfaces = children(root, "Surfaces").flat_map(|group| {
-        children(group, "Surface").flat_map(move |surface| {
-            children(surface, "Definition")
-                .filter(|definition| definition.attribute("surfType") == Some("TIN"))
-                .map(move |definition| (group, surface, definition))
-        })
-    });
-    let mut surfaces = surfaces.peekable();
-    if surfaces.peek().is_none() {
+    if model.surfaces.is_empty() {
         markdown.push_str("\n地形の三角網（TIN）はありません。\n");
     } else {
         markdown.push_str(
@@ -204,8 +187,8 @@ fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
                 "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n",
             ),
         );
-        for (group, surface, definition) in surfaces {
-            preview.add_surface(group, surface, definition, render)?;
+        for surface in &model.surfaces {
+            preview.add_surface(surface, render);
         }
         preview
             .markdown
@@ -532,5 +515,24 @@ mod tests {
             .replace("id=\"70\"", "id=\"040\"");
         let error = to_markdown(xml.as_bytes()).unwrap_err().to_string();
         assert!(error.contains("duplicate point ID 40"));
+    }
+
+    #[test]
+    fn landxml_filters_grid_and_counts_invalid_point_ids() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2" version="1.2">
+          <Surfaces name="grp">
+            <Surface name="grid"><Definition surfType="grid"><Pnts><P id="1">0 0 0</P></Pnts></Definition></Surface>
+            <Surface name="tin"><Definition surfType="TIN">
+              <Pnts>
+                <P id="1">0 0 0</P><P id="2">10 0 0</P><P id="3">0 10 1</P>
+                <P>1 2 3</P><P id="bad">4 5 6</P>
+              </Pnts>
+              <Faces><F>1 2 3</F></Faces>
+            </Definition></Surface>
+          </Surfaces>
+        </LandXML>"#;
+        let md = to_markdown(xml).unwrap();
+        assert!(!md.contains("| grid |"));
+        assert!(md.contains("| grp | tin | 3 | 1 | 0 | 2 | 0 |"));
     }
 }

@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
-use roxmltree::{Document, Node};
 
 use crate::Error;
 use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_markdown, dataset_to_svg};
@@ -14,17 +13,9 @@ use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_markdown, datas
 const FGD: &str = "http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema";
 const DKGD: &str = "http://dkgd.gsi.go.jp/spec/2012/DKGD_GMLSchema";
 const DKGNI: &str = "http://gi.gsi.go.jp/spec/2012/DKGNI_GMLSchema";
-const GML: &str = "http://www.opengis.net/gml/3.2";
-const XLINK: &str = "http://www.w3.org/1999/xlink";
 const MAX_XML_FILES: usize = 128;
 const MAX_XML_BYTES: usize = 96 * 1024 * 1024; // GSI splits basic-item XML at about 90 MB.
 const MAX_ARCHIVE_XML_BYTES: usize = 256 * 1024 * 1024;
-
-fn document(data: &[u8]) -> Result<Document<'_>, Error> {
-    crate::xml::parse_format(data, "FGD GML requires UTF-8", |error| {
-        Error::new(format!("Invalid FGD GML: {error}"))
-    })
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Schema {
@@ -34,14 +25,6 @@ enum Schema {
 }
 
 impl Schema {
-    fn namespace(self) -> &'static str {
-        match self {
-            Self::Fgd => FGD,
-            Self::Dkgd => DKGD,
-            Self::Dkgni => DKGNI,
-        }
-    }
-
     fn title(self) -> &'static str {
         match self {
             Self::Fgd => "基盤地図情報",
@@ -134,237 +117,112 @@ fn xml_schema(data: &[u8]) -> Option<Schema> {
     }
 }
 
-type Position = (f64, f64);
-
-fn positions(node: Node<'_, '_>) -> Option<Vec<Position>> {
-    let mut values = node.text()?.split_whitespace();
-    let mut points = Vec::new();
-    while let Some(latitude) = values.next() {
-        let latitude = latitude.parse::<f64>().ok()?;
-        let longitude = values.next()?.parse::<f64>().ok()?;
-        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
-            return None;
-        }
-        points.push((longitude, latitude));
-    }
-    Some(points)
-}
-
-fn gml_child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
-    node.children()
-        .find(|child| child.has_tag_name((GML, name)))
-}
-
-fn curve_points(curve: Node<'_, '_>) -> Option<Vec<Position>> {
-    // The FGD line pattern contains one straight-line segment.
-    let segment = gml_child(gml_child(curve, "segments")?, "LineStringSegment")?;
-    let points = positions(gml_child(segment, "posList")?)?;
-    (points.len() >= 2).then_some(points)
-}
-
-// A curve ID is scoped to its XML document. A duplicate ID is ambiguous.
-type Curves<'a> = BTreeMap<&'a str, BTreeMap<String, Option<(String, Vec<Position>)>>>;
-
-fn target_path(source: &str, target: &str) -> Option<String> {
-    if target.starts_with('/') || target.contains([':', '?', '\\']) {
-        return None;
-    }
-    if target.is_empty() {
-        return Some(source.into());
-    }
-    let mut segments: Vec<_> = source.split('/').collect();
-    segments.pop();
-    for component in target.split('/') {
-        match component {
-            "." | "" => {}
-            ".." => {
-                segments.pop()?;
-            }
-            part => segments.push(part),
-        }
-    }
-    Some(segments.join("/"))
-}
-
-fn referenced_curve(
-    href: &str,
-    source: &str,
-    crs: &str,
-    curves: &Curves<'_>,
-) -> Option<Vec<Position>> {
-    let (target, id) = href.split_once('#')?;
-    let path = target_path(source, target)?;
-    let (curve_crs, points) = curves.get(path.as_str())?.get(id)?.as_ref()?;
-    (curve_crs == crs).then(|| points.clone())
-}
-
-fn member_points(
-    member: Node<'_, '_>,
-    source: &str,
-    crs: &str,
-    curves: &Curves<'_>,
-) -> Option<Vec<Position>> {
-    if let Some(href) = member.attribute((XLINK, "href")) {
-        return referenced_curve(href, source, crs, curves);
-    }
-    if let Some(curve) = gml_child(member, "Curve") {
-        return curve_points(curve);
-    }
-    let oriented = gml_child(member, "OrientableCurve")?;
-    let base = gml_child(oriented, "baseCurve")?;
-    let mut points = match base.attribute((XLINK, "href")) {
-        Some(href) => referenced_curve(href, source, crs, curves)?,
-        None => curve_points(gml_child(base, "Curve")?)?,
-    };
-    if oriented.attribute("orientation") == Some("-") {
-        points.reverse();
-    }
-    Some(points)
-}
-
-fn ring_points(
-    boundary: Node<'_, '_>,
-    source: &str,
-    crs: &str,
-    curves: &Curves<'_>,
-) -> Option<Vec<Position>> {
-    let ring = gml_child(boundary, "Ring")?;
-    let mut points = Vec::new();
-    for member in ring
-        .children()
-        .filter(|n| n.has_tag_name((GML, "curveMember")))
-    {
-        let part = member_points(member, source, crs, curves)?;
-        match points.last() {
-            None => points.extend(part),
-            Some(end) if *end == part[0] => points.extend(part.into_iter().skip(1)),
-            _ => return None,
-        }
-    }
-    (points.len() >= 4 && points.first() == points.last()).then_some(points)
-}
-
-fn geometry(node: Node<'_, '_>, source: &str, curves: &Curves<'_>) -> Option<GisGeometry> {
-    let crs = node.attribute("srsName")?;
-    if !matches!(
-        crs,
+fn is_allowed_srs(srs: &str) -> bool {
+    matches!(
+        srs,
         "fguuid:jgd2011.bl" | "fguuid:jgd2024.bl" | "jpsuuid:jgd2011.bl" | "jpsuuid:jgd2024.bl"
-    ) {
-        return None;
-    }
-    match node.tag_name().name() {
-        "Point" => match positions(gml_child(node, "pos")?)?.as_slice() {
-            &[(x, y)] => Some(GisGeometry::Point(x, y)),
-            _ => None,
-        },
-        "Curve" => Some(GisGeometry::LineString(curve_points(node)?)),
-        "Surface" | "PolyhedralSurface" => {
-            let patch = if node.has_tag_name((GML, "Surface")) {
-                gml_child(gml_child(node, "patches")?, "PolygonPatch")?
+    )
+}
+
+fn is_closed_ring(ring: &[(f64, f64)]) -> bool {
+    ring.len() >= 4
+        && ring
+            .first()
+            .zip(ring.last())
+            .is_some_and(|(a, b)| (a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12)
+}
+
+fn convert_geometry(geom: sorane_gov_xml::GeoGeometry) -> Vec<GisGeometry> {
+    let to_xy = |pts: Vec<sorane_gov_xml::GeoCoord>| -> Vec<(f64, f64)> {
+        pts.into_iter().map(|c| (c.x, c.y)).collect()
+    };
+    match geom {
+        sorane_gov_xml::GeoGeometry::Point(c) => vec![GisGeometry::Point(c.x, c.y)],
+        sorane_gov_xml::GeoGeometry::LineString(pts) => {
+            let line = to_xy(pts);
+            if line.len() >= 2 {
+                vec![GisGeometry::LineString(line)]
             } else {
-                gml_child(gml_child(node, "polygonPatches")?, "PolygonPatch")?
-            };
-            let mut rings = vec![ring_points(
-                gml_child(patch, "exterior")?,
-                source,
-                crs,
-                curves,
-            )?];
-            for boundary in patch
-                .children()
-                .filter(|n| n.has_tag_name((GML, "interior")))
-            {
-                rings.push(ring_points(boundary, source, crs, curves)?);
+                Vec::new()
             }
-            Some(GisGeometry::Polygon(rings))
         }
-        _ => None,
+        sorane_gov_xml::GeoGeometry::Polygon {
+            exterior,
+            interiors,
+        } => {
+            let ext = to_xy(exterior);
+            if !is_closed_ring(&ext) {
+                return Vec::new();
+            }
+            let mut rings = Vec::with_capacity(1 + interiors.len());
+            rings.push(ext);
+            for inner in interiors {
+                let ring = to_xy(inner);
+                if !is_closed_ring(&ring) {
+                    return Vec::new();
+                }
+                rings.push(ring);
+            }
+            vec![GisGeometry::Polygon(rings)]
+        }
+        sorane_gov_xml::GeoGeometry::MultiPolygon(polys) => polys
+            .into_iter()
+            .filter_map(|raw_rings| {
+                let rings: Vec<Vec<(f64, f64)>> = raw_rings.into_iter().map(to_xy).collect();
+                (!rings.is_empty() && rings.iter().all(|r| is_closed_ring(r)))
+                    .then_some(GisGeometry::Polygon(rings))
+            })
+            .collect(),
+        sorane_gov_xml::GeoGeometry::MultiLineString(lines) => lines
+            .into_iter()
+            .map(to_xy)
+            .filter(|l| l.len() >= 2)
+            .map(GisGeometry::LineString)
+            .collect(),
+        sorane_gov_xml::GeoGeometry::MultiPoint(pts) => pts
+            .into_iter()
+            .map(|c| GisGeometry::Point(c.x, c.y))
+            .collect(),
+        sorane_gov_xml::GeoGeometry::Empty => Vec::new(),
     }
 }
 
-fn parse_xml(
-    data: &[u8],
-    source: &str,
-    curves: &Curves<'_>,
-    schema: Schema,
-) -> Result<GisDataset, Error> {
-    let doc = document(data)?;
-    let root = doc.root_element();
-    let namespace = schema.namespace();
-    if !root.has_tag_name((namespace, "Dataset")) {
-        return Err(Error::new("Expected a matching GSI vector Dataset"));
+fn convert_feature(feat: sorane_gov_xml::GeoFeature, schema: Schema) -> GisFeature {
+    let mut feature = GisFeature::default();
+    feature
+        .properties
+        .insert("地物種別".into(), feat.layer.clone());
+    for (k, v) in feat.properties {
+        feature.properties.insert(k, v);
     }
-    let mut dataset = GisDataset {
-        format: format!("{}（JPGIS GML）", schema.title()),
-        ..Default::default()
-    };
-    let mut keys = BTreeSet::new();
-    for node in root
-        .children()
-        .filter(|n| n.tag_name().namespace() == Some(namespace))
-    {
-        if node.has_tag_name((FGD, "DEM")) {
-            return Err(Error::new(
-                "基盤地図情報の数値標高モデル（DEM）は未対応です",
-            ));
-        }
-        let mut feature = GisFeature::default();
-        feature
+    let srs_ok = feature
+        .properties
+        .get("srsName")
+        .is_some_and(|s| is_allowed_srs(s));
+    if srs_ok {
+        feature.geometries = convert_geometry(feat.geometry);
+    }
+    if schema == Schema::Dkgd
+        && feat.layer == "Anno"
+        && let Some(name) = feature
             .properties
-            .insert("地物種別".into(), node.tag_name().name().into());
-        for attr in node
-            .children()
-            .filter(|n| n.tag_name().namespace() == Some(namespace))
-        {
-            if let Some(spatial) = attr.children().find(|n| {
-                n.tag_name().namespace() == Some(GML)
-                    && matches!(
-                        n.tag_name().name(),
-                        "Point" | "Curve" | "Surface" | "PolyhedralSurface"
-                    )
-            }) {
-                feature.geometries.extend(geometry(spatial, source, curves));
-                if let Some(crs) = spatial.attribute("srsName") {
-                    feature.properties.insert("srsName".into(), crs.into());
-                }
-                continue;
-            }
-            let value = gml_child(attr, "timePosition").unwrap_or(attr).text();
-            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
-                feature
-                    .properties
-                    .insert(attr.tag_name().name().into(), value.into());
-            }
-        }
-        if let Some(id) = node.attribute((GML, "id")) {
-            feature.properties.insert("gml:id".into(), id.into());
-        }
-        if node.has_tag_name((DKGD, "Anno"))
-            && let Some(name) = feature
-                .properties
-                .get("knj")
-                .or_else(|| feature.properties.get("kana"))
-        {
-            feature.properties.insert("name".into(), name.clone());
-        }
-        if schema == Schema::Dkgni
-            && !feature.properties.contains_key("name")
-            && let Some(name) = feature
-                .properties
-                .get("pfName")
-                .or_else(|| feature.properties.get("kana"))
-        {
-            feature.properties.insert("name".into(), name.clone());
-        }
-        keys.extend(feature.properties.keys().cloned());
-        dataset.features.push(feature);
+            .get("knj")
+            .or_else(|| feature.properties.get("kana"))
+            .cloned()
+    {
+        feature.properties.insert("name".into(), name);
     }
-    if !dataset.features.is_empty() {
-        keys.remove("地物種別");
-        dataset.property_keys.push("地物種別".into());
-        dataset.property_keys.extend(keys);
+    if schema == Schema::Dkgni
+        && !feature.properties.contains_key("name")
+        && let Some(name) = feature
+            .properties
+            .get("pfName")
+            .or_else(|| feature.properties.get("kana"))
+            .cloned()
+    {
+        feature.properties.insert("name".into(), name);
     }
-    Ok(dataset)
+    feature
 }
 
 struct Layer {
@@ -373,40 +231,46 @@ struct Layer {
     omitted: usize,
 }
 
-fn build_curve_index<'a>(sources: &[(&'a str, &[u8])]) -> Result<Curves<'a>, Error> {
-    let mut curves = Curves::new();
-    let has_references = sources.iter().any(|(_, bytes)| {
-        std::str::from_utf8(bytes).is_ok_and(|xml| xml.contains("PolyhedralSurface"))
-    });
-    if !has_references {
-        return Ok(curves);
-    }
-    for &(name, bytes) in sources {
-        let doc = document(bytes)?;
-        let mut entries = BTreeMap::new();
-        for curve in doc.descendants().filter(|n| n.has_tag_name((GML, "Curve"))) {
-            let Some(id) = curve.attribute((GML, "id")) else {
-                continue;
-            };
-            let Some(crs) = curve.attribute("srsName") else {
-                continue;
-            };
-            let points = curve_points(curve).map(|points| (crs.into(), points));
-            entries
-                .entry(id.into())
-                .and_modify(|value| *value = None)
-                .or_insert(points);
-        }
-        curves.insert(name, entries);
-    }
-    Ok(curves)
+fn fgd_options() -> sorane_gov_xml::FgdGmlOptions {
+    sorane_gov_xml::FgdGmlOptions::default()
+        .with_xml_options(
+            sorane_gov_xml::XmlParseOptions::new(
+                MAX_XML_BYTES,
+                crate::format_util::DEFAULT_MAX_XML_NODES,
+            )
+            .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll),
+        )
+        .with_include_empty_geometry(true)
+        .with_include_gml_attributes(true)
 }
 
 fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
+    let options = fgd_options();
     let Some((archive, names, schema)) = fgd_archive(data) else {
         let schema = xml_schema(data).ok_or_else(|| Error::new("Expected a GSI vector Dataset"))?;
-        let curves = build_curve_index(&[("", data)])?;
-        return Ok((parse_xml(data, "", &curves, schema)?, Vec::new()));
+        if schema == Schema::Fgd && crate::gsi_dem::is_dem(data) {
+            return Err(Error::new(
+                "基盤地図情報の数値標高モデル（DEM）は未対応です",
+            ));
+        }
+        let geo = sorane_gov_xml::merge_fgd_gml_files_with_options(&[("", data)], &options)
+            .map_err(|e| Error::new(format!("Invalid FGD GML: {e}")))?;
+        let mut dataset = GisDataset {
+            format: format!("{}（JPGIS GML）", schema.title()),
+            ..Default::default()
+        };
+        let mut keys = BTreeSet::new();
+        for feat in geo.features {
+            let feature = convert_feature(feat, schema);
+            keys.extend(feature.properties.keys().cloned());
+            dataset.features.push(feature);
+        }
+        if !dataset.features.is_empty() {
+            keys.remove("地物種別");
+            dataset.property_keys.push("地物種別".into());
+            dataset.property_keys.extend(keys);
+        }
+        return Ok((dataset, Vec::new()));
     };
     if names.len() > MAX_XML_FILES {
         return Err(Error::new("基盤地図情報 ZIP に含まれる XML が多すぎます"));
@@ -414,9 +278,20 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
     let mut remaining = MAX_ARCHIVE_XML_BYTES;
     let mut files = Vec::new();
     for name in &names {
+        let (file_schema, _) = file_schema_and_mesh(name).expect("selected GSI XML name");
+        if (schema == Schema::Fgd) != (file_schema == Schema::Fgd) {
+            return Err(Error::new(
+                "ZIP に基盤地図情報と数値地図の XML が混在しています",
+            ));
+        }
         let bytes = archive
             .read_bounded(name, remaining.min(MAX_XML_BYTES))?
             .ok_or_else(|| Error::new(format!("{name} が ZIP にありません")))?;
+        if file_schema == Schema::Fgd && crate::gsi_dem::is_dem(&bytes) {
+            return Err(Error::new(
+                "基盤地図情報の数値標高モデル（DEM）は未対応です",
+            ));
+        }
         remaining -= bytes.len();
         files.push((name.as_str(), bytes));
     }
@@ -424,42 +299,48 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
         .iter()
         .map(|(name, bytes)| (*name, bytes.as_slice()))
         .collect();
-    let curves = build_curve_index(&sources)?;
+    let geo = sorane_gov_xml::merge_fgd_gml_files_with_options(&sources, &options)
+        .map_err(|e| Error::new(format!("Invalid FGD GML: {e}")))?;
     let mut dataset = GisDataset {
         format: format!("{}（JPGIS GML ZIP）", schema.title()),
         ..Default::default()
     };
     let mut keys = BTreeSet::new();
-    let mut layers = Vec::new();
+    let mut omitted_by_file: BTreeMap<String, usize> = BTreeMap::new();
     let mut place_features = Vec::new();
-    for (name, bytes) in sources {
-        let (file_schema, _) = file_schema_and_mesh(name).expect("selected GSI XML name");
-        if (schema == Schema::Fgd) != (file_schema == Schema::Fgd) {
-            return Err(Error::new(
-                "ZIP に基盤地図情報と数値地図の XML が混在しています",
-            ));
+    let mut other_features = Vec::new();
+    for feat in geo.features {
+        let source_file = feat.source_file.clone().unwrap_or_default();
+        let file_schema = file_schema_and_mesh(&source_file)
+            .map(|(s, _)| s)
+            .unwrap_or(schema);
+        let feature = convert_feature(feat, file_schema);
+        if feature.geometries.is_empty() {
+            *omitted_by_file.entry(source_file).or_insert(0) += 1;
         }
-        let part = parse_xml(bytes, name, &curves, file_schema)?;
-        layers.push(Layer {
-            name: name.into(),
-            count: part.features.len(),
-            omitted: part
-                .features
-                .iter()
-                .filter(|f| f.geometries.is_empty())
-                .count(),
-        });
-        keys.extend(part.property_keys);
+        keys.extend(feature.properties.keys().cloned());
         if file_schema == Schema::Dkgni {
-            place_features.extend(part.features);
+            place_features.push(feature);
         } else {
-            dataset.features.extend(part.features);
+            other_features.push(feature);
         }
     }
     // The preview has a label budget. In a mixed archive, show the place names first.
-    place_features.append(&mut dataset.features);
+    place_features.append(&mut other_features);
     dataset.features = place_features;
-    dataset.property_keys.extend(keys);
+    if !dataset.features.is_empty() {
+        keys.remove("地物種別");
+        dataset.property_keys.push("地物種別".into());
+        dataset.property_keys.extend(keys);
+    }
+    let layers = names
+        .iter()
+        .map(|name| Layer {
+            name: name.clone(),
+            count: geo.feature_counts_by_file.get(name).copied().unwrap_or(0),
+            omitted: omitted_by_file.get(name).copied().unwrap_or(0),
+        })
+        .collect();
     Ok((dataset, layers))
 }
 
@@ -505,6 +386,8 @@ pub(crate) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GML: &str = "http://www.opengis.net/gml/3.2";
 
     fn dataset(body: &str) -> String {
         format!(r#"<Dataset xmlns="{FGD}" xmlns:gml="{GML}">{body}</Dataset>"#)
