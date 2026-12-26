@@ -115,7 +115,7 @@ struct Tile {
 }
 
 fn parse_tile(data: &[u8]) -> Result<Tile, Error> {
-    let options = sorane_gov_xml::DemMergeOptions::default()
+    let options = sorane_xml::DemMergeOptions::default()
         .with_max_cells(MAX_CELLS)
         .with_allowed_srs_names([
             "fguuid:jgd2000.bl",
@@ -124,13 +124,13 @@ fn parse_tile(data: &[u8]) -> Result<Tile, Error> {
         ])
         .with_strict_point_kinds(true)
         .with_xml_options(
-            sorane_gov_xml::XmlParseOptions::new(
+            sorane_xml::XmlParseOptions::new(
                 MAX_TILE_XML,
                 crate::format_util::DEFAULT_MAX_XML_NODES,
             )
-            .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll),
+            .with_doctype_policy(sorane_xml::DoctypePolicy::RejectAll),
         );
-    let grid = sorane_gov_xml::parse_dem_tile_with_options("tile.xml", data, &options)
+    let grid = sorane_xml::parse_dem_tile_with_options("tile.xml", data, &options)
         .map_err(|e| Error::new(format!("DEM XML が不正です: {e}")))?;
 
     let meta = grid
@@ -160,14 +160,14 @@ fn parse_tile(data: &[u8]) -> Result<Tile, Error> {
         .into_iter()
         .zip(grid.elevations)
         .map(|(kind, elev)| match kind {
-            sorane_gov_xml::DemPointKind::Missing => Cell::Missing,
-            sorane_gov_xml::DemPointKind::Water => {
+            sorane_xml::DemPointKind::Missing => Cell::Missing,
+            sorane_xml::DemPointKind::Water => {
                 Cell::Water(if elev.is_nan() { 0.0 } else { elev })
             }
-            sorane_gov_xml::DemPointKind::Bed => {
+            sorane_xml::DemPointKind::Bed => {
                 Cell::Bed(if elev.is_nan() { 0.0 } else { elev })
             }
-            sorane_gov_xml::DemPointKind::Land => {
+            sorane_xml::DemPointKind::Land => {
                 if elev.is_nan() {
                     Cell::Missing
                 } else {

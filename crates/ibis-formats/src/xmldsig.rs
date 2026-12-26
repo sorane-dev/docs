@@ -199,11 +199,11 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
 pub use ibis_ooxml::signature::{Check as XmlSigCheck, StandaloneXmlSigCheck};
 
 fn map_gov_sig_check(
-    check: &sorane_gov_xml::signature::SignatureCheck,
+    check: &sorane_xml::signature::SignatureCheck,
     for_reference: bool,
 ) -> XmlSigCheck {
     use ibis_ooxml::signature::Reason;
-    use sorane_gov_xml::signature::SignatureCheck;
+    use sorane_xml::signature::SignatureCheck;
     match check {
         SignatureCheck::Match => XmlSigCheck::Match,
         SignatureCheck::Mismatch => XmlSigCheck::Mismatch,
@@ -226,12 +226,12 @@ fn map_gov_sig_check(
 
 /// Verify all `<ds:Signature>` elements in a standalone XML document.
 ///
-/// Delegates to `sorane-gov-xml`'s offline XMLDSig verifier first and falls back to
-/// `ibis-ooxml` when `sorane-gov-xml` rejects or leaves a signature unsupported
+/// Delegates to `sorane-xml`'s offline XMLDSig verifier first and falls back to
+/// `ibis-ooxml` when `sorane-xml` rejects or leaves a signature unsupported
 /// (for example duplicate-ID XSW checks, >4 MiB inputs, or legacy SHA-1/ECDSA).
 pub fn verify_xml_signatures(xml_bytes: &[u8]) -> Vec<StandaloneXmlSigCheck> {
-    use sorane_gov_xml::signature::SignatureCheck;
-    if let Ok(verifications) = sorane_gov_xml::signature::xml::verify_xml_signatures(xml_bytes) {
+    use sorane_xml::signature::SignatureCheck;
+    if let Ok(verifications) = sorane_xml::signature::xml::verify_xml_signatures(xml_bytes) {
         let has_unsupported = verifications.iter().any(|v| {
             matches!(v.signature_value, SignatureCheck::Unsupported(_))
                 || v.references

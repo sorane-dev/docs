@@ -3,19 +3,19 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 //! Bundled Japanese public-document root CA trust anchors (re-exported from
-//! `sorane-gov-xml` 0.8.0) and bounded DER/PEM parsers for user-selected
+//! `sorane-xml` 0.8.0) and bounded DER/PEM parsers for user-selected
 //! offline trust evidence (CA certs, CRLs, and OCSP responses).
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
-pub use sorane_gov_xml::trust_anchors::{
+pub use sorane_xml::trust_anchors::{
     PublicTrustAnchor, PublicTrustPreset, all_trust_presets, jp_public_document_anchor_ders,
     jp_public_document_anchors, jp_public_document_intermediate_ders,
     jp_public_document_intermediates, jpki_signing_anchors, moj_commercial_registration_anchors,
 };
 
-/// Maximum decoded size of one user-selected certificate (matches `sorane-gov-xml`).
+/// Maximum decoded size of one user-selected certificate (matches `sorane-xml`).
 pub const MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
 /// Maximum decoded size of one user-selected CRL or OCSP response.
 pub const MAX_REVOCATION_BYTES: usize = 16 * 1024 * 1024;
@@ -147,7 +147,7 @@ fn validate_der_certificate(name: &str, der: &[u8]) -> Result<(), String> {
     if der.len() > MAX_CERTIFICATE_BYTES {
         return Err(format!("{name}: 証明書サイズが上限 ({MAX_CERTIFICATE_BYTES} bytes) を超えています"));
     }
-    if sorane_gov_xml::x509::parse_x509_der(der).is_none() {
+    if sorane_xml::x509::parse_x509_der(der).is_none() {
         return Err(format!("{name}: 有効な X.509 DER 証明書ではありません"));
     }
     Ok(())
@@ -183,20 +183,20 @@ mod tests {
                     cert.id
                 );
                 assert!(
-                    sorane_gov_xml::x509::parse_x509_der(cert.der).is_some(),
+                    sorane_xml::x509::parse_x509_der(cert.der).is_some(),
                     "failed to parse {}",
                     cert.id
                 );
             }
         }
 
-        // Verify sorane-gov-xml's CertificateValidator accepts all bundled public roots & intermediates
-        let mut opts = sorane_gov_xml::signature::pki::CertificateValidationOptions::new(
+        // Verify sorane-xml's CertificateValidator accepts all bundled public roots & intermediates
+        let mut opts = sorane_xml::signature::pki::CertificateValidationOptions::new(
             1_766_361_600, // 2025-12-22T00:00:00Z
             jp_public_document_anchor_ders(),
         );
         opts.intermediates = jp_public_document_intermediate_ders();
-        sorane_gov_xml::signature::pki::CertificateValidator::new(&opts)
+        sorane_xml::signature::pki::CertificateValidator::new(&opts)
             .expect("bundled GPKI/LGPKI anchors should be accepted by CertificateValidator");
     }
 

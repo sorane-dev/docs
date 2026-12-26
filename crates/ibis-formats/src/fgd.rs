@@ -132,13 +132,13 @@ fn is_closed_ring(ring: &[(f64, f64)]) -> bool {
             .is_some_and(|(a, b)| (a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12)
 }
 
-fn convert_geometry(geom: sorane_gov_xml::GeoGeometry) -> Vec<GisGeometry> {
-    let to_xy = |pts: Vec<sorane_gov_xml::GeoCoord>| -> Vec<(f64, f64)> {
+fn convert_geometry(geom: sorane_xml::GeoGeometry) -> Vec<GisGeometry> {
+    let to_xy = |pts: Vec<sorane_xml::GeoCoord>| -> Vec<(f64, f64)> {
         pts.into_iter().map(|c| (c.x, c.y)).collect()
     };
     match geom {
-        sorane_gov_xml::GeoGeometry::Point(c) => vec![GisGeometry::Point(c.x, c.y)],
-        sorane_gov_xml::GeoGeometry::LineString(pts) => {
+        sorane_xml::GeoGeometry::Point(c) => vec![GisGeometry::Point(c.x, c.y)],
+        sorane_xml::GeoGeometry::LineString(pts) => {
             let line = to_xy(pts);
             if line.len() >= 2 {
                 vec![GisGeometry::LineString(line)]
@@ -146,7 +146,7 @@ fn convert_geometry(geom: sorane_gov_xml::GeoGeometry) -> Vec<GisGeometry> {
                 Vec::new()
             }
         }
-        sorane_gov_xml::GeoGeometry::Polygon {
+        sorane_xml::GeoGeometry::Polygon {
             exterior,
             interiors,
         } => {
@@ -165,7 +165,7 @@ fn convert_geometry(geom: sorane_gov_xml::GeoGeometry) -> Vec<GisGeometry> {
             }
             vec![GisGeometry::Polygon(rings)]
         }
-        sorane_gov_xml::GeoGeometry::MultiPolygon(polys) => polys
+        sorane_xml::GeoGeometry::MultiPolygon(polys) => polys
             .into_iter()
             .filter_map(|raw_rings| {
                 let rings: Vec<Vec<(f64, f64)>> = raw_rings.into_iter().map(to_xy).collect();
@@ -173,21 +173,21 @@ fn convert_geometry(geom: sorane_gov_xml::GeoGeometry) -> Vec<GisGeometry> {
                     .then_some(GisGeometry::Polygon(rings))
             })
             .collect(),
-        sorane_gov_xml::GeoGeometry::MultiLineString(lines) => lines
+        sorane_xml::GeoGeometry::MultiLineString(lines) => lines
             .into_iter()
             .map(to_xy)
             .filter(|l| l.len() >= 2)
             .map(GisGeometry::LineString)
             .collect(),
-        sorane_gov_xml::GeoGeometry::MultiPoint(pts) => pts
+        sorane_xml::GeoGeometry::MultiPoint(pts) => pts
             .into_iter()
             .map(|c| GisGeometry::Point(c.x, c.y))
             .collect(),
-        sorane_gov_xml::GeoGeometry::Empty => Vec::new(),
+        sorane_xml::GeoGeometry::Empty => Vec::new(),
     }
 }
 
-fn convert_feature(feat: sorane_gov_xml::GeoFeature, schema: Schema) -> GisFeature {
+fn convert_feature(feat: sorane_xml::GeoFeature, schema: Schema) -> GisFeature {
     let mut feature = GisFeature::default();
     feature
         .properties
@@ -231,14 +231,14 @@ struct Layer {
     omitted: usize,
 }
 
-fn fgd_options() -> sorane_gov_xml::FgdGmlOptions {
-    sorane_gov_xml::FgdGmlOptions::default()
+fn fgd_options() -> sorane_xml::FgdGmlOptions {
+    sorane_xml::FgdGmlOptions::default()
         .with_xml_options(
-            sorane_gov_xml::XmlParseOptions::new(
+            sorane_xml::XmlParseOptions::new(
                 MAX_XML_BYTES,
                 crate::format_util::DEFAULT_MAX_XML_NODES,
             )
-            .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll),
+            .with_doctype_policy(sorane_xml::DoctypePolicy::RejectAll),
         )
         .with_include_empty_geometry(true)
         .with_include_gml_attributes(true)
@@ -253,7 +253,7 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
                 "基盤地図情報の数値標高モデル（DEM）は未対応です",
             ));
         }
-        let geo = sorane_gov_xml::merge_fgd_gml_files_with_options(&[("", data)], &options)
+        let geo = sorane_xml::merge_fgd_gml_files_with_options(&[("", data)], &options)
             .map_err(|e| Error::new(format!("Invalid FGD GML: {e}")))?;
         let mut dataset = GisDataset {
             format: format!("{}（JPGIS GML）", schema.title()),
@@ -299,7 +299,7 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
         .iter()
         .map(|(name, bytes)| (*name, bytes.as_slice()))
         .collect();
-    let geo = sorane_gov_xml::merge_fgd_gml_files_with_options(&sources, &options)
+    let geo = sorane_xml::merge_fgd_gml_files_with_options(&sources, &options)
         .map_err(|e| Error::new(format!("Invalid FGD GML: {e}")))?;
     let mut dataset = GisDataset {
         format: format!("{}（JPGIS GML ZIP）", schema.title()),

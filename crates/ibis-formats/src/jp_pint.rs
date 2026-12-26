@@ -350,7 +350,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if !is_ubl_invoice(data) {
         return Err(Error::new("Not a UBL 2.1 Invoice or CreditNote XML"));
     }
-    let mut doc = sorane_gov_xml::formats::jp_pint::inspect(data)
+    let mut doc = sorane_xml::formats::jp_pint::inspect(data)
         .map_err(|e| Error::new(e.to_string()))?;
     if doc.title.starts_with("JP PINT インボイス") {
         doc.title = doc
@@ -374,7 +374,7 @@ pub fn invoice_to_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
     if !is_ubl_invoice(data) {
         return Err(Error::new("Not a UBL 2.1 Invoice or CreditNote XML"));
     }
-    let inv = sorane_gov_xml::parse_jp_pint_invoice(data)
+    let inv = sorane_xml::parse_jp_pint_invoice(data)
         .map_err(|e| Error::new(e.to_string()))?;
 
     let invoice_rows = vec![

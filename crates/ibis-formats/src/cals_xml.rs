@@ -13,7 +13,7 @@ pub fn is_cals_xml(data: &[u8]) -> bool {
     if !declaration.is_some_and(|start| xml[start..].starts_with(b"<?xml")) {
         return false;
     }
-    sorane_gov_xml::formats::cals::is_cals_xml(data)
+    sorane_xml::formats::cals::is_cals_xml(data)
 }
 
 type CalsStructure = (
@@ -22,11 +22,11 @@ type CalsStructure = (
     Vec<(String, Vec<Vec<(String, String)>>)>,
 );
 
-fn inspect_cals(data: &[u8]) -> Result<sorane_gov_xml::GovDocument, Error> {
-    sorane_gov_xml::formats::cals::inspect(data).map_err(|e| Error::new(e.to_string()))
+fn inspect_cals(data: &[u8]) -> Result<sorane_xml::GovDocument, Error> {
+    sorane_xml::formats::cals::inspect(data).map_err(|e| Error::new(e.to_string()))
 }
 
-fn classify_cals_document(doc: sorane_gov_xml::GovDocument) -> CalsStructure {
+fn classify_cals_document(doc: sorane_xml::GovDocument) -> CalsStructure {
     let mut kv_rows: Vec<(String, String)> = doc
         .metadata
         .into_iter()
