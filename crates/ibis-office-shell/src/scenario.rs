@@ -984,8 +984,8 @@ impl Scenario {
                 (ran, work) = self.one_turn(|s| s.cx.update_window(s.window.into(), |_, window, app| window.simulate_next_frame(app)).unwrap_or(0) > 0);
             }
             if !ran {
-                // A file that is loading is not quiet, however long its next turn waits.
-                quiet = if self.with(|e, _| e.loading) { 0 } else { quiet + 1 };
+                // A file that is loading (or opening without a placeholder Kind, e.g. PKI/structured preview) is not quiet.
+                quiet = if self.with(|e, _| e.loading || e.watch.opening_path.is_some()) { 0 } else { quiet + 1 };
                 continue;
             }
             quiet = 0;

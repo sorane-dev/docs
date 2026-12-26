@@ -28,6 +28,8 @@ fn open_fixture(name: &str) -> Scenario {
     let path = fixture(&format!("{SIGNATURE_FIXTURES}/{name}"));
     let mut scenario = Scenario::start_view();
     scenario.update(|editor, window, cx| editor.open_path_or_raise(path, window, cx));
+    scenario.turns(3, |_, _| true);
+    scenario.settle();
     scenario.with(|editor, _| {
         assert!(!editor.loading, "{name} is still loading");
         assert!(

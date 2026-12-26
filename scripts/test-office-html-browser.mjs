@@ -118,8 +118,9 @@ for (const ext of ['xlsx', 'pptx']) {
       await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/${ext}-export-menu.png` });
     }
     const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
-    // The workbook export is below the current-sheet HTML, whole-book XLS, JSON and XML items.
-    await page.mouse.click(520, ext === 'xlsx' ? 747 : 551);
+    // The workbook export is below the current-sheet HTML, whole-book XLS, JSON and XML items;
+    // the presentation export is below PDF, PNG/GIF, SVG, PPSX/POTX/THMX/ODP and Visio VSDX.
+    await page.mouse.click(520, ext === 'xlsx' ? 747 : 634);
     const download = await downloadPromise;
     assert.equal(download.suggestedFilename(), 'html-export.html');
     assert.equal(await download.failure(), null);
