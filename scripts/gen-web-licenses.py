@@ -113,11 +113,22 @@ def parts_of_tree(tree, platform_only):
     return {crate for crate, _ in seen}
 
 
-def linked(build, targets=None):
+def cargo_metadata(targets=None):
+    """Load cargo metadata; pass --filter-platform for single-target builds so offline target-only caches succeed."""
+    args = ["cargo", "metadata", "--locked", "--format-version", "1"]
+    if targets and len(targets) == 1:
+        args += ["--filter-platform", targets[0]]
+    return json.loads(run(*args))
+
+
+def linked(build, targets=None, meta=None):
     """The (name, version) of every crate linked into `build` (into its `targets`, by default all of them), the same on every computer."""
-    platform_only = for_a_platform_only(json.loads(run("cargo", "metadata", "--locked", "--format-version", "1")))
+    resolved_targets = tuple(targets or BUILDS[build][1])
+    if meta is None:
+        meta = cargo_metadata(resolved_targets)
+    platform_only = for_a_platform_only(meta)
     names = set()
-    for target in targets or BUILDS[build][1]:
+    for target in resolved_targets:
         for package in ["ibis-office-app", *EXTRA_PACKAGES.get(build, ())]:
             flags = CARGO_FLAGS.get(build, []) if package == "ibis-office-app" else []
             tree = run("cargo", "tree", "--locked", "-p", package, *flags, "--target", target,
@@ -127,8 +138,9 @@ def linked(build, targets=None):
 
 
 def crates(build, official=False, targets=None):
-    names = linked(build, targets)
-    meta = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+    resolved_targets = tuple(targets or BUILDS[build][1])
+    meta = cargo_metadata(resolved_targets)
+    names = linked(build, resolved_targets, meta=meta)
     by_id = {(p["name"], p["version"]): p for p in meta["packages"]}
     own = own_crates(meta) if official else set()
     out = []

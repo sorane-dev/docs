@@ -521,18 +521,18 @@ fn check_inner(install_ok: impl FnOnce() -> Result<(), String>) -> Found {
     cleanup_old_files();
     clear_attempts_if_updated();
 
-    let Some(key) = decode_hex::<32>(TRUSTED_UPDATE_KEY_HEX) else { return Found::Failed };
-    let manifest_text = match fetch_bounded(MANIFEST_URL, 64 * 1024) { Ok(v) => v, Err(_) => return Found::Failed };
-    let sig_text = match fetch_bounded(&format!("{MANIFEST_URL}.sig"), 256) { Ok(v) => v, Err(_) => return Found::Failed };
-    let Some(sig) = decode_hex::<64>(sig_text.trim()) else { return Found::Failed };
-    let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(v) => v.as_secs(), Err(_) => return Found::Failed };
+    let Some(key) = decode_hex::<32>(TRUSTED_UPDATE_KEY_HEX) else { return check_failed("invalid trusted update key") };
+    let manifest_text = match fetch_bounded(MANIFEST_URL, 64 * 1024) { Ok(v) => v, Err(err) => return check_failed(&err) };
+    let sig_text = match fetch_bounded(&format!("{MANIFEST_URL}.sig"), 256) { Ok(v) => v, Err(err) => return check_failed(&err) };
+    let Some(sig) = decode_hex::<64>(sig_text.trim()) else { return check_failed("invalid update manifest signature") };
+    let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(v) => v.as_secs(), Err(err) => return check_failed(&err.to_string()) };
     let Some(target) = signed_artifact_target(std::env::consts::OS, std::env::consts::ARCH) else {
-        return Found::Failed;
+        return check_failed("unsupported update target");
     };
     let manifest = match ibis_office_updater::update_transport::select_update(manifest_text.as_bytes(), &sig, &key, now, target, CURRENT) {
-        Ok(Some(v)) => v, Ok(None) => return Found::Nothing, Err(_) => return Found::Failed,
+        Ok(Some(v)) => v, Ok(None) => return Found::Nothing, Err(err) => return check_failed(&err.to_string()),
     };
-    let Some(artifact) = manifest.artifact(target) else { return Found::Failed };
+    let Some(artifact) = manifest.artifact(target) else { return check_failed("missing target artifact in update manifest") };
     let latest = manifest.version.clone();
     let Some(log) = log_for(&latest) else { return Found::Failed };
     log.ok("check", &format!("a newer version: {latest} (current {CURRENT})"));

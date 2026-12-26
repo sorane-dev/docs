@@ -261,7 +261,6 @@ pub mod update;
 pub mod about;
 pub(crate) mod modify_password;
 pub mod read_only_recommended;
-#[cfg(not(target_family = "wasm"))]
 pub mod password_window;
 pub mod icons;
 pub mod palette;

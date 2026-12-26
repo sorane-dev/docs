@@ -10802,6 +10802,7 @@ dependencies = [
  "gpui-android",
  "gpui-ios",
  "gpui-kit",
+ "gpui-pre",
  "gpui-pre-macos",
  "gpui-pre-platform",
  "gpui-pre-wgpu",

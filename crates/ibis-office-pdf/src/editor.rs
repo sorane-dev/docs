@@ -485,7 +485,7 @@ impl FormatEditor for PdfDocument {
                             let _ = ibis_office_render::shape_view::add_fonts_now(cx, text_system_faces);
                         }
                         if let Some(viewer) = viewer_of(editor) {
-                            viewer.lock().expect("pdf viewer lock").release_pictures(window);
+                            viewer.lock().expect("pdf viewer lock").release_pictures(window, cx);
                         }
                         cx.notify();
                     })

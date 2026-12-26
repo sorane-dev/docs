@@ -20,7 +20,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | Lucide | アイコン（実行ファイルに埋め込み） | ISC |
 | Material Symbols（Google） | タイトル行・メニュー・ツールバー・サイドバーのアイコン（実行ファイルに埋め込み） | Apache-2.0 |
 
-## Rust の部品（1245 件）
+## Rust の部品（1253 件）
 
 | 名前 | 版 | ライセンス | 入手先 |
 |---|---|---|---|
@@ -349,6 +349,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | https://github.com/sfackler/fallible-streaming-iterator |
 | fancy-regex | 0.17.0 | MIT | https://github.com/fancy-regex/fancy-regex |
+| fancy-regex | 0.20.2 | MIT | https://github.com/fancy-regex/fancy-regex |
 | fastbloom | 0.14.1 | MIT OR Apache-2.0 | https://github.com/tomtomwombat/fastbloom/ |
 | faster-hex | 0.10.1 | MIT | https://github.com/NervosFoundation/faster-hex |
 | faster-hex | 2.1.0 | MIT | https://github.com/nervosnetwork/faster-hex |
@@ -546,6 +547,9 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | ibis-ooxml | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-ooxml |
 | ibis-pdf | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-pdf |
 | ibis-pixels | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-pixels |
+| ibis-vba | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-vba |
+| ibis-vba-abi | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-vba-abi |
+| ibis-vba-runtime | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-vba-runtime |
 | ibis-vc | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-vc |
 | ibis-vsdx | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-vsdx |
 | ibis-xdw | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/ibis-xdw |
@@ -730,6 +734,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | oo7 | 0.6.0 | MIT | https://github.com/linux-credentials/oo7 |
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | open | 5.4.4 | MIT | https://github.com/Byron/open-rs |
+| openssl-probe | 0.2.1 | MIT OR Apache-2.0 | https://github.com/rustls/openssl-probe |
 | option-ext | 0.2.0 | MPL-2.0 | https://github.com/soc/option-ext.git |
 | ordered-float | 5.5.0 | MIT | https://github.com/reem/rust-ordered-float |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 | https://github.com/danieldg/ordered-stream |
@@ -917,6 +922,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | rust-i18n | 4.2.2 | MIT | https://github.com/longbridge/rust-i18n |
 | rust-i18n-macro | 4.2.2 | MIT | https://github.com/longbridge/rust-i18n |
 | rust-i18n-support | 4.2.2 | MIT | https://github.com/longbridge/rust-i18n |
+| rust_decimal | 1.43.0 | MIT | https://github.com/paupino/rust-decimal |
 | rustc-demangle | 0.1.28 | MIT/Apache-2.0 | https://github.com/rust-lang/rustc-demangle |
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
@@ -924,6 +930,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 | https://github.com/rusticata/rusticata-macros.git |
 | rustix | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
+| rustls-pemfile | 2.2.0 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/pemfile |
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types |
 | rustls-webpki | 0.103.16 | ISC | https://github.com/rustls/webpki |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | https://github.com/dtolnay/rustversion |
@@ -1014,10 +1021,10 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | sorane-http | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-http |
 | sorane-identity | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-identity |
 | sorane-mark | 0.14.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
-| sorane-xml | 0.12.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | sorane-pki | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-pki |
 | sorane-vc | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-vc |
 | sorane-workspace | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-workspace |
+| sorane-xml | 0.12.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | spin | 0.10.1 | MIT | https://github.com/mvdnes/spin-rs.git |
 | spin | 0.9.9 | MIT | https://github.com/mvdnes/spin-rs.git |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | https://github.com/gfx-rs/rspirv |
@@ -2512,6 +2519,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **fallible-iterator 0.3.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2015 The rust-openssl-verify Developers
 - **fallible-streaming-iterator 0.1.9**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016 The fallible-streaming-iterator Developers
 - **fancy-regex 0.17.0**：Copyright 2015 The Fancy Regex Authors.
+- **fancy-regex 0.20.2**：Copyright 2015 The Fancy Regex Authors.
 - **fastbloom 0.14.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023 Thomas Pendock
 - **faster-hex 0.10.1**：Copyright (c) 2018 Nervos Foundation
 - **faster-hex 2.1.0**：Copyright (c) 2018 Nervos Foundation
@@ -2841,6 +2849,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **oo7 0.6.0**：Copyright (c) 2022 Bilal Elmoussaoui, Sophie Herold, Maximiliano Sandoval, Dhanuka Warusadura
 - **opaque-debug 0.3.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2018-2024 The RustCrypto Project Developers
 - **open 5.4.4**：Copyright © `2015` `Sebastian Thiel`
+- **openssl-probe 0.2.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2014 Alex Crichton
 - **option-ext 0.2.0**：(c) under Patent Claims infringed by Covered Software in the absence of
 - **ordered-float 5.5.0**：Copyright (c) 2015 Jonathan Reem
 - **ordered-stream 0.2.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
@@ -3010,6 +3019,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **rust-embed-impl 8.12.0**：Copyright (c) 2018 pyros2097
 - **rust-embed-utils 8.12.0**：Copyright (c) 2018 pyros2097
 - **rust-i18n 4.2.2**：Copyright (c) 2021 Longbridge
+- **rust_decimal 1.43.0**：Copyright (c) 2016 Paul Mason
 - **rustc-demangle 0.1.28**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2014 Alex Crichton
 - **rustc-hash 1.1.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **rustc-hash 2.1.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
@@ -3017,6 +3027,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **rusticata-macros 4.1.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2017 Pierre Chifflier
 - **rustix 1.1.5**：Copyrights in the `rustix` project are retained by their contributors. / copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **rustls 0.23.49**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com> / Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
+- **rustls-pemfile 2.2.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com> / Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
 - **rustls-pki-types 1.15.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2023 Dirkjan Ochtman / Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>
 - **rustls-webpki 0.103.16**：Copyright 2015 Brian Smith. / copyright notice and this permission notice appear in all copies.
 - **rustversion 1.0.23**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works

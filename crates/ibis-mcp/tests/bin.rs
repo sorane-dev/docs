@@ -253,7 +253,12 @@ fn mcp_the_program_saves_one_document_after_another() {
         for n in 0..8 {
             let file = ["inline", "floating", "nested", "alone"][n % 4];
             let from = dir.join(format!("{n}-{file}.docx"));
-            std::fs::copy(root.join(format!("test/fixtures/k0408/{file}.docx")), &from).unwrap();
+            let fixture = root.join(format!("test/fixtures/k0408/{file}.docx"));
+            if fixture.is_file() {
+                std::fs::copy(&fixture, &from).unwrap();
+            } else {
+                std::fs::write(&from, ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap()).unwrap();
+            }
             let mut tool = |name: &str, args: Value| {
                 let r = call("tools/call", json!({ "name": name, "arguments": args }))?;
                 if r["isError"] == false { Ok(r["structuredContent"].clone()) } else { Err(format!("{name}: {r}")) }

@@ -91,33 +91,61 @@ impl Default for DicomAnonymizationProfile {
 
 impl DicomAnonymizationProfile {
     pub fn from_json_str(json: &str) -> Result<Self, Error> {
-        let v: serde_json::Value = serde_json::from_str(json)
-            .map_err(|e| Error::new(format!("DICOM 匿名化プロファイル JSON の解析に失敗しました: {e}")))?;
-        let mut profile = Self::default();
-        if let Some(b) = v.get("strip_dates").and_then(serde_json::Value::as_bool) {
-            profile.strip_dates = b;
+        Self::from_json_bytes(json.as_bytes()).map(|read| read.profile)
+    }
+
+    pub fn from_json_bytes(data: &[u8]) -> Result<ProfileRead, Error> {
+        let text = std::str::from_utf8(data).map_err(|e| Error::new(format!("DICOM anonymization profile is not UTF-8 text: {e}")))?;
+        let text = text.trim_start_matches('\u{FEFF}');
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| Error::new(format!("DICOM anonymization profile is not JSON: {e}")))?;
+        let Some(object) = v.as_object() else {
+            return Err(Error::new("DICOM anonymization profile is not a JSON object"));
+        };
+        let mut read = ProfileRead { profile: Self::default(), names_dates: false, unreadable_tags: Vec::new() };
+        if let Some(b) = object.get("strip_dates").and_then(serde_json::Value::as_bool) {
+            read.profile.strip_dates = b;
+            read.names_dates = true;
         }
-        if let Some(tags) = v.get("extra_strip_tags").and_then(serde_json::Value::as_array) {
+        if let Some(tags) = object.get("extra_strip_tags").and_then(serde_json::Value::as_array) {
             for item in tags {
-                if let Some(s) = item.as_str()
-                    && let Some(tag) = parse_hex_tag(s)
-                {
-                    profile.extra_strip_tags.push(tag);
+                match item.as_str().and_then(parse_hex_tag) {
+                    Some(tag) if !read.profile.extra_strip_tags.contains(&tag) => read.profile.extra_strip_tags.push(tag),
+                    Some(_) => {}
+                    None => read.unreadable_tags.push(item.as_str().map_or_else(|| item.to_string(), str::to_string)),
                 }
             }
         }
-        if let Some(masks) = v.get("roi_masks").and_then(serde_json::Value::as_array) {
+        if let Some(masks) = object.get("roi_masks").and_then(serde_json::Value::as_array) {
+            let number = |m: &serde_json::Value, key: &str| m.get(key).and_then(serde_json::Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
             for m in masks {
-                let x = m.get("x").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-                let y = m.get("y").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-                let width = m.get("width").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-                let height = m.get("height").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-                if width > 0 && height > 0 {
-                    profile.roi_masks.push(RedactionRect { x, y, width, height });
+                if let (Some(x), Some(y), Some(width), Some(height)) = (number(m, "x"), number(m, "y"), number(m, "width"), number(m, "height"))
+                    && width > 0
+                    && height > 0
+                {
+                    read.profile.roi_masks.push(RedactionRect { x, y, width, height });
                 }
             }
         }
-        Ok(profile)
+        Ok(read)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProfileRead {
+    pub profile: DicomAnonymizationProfile,
+    pub names_dates: bool,
+    pub unreadable_tags: Vec<String>,
+}
+
+impl RedactionRect {
+    pub fn clipped_to(self, size: (u32, u32)) -> Option<Self> {
+        let (w, h) = size;
+        if self.x >= w || self.y >= h || self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let right = (self.x as u64 + self.width as u64).min(w as u64) as u32;
+        let bottom = (self.y as u64 + self.height as u64).min(h as u64) as u32;
+        Some(Self { x: self.x, y: self.y, width: right - self.x, height: bottom - self.y })
     }
 }
 

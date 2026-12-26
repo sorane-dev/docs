@@ -779,7 +779,7 @@ extern "system" fn native_on_open_url(
     url: JString<'_>,
 ) {
     if let Some(url) = jstring_to_option(&mut env, url)
-        && let Some(state) = BRIDGE.get()
+        && let Some(state) = bridge()
     {
         state.open_paths.lock().push_back(url);
         state.waker.wake();
@@ -912,7 +912,7 @@ extern "system" fn native_on_keyboard_changed(_env: JNIEnv<'_>, _class: JClass<'
 }
 
 pub async fn run_local_assistant(prompt: &str) -> Result<String, String> {
-    let state = BRIDGE.get().ok_or("端末内モデルを起動できませんでした。")?;
+    let state = bridge().ok_or("端末内モデルを起動できませんでした。")?;
     let id = state.next_request_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     state.local_assistant_waiters.lock().insert(id, tx);
@@ -920,7 +920,7 @@ pub async fn run_local_assistant(prompt: &str) -> Result<String, String> {
     struct Request(i64);
     impl Drop for Request {
         fn drop(&mut self) {
-            let Some(state) = BRIDGE.get() else { return };
+            let Some(state) = bridge() else { return };
             if state.local_assistant_waiters.lock().remove(&self.0).is_some() {
                 with_env(|env, activity| {
                     env.call_method(activity, "cancelLocalAssistant", "(J)V", &[JValue::Long(self.0)])?;
@@ -953,7 +953,7 @@ extern "system" fn native_on_local_assistant_result(
     success: jboolean,
     text: JString<'_>,
 ) {
-    let Some(state) = BRIDGE.get() else { return };
+    let Some(state) = bridge() else { return };
     let Some(tx) = state.local_assistant_waiters.lock().remove(&id) else { return };
     let result = env.get_string(&text)
         .map(String::from)
@@ -1008,7 +1008,7 @@ pub fn stop_gemini_live() {
 }
 
 pub fn drain_gemini_live_events() -> Vec<String> {
-    let Some(state) = BRIDGE.get() else {
+    let Some(state) = bridge() else {
         return Vec::new();
     };
     state.gemini_live_queue.lock().drain(..).collect()
@@ -1016,7 +1016,7 @@ pub fn drain_gemini_live_events() -> Vec<String> {
 
 extern "system" fn native_on_gemini_live_event(mut env: JNIEnv<'_>, _class: JClass<'_>, event_json: JString<'_>) {
     if let Ok(raw) = env.get_string(&event_json)
-        && let Some(state) = BRIDGE.get()
+        && let Some(state) = bridge()
     {
         state.gemini_live_queue.lock().push_back(raw.into());
         state.waker.wake();
@@ -1076,7 +1076,7 @@ pub fn speech_stop_speak() {
 }
 
 pub fn drain_speech_events() -> Vec<String> {
-    let Some(state) = BRIDGE.get() else {
+    let Some(state) = bridge() else {
         return Vec::new();
     };
     state.speech_queue.lock().drain(..).collect()
@@ -1084,7 +1084,7 @@ pub fn drain_speech_events() -> Vec<String> {
 
 extern "system" fn native_on_speech_event(mut env: JNIEnv<'_>, _class: JClass<'_>, event_json: JString<'_>) {
     if let Ok(raw) = env.get_string(&event_json)
-        && let Some(state) = BRIDGE.get()
+        && let Some(state) = bridge()
     {
         state.speech_queue.lock().push_back(raw.into());
         state.waker.wake();

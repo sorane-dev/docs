@@ -40,6 +40,8 @@ ibis-xps.workspace = true
 ibis-vsdx.workspace = true
 ibis-emf.workspace = true
 gpui-kit.workspace = true
+# Only for the scenarios' switch that drops picture tiles at once (k0414): the feature `fault-injection` of ibisOffice's fork.
+gpui-pre = { version = "=0.3.6", optional = true }
 anyhow = "1"
 lsp-types = "0.97"
 sorane-mark = { version = "0.14.0", default-features = false, features = ["lsp"] }
@@ -149,7 +151,7 @@ js-sys = "0.3"
 default = ["export"]
 # The scenario tests' driver (scenario.rs) and the probes the chrome records for them; ibis-office-app's `scenarios`
 # turns it on.
-scenarios = ["export", "ibis-office-base/scenarios", "ibis-office-render/scenarios"]
+scenarios = ["export", "dep:gpui-pre", "gpui-pre/fault-injection", "ibis-office-base/scenarios", "ibis-office-render/scenarios"]
 # The browser version's test build (ibis-office-app's `web-test`): the probe of `web_probe.rs`, for the heights of the parts.
 web-test = []
 # The settings window's 「スクロール感」 section (the eight numbers of the coasting and the bounce, `momentum_settings`) and the use of the values saved from it (K0153 item 4): not in the default build, which runs on the

@@ -103,6 +103,7 @@ impl BaseEditor {
                     Ok(WebPdf {
                         bytes,
                         missing_glyphs: 0,
+                        missing_pictures: 0,
                         pictures_skipped: false,
                     })
                 });

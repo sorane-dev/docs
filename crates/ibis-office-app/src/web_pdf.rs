@@ -77,7 +77,7 @@ const WAIT_MS: u64 = 30_000;
 async fn render_with_its_pictures(presentation: ibis_doc_model::Presentation, options: &crate::export::Options) -> Result<(crate::export::Rendered, usize), String> {
     let since = crate::clock::Instant::now();
     loop {
-        let made = render(presentation.clone(), options)?;
+        let made = render(presentation.clone(), options, false)?;
         let (waiting, late) = (made.pictures.waiting, since.elapsed().as_millis() as u64 >= WAIT_MS);
         if waiting == 0 || late {
             let missing = waiting + made.pictures.lost;
