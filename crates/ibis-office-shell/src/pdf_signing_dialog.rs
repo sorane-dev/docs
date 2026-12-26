@@ -555,7 +555,10 @@ impl BaseEditor {
                             }
                             crate::save::write_new(&path, &bytes)?;
                             #[cfg(target_os = "android")]
-                            if !gpui_android::sync_saved_file(&path) {
+                            if matches!(
+                                crate::working_copy::deliver(&path, &path),
+                                crate::working_copy::Delivery::Failed(_)
+                            ) {
                                 return Err(text("pdf-sign.destination").to_string());
                             }
                             Ok(Some(path))
