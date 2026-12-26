@@ -35,15 +35,15 @@ pub struct EtaxReport {
 
 /// バイト列が e-Tax (`.xtx`/`.xml`) または eLTAX XML かどうかを判定する。
 pub fn is_etax(data: &[u8]) -> bool {
-    sorane_gov_xml::formats::etax::is_etax_xml(data)
-        || sorane_gov_xml::formats::etax::is_eltax_xml(data)
+    sorane_xml::formats::etax::is_etax_xml(data)
+        || sorane_xml::formats::etax::is_eltax_xml(data)
 }
 
 /// e-Tax / eLTAX XML を解析して構造化レポートを返す。
 pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
-    let doc = sorane_gov_xml::formats::etax::inspect(data)
+    let doc = sorane_xml::formats::etax::inspect(data)
         .map_err(|e| Error::new(e.to_string()))?;
-    let system_name = if doc.kind == sorane_gov_xml::DocKind::Eltax {
+    let system_name = if doc.kind == sorane_xml::DocKind::Eltax {
         "eLTAX (地方税電子申告 XML)".to_string()
     } else {
         "e-Tax (国税電子申告・申請 XML)".to_string()

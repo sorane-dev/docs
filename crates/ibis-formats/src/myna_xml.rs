@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use sorane_gov_xml::{GovDocument, KeyValue};
+use sorane_xml::{GovDocument, KeyValue};
 
 use crate::format_util::{
     DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
@@ -60,7 +60,7 @@ pub fn is_myna_zip(data: &[u8]) -> bool {
 }
 
 fn inspect_myna_doc(data: &[u8]) -> Result<GovDocument, Error> {
-    let mut doc = sorane_gov_xml::formats::myna::inspect(data)
+    let mut doc = sorane_xml::formats::myna::inspect(data)
         .map_err(|e| Error::new(e.to_string()))?;
     if is_tokutei_kenshin_xml(data)
         && !doc.metadata.iter().any(|kv| kv.label == "作成機関" || kv.label == "健診実施機関")

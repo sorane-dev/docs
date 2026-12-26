@@ -16,7 +16,7 @@ use crate::{Error, Opened};
 pub fn is_jpo_xml(data: &[u8]) -> bool {
     !data.is_empty()
         && data.len() <= DEFAULT_MAX_XML_BYTES
-        && sorane_gov_xml::formats::jpo::is_jpo_xml(data)
+        && sorane_xml::formats::jpo::is_jpo_xml(data)
 }
 
 fn first_desc_text(node: Node<'_, '_>, names: &[&str]) -> Option<String> {
@@ -42,7 +42,7 @@ struct JpoSummary {
 }
 
 fn inspect_jpo(data: &[u8]) -> Result<JpoSummary, Error> {
-    let base = sorane_gov_xml::formats::jpo::inspect(data)
+    let base = sorane_xml::formats::jpo::inspect(data)
         .map_err(|e| Error::new(e.to_string()))?;
     let meta = |label: &str| {
         base.metadata

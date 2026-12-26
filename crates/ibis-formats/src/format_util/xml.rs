@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! XML input handling for Docs formats. Keep the `sorane-gov-xml` calls here so
+//! XML input handling for Docs formats. Keep the `sorane-xml` calls here so
 //! format readers retain their decoding, DOCTYPE and parser-limit policies.
 
 use std::borrow::Cow;
 
-use sorane_gov_xml::{
+use sorane_xml::{
     DoctypePolicy, GovXmlError, XmlParseOptions, looks_like_xml as gov_looks_like_xml,
     parse_xml_with_options, sniff_head, xml_util,
 };

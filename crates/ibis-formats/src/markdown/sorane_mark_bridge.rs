@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.11.0 + `sorane-gov-xml` 0.8.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.14.0 + `sorane-xml` 0.13.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
@@ -10,7 +10,7 @@
 //!    using `EditionContainerMode::PreserveAuthoring` and `ResolveOptions::expand_front_matter_vars`).
 //! 3. Host-agnostic asset resolution (`resolve_document_assets` with native `FsAssetResolver` / wasm `MemoryAssetResolver`).
 //! 4. Unified declarative fence routing (`fence_routing` via `RenderExtensions::fence_capabilities`) & structured block IR (`RenderExtensions::render_fence_blocks`).
-//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 0.11.0 CSS `annotate=true` spec overlays.
+//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 0.14.0 CSS `annotate=true` spec overlays.
 //! 6. CriticMarkup extraction, Typst / WebPub manifest export, Japanese typesetting profiles, source map, spec graph/diff, and project config discovery.
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use base64::Engine as _;
-use sorane_gov_xml::GovXmlFenceRenderer;
+use sorane_xml::GovXmlFenceRenderer;
 #[cfg(not(target_family = "wasm"))]
 use sorane_mark::{FsAssetResolver, ThemeTokenSource, discover_project_config};
 use sorane_mark::{
@@ -47,7 +47,7 @@ pub use sorane_mark::{
 pub(super) const MARKER: &str = "__sorane_mark__";
 pub(super) const LEGACY_BROWSER_MARKER: &str = "__browser_html__";
 
-/// Metadata for an extension-provided Markdown fence (such as `sorane-gov-xml`) shared with
+/// Metadata for an extension-provided Markdown fence (such as `sorane-xml`) shared with
 /// editor LSP completion and hover tooling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFenceSpec {
@@ -73,21 +73,21 @@ fn default_extensions() -> RenderExtensions<'static> {
 }
 
 /// Resolve unified [`FenceCapabilities`] across built-in `sorane-mark` fences and host
-/// extension renderers (currently `sorane-gov-xml`).
+/// extension renderers (currently `sorane-xml`).
 pub fn unified_fence_capabilities(info: &str) -> Option<FenceCapabilities> {
     default_extensions().fence_capabilities(info)
 }
 
 /// Return metadata specifications for all host-registered extension fences (currently
-/// `sorane-gov-xml` official Japanese XML formats).
+/// `sorane-xml` official Japanese XML formats).
 pub fn extension_fence_specs() -> &'static [ExtensionFenceSpec] {
     static SPECS: OnceLock<Vec<ExtensionFenceSpec>> = OnceLock::new();
     SPECS.get_or_init(|| {
-        sorane_gov_xml::SUPPORTED_FENCE_LANGUAGES
+        sorane_xml::SUPPORTED_FENCE_LANGUAGES
             .iter()
             .map(|&language| ExtensionFenceSpec {
                 language,
-                provider: "sorane-gov-xml",
+                provider: "sorane-xml",
                 summary: gov_xml_fence_summary(language),
                 attributes: GOV_XML_FENCE_ATTRS,
             })
@@ -144,7 +144,7 @@ fn gov_xml_fence_summary(lang: &str) -> &'static str {
         "ooxml-xml" => "OOXML standalone XML document preview.",
         "odf-xml" => "OpenDocument (ODF) standalone XML preview.",
         "rss-xml" | "atom-xml" => "RSS 2.0 / RSS 1.0 RDF / Atom 1.0 syndication feed XML preview.",
-        _ => "Official XML document preview via sorane-gov-xml.",
+        _ => "Official XML document preview via sorane-xml.",
     }
 }
 
@@ -1209,7 +1209,7 @@ fn extract_embedded_png(html: &str) -> Option<Vec<u8>> {
 }
 
 /// Render a `browser` / `window` (including `browser html ... annotate=true`) fence via
-/// `sorane-mark` 0.11.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
+/// `sorane-mark` 0.14.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
 /// returning raw PNG bytes and pixel dimensions.
 pub(super) fn render_browser_fence(
     info: &str,
@@ -1287,7 +1287,7 @@ fn replace_layout_attr_with_table(info: &str) -> String {
 ///
 /// Automatically selects `layout=table` for DOCX when the author omitted `layout=` and
 /// `sorane_mark::lookup_fence_spec` advertises `layout=table` support. For signed
-/// `sorane-gov-xml` extension blocks, enriches the signature status table with offline
+/// `sorane-xml` extension blocks, enriches the signature status table with offline
 /// XMLDSig / XAdES / RFC 3161 timestamp verification.
 pub(super) fn render_fence_blocks_for_docx(
     info: &str,
@@ -1376,7 +1376,7 @@ pub(super) fn render_svg_fence(
     })
 }
 
-/// Enrich `sorane-gov-xml` signature table cells with offline cryptographic verification
+/// Enrich `sorane-xml` signature table cells with offline cryptographic verification
 /// and RFC 3161 timestamp counts (`GovXmlFenceRenderer::render_blocks()` runs without
 /// `VerifyOptions` by default).
 fn enrich_gov_xml_signature_blocks(doc: &mut FenceBlockDocument, raw_xml: &[u8]) {
@@ -1421,7 +1421,7 @@ fn enrich_gov_xml_signature_blocks(doc: &mut FenceBlockDocument, raw_xml: &[u8])
                         ("署名整合性: 一致", FenceCellTone::Success)
                     } else if matches!(
                         v.signature_value,
-                        sorane_gov_xml::signature::SignatureCheck::Mismatch
+                        sorane_xml::signature::SignatureCheck::Mismatch
                     ) {
                         ("署名整合性: 不一致", FenceCellTone::Danger)
                     } else {
@@ -1438,6 +1438,9 @@ fn enrich_gov_xml_signature_blocks(doc: &mut FenceBlockDocument, raw_xml: &[u8])
                             idx + 1,
                             v.timestamps.len()
                         ));
+                    }
+                    if let Some(ltv) = &v.xades_ltv {
+                        ts_notes.push(format!("署名 #{}: XAdES LTV ({})", idx + 1, ltv.profile));
                     }
                 }
             }
@@ -3382,7 +3385,7 @@ severity: SEV-2
         assert!(inc_text.contains("5xx 急増を検知"), "{inc_text}");
         assert!(inc_text.contains("INC-101"), "{inc_text}");
 
-        // 3. sorane-gov-xml 0.3.0 fences in HTML export (RenderExtensions) and DOCX (table + SVG roundtrip)
+        // 3. sorane-xml 0.3.0 fences in HTML export (RenderExtensions) and DOCX (table + SVG roundtrip)
         let gov_xml_md = r#"---
 title: 公文書 XML プレビュー
 typesetting:
@@ -3448,7 +3451,7 @@ typesetting:
         assert!(exported.contains("```gov-xml layout=svg"), "{exported}");
         assert!(exported.contains("品川税務署"), "{exported}");
 
-        // 4. sorane-gov-xml 0.4.0: moj-map (North-up SVG parcel preview + table) & edinet-xbrl
+        // 4. sorane-xml 0.4.0: moj-map (North-up SVG parcel preview + table) & edinet-xbrl
         for lang in ["moj-map", "chizu-xml", "edinet-xbrl", "xbrl-xml"] {
             assert!(
                 lookup_extension_fence_spec(lang).is_some(),
