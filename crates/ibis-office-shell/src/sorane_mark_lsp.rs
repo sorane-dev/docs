@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.11.0 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
-//! plus host extension fence specs (`sorane-gov-xml` 0.8.0).
+//! In-process LSP provider backed by `sorane-mark` 0.14.0 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
+//! plus host extension fence specs (`sorane-xml` 0.13.0).
 //!
 //! Works identically on native desktop and WASM without spawning an external
 //! `sorane-lsp` process:
@@ -395,7 +395,7 @@ fn format_extension_fence_docs(
     }))
 }
 
-/// Complete built-in `sorane-mark` fence languages, host extension fences (`sorane-gov-xml`),
+/// Complete built-in `sorane-mark` fence languages, host extension fences (`sorane-xml`),
 /// and per-fence attributes.
 /// Always populates `CompletionTextEdit::Edit` so `gpui-kit` replaces the typed prefix cleanly.
 pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionItem> {
@@ -938,7 +938,7 @@ graph LR
             "expected format=events attribute completion, got {inc_items:#?}"
         );
 
-        // 3. Extension fence (sorane-gov-xml) language + attribute completion and hover
+        // 3. Extension fence (sorane-xml) language + attribute completion and hover
         let gov_src = "```et";
         let gov_items = build_fence_completions(gov_src, gov_src.len());
         assert!(
@@ -956,10 +956,10 @@ graph LR
         let gov_md = "```etax\n<DATA/>\n```\n";
         let pos = gov_md.find("etax").unwrap();
         let (_, hover) = build_hover_markdown(gov_md, pos).expect("etax hover");
-        assert!(hover.contains("sorane-gov-xml"), "{hover}");
+        assert!(hover.contains("sorane-xml"), "{hover}");
         assert!(hover.contains("layout=table"), "{hover}");
 
-        // 4. sorane-gov-xml 0.4.0 newly added fences auto-discovered via extension_fence_specs()
+        // 4. sorane-xml 0.4.0 newly added fences auto-discovered via extension_fence_specs()
         let map_src = "```moj-m";
         let map_items = build_fence_completions(map_src, map_src.len());
         assert!(
@@ -972,7 +972,7 @@ graph LR
         assert!(xbrl_hover.contains("EDINET"), "{xbrl_hover}");
         assert!(xbrl_hover.contains("mode:"), "{xbrl_hover}");
 
-        // 5. sorane-gov-xml 0.6.0-0.8.0 fences auto-discovered via extension_fence_specs()
+        // 5. sorane-xml 0.6.0-0.8.0 fences auto-discovered via extension_fence_specs()
         for (prefix, expected) in [
             ("```pmda-", "pmda-xml"),
             ("```landx", "landxml"),
@@ -988,7 +988,7 @@ graph LR
             );
         }
 
-        // 6. sorane-mark 0.11.0 LintProfile::Standards diagnostics integration
+        // 6. sorane-mark 0.14.0 LintProfile::Standards diagnostics integration
         let sdo_md = "---\nlint_profile: standards\n---\n\n# Draft Spec\n\n## 1. Requirements\n\nThe client SHALL verify signatures.\n";
         assert_eq!(
             sorane_mark::LintProfile::detect(sdo_md, None),

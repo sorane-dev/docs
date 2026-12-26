@@ -10395,10 +10395,10 @@ dependencies = [
  "sevenz-rust2",
  "sha2 0.10.9",
  "sorane-format-kit",
- "sorane-gov-xml",
  "sorane-mark",
  "sorane-pki",
  "sorane-vc",
+ "sorane-xml",
  "sqlparser",
  "tempfile",
  "tiff",
@@ -18828,16 +18828,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sorane-gov-xml"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "deaeb041416f39eb0b3e02f9fd9485b590d6372dbb1d459ff60099035f50ce21"
-dependencies = [
- "js-sys",
- "sorane-xml",
-]
-
-[[package]]
 name = "sorane-http"
 version = "0.8.0"
 dependencies = [
@@ -19006,9 +18996,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-xml"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81e2e643892738a9617483606ab48e37a4b92d7c6b7d3f1ab794ae38a25e75aa"
+checksum = "ccd845f750803470cdd36749a6bfd386480c23cc65e4d88e1aa753fb19d0d51b"
 dependencies = [
  "base64 0.23.1",
  "bergshamra-c14n",

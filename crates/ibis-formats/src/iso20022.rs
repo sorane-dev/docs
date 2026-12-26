@@ -13,18 +13,18 @@ const ISO20022_NS_PREFIX: &str = "urn:iso:std:iso:20022:tech:xsd:";
 pub fn is_iso20022_xml(data: &[u8]) -> bool {
     !data.is_empty()
         && data.len() <= DEFAULT_MAX_XML_BYTES
-        && sorane_gov_xml::formats::iso20022::is_iso20022_xml(data)
+        && sorane_xml::formats::iso20022::is_iso20022_xml(data)
 }
 
 fn msg_type_from_ns(ns: &str) -> &str {
     ns.strip_prefix(ISO20022_NS_PREFIX).unwrap_or(ns)
 }
 
-fn inspect_iso20022(data: &[u8]) -> Result<sorane_gov_xml::GovDocument, Error> {
+fn inspect_iso20022(data: &[u8]) -> Result<sorane_xml::GovDocument, Error> {
     if !is_iso20022_xml(data) {
         return Err(Error::new("Not an ISO 20022 XML Document"));
     }
-    sorane_gov_xml::formats::iso20022::inspect(data).map_err(|e| Error::new(e.to_string()))
+    sorane_xml::formats::iso20022::inspect(data).map_err(|e| Error::new(e.to_string()))
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {

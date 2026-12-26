@@ -228,7 +228,7 @@ impl Definition {
                         let text = leaf_text(node)
                             .ok_or("An XML view field must refer to a leaf element")?;
                         let mut value = if *group_digits {
-                            sorane_gov_xml::xml_util::group_integer_digits(&text)
+                            sorane_xml::xml_util::group_integer_digits(&text)
                         } else {
                             text
                         };

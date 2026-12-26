@@ -13,7 +13,7 @@ pub fn is_moj_map_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_XML_BYTES {
         return false;
     }
-    sorane_gov_xml::formats::moj_map::is_moj_map_xml(data)
+    sorane_xml::formats::moj_map::is_moj_map_xml(data)
         || (looks_like_xml(data) && {
             let text = xml_sniff_head(data, 8192);
             text.contains("<地図") && text.contains("<座標系>")
@@ -29,9 +29,9 @@ pub fn is_moj_map(data: &[u8]) -> bool {
     is_moj_map_xml(data) || is_moj_map_zip(data)
 }
 
-fn inspect_moj(data: &[u8]) -> Result<sorane_gov_xml::GovDocument, Error> {
+fn inspect_moj(data: &[u8]) -> Result<sorane_xml::GovDocument, Error> {
     let xml = first_xml_bytes(data)?;
-    sorane_gov_xml::formats::moj_map::inspect(&xml).map_err(|e| Error::new(e.to_string()))
+    sorane_xml::formats::moj_map::inspect(&xml).map_err(|e| Error::new(e.to_string()))
 }
 
 fn first_xml_bytes(data: &[u8]) -> Result<Vec<u8>, Error> {

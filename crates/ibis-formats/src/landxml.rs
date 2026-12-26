@@ -30,7 +30,7 @@ fn children<'a, 'input>(
         .filter(move |child| child.has_tag_name((NS, name)))
 }
 
-fn map_landxml_error(error: sorane_gov_xml::GovXmlError) -> Error {
+fn map_landxml_error(error: sorane_xml::GovXmlError) -> Error {
     let message = error.to_string();
     if let Some(rest) = message.split_once("duplicate <P id=\"").map(|(_, r)| r)
         && let Some(id) = rest.split_once("\">").map(|(id, _)| id)
@@ -66,7 +66,7 @@ struct Preview {
 }
 
 impl Preview {
-    fn add_surface(&mut self, surface: &sorane_gov_xml::LandXmlTinSurface, render: bool) {
+    fn add_surface(&mut self, surface: &sorane_xml::LandXmlTinSurface, render: bool) {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         for v in &surface.vertices {
@@ -133,12 +133,12 @@ impl Preview {
 }
 
 fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
-    let xml_options = sorane_gov_xml::XmlParseOptions::new(
+    let xml_options = sorane_xml::XmlParseOptions::new(
         MAX_XML_BYTES,
         crate::format_util::DEFAULT_MAX_XML_NODES,
     )
-    .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll);
-    let prepared = sorane_gov_xml::PreparedXml::from_bytes_with_options(data, xml_options)
+    .with_doctype_policy(sorane_xml::DoctypePolicy::RejectAll);
+    let prepared = sorane_xml::PreparedXml::from_bytes_with_options(data, xml_options)
         .map_err(|e| Error::new(format!("Invalid J-LandXML: {e}")))?;
     let parsed = prepared
         .parse_with_options(data, xml_options)
@@ -148,11 +148,11 @@ fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
         return Err(Error::new("Expected a LandXML 1.2 document"));
     }
 
-    let landxml_options = sorane_gov_xml::LandXmlOptions::default()
+    let landxml_options = sorane_xml::LandXmlOptions::default()
         .with_xml_options(xml_options)
         .with_tin_surfaces_only(true)
         .with_allow_invalid_point_ids(true);
-    let model = sorane_gov_xml::parse_landxml_parsed(&parsed, landxml_options)
+    let model = sorane_xml::parse_landxml_parsed(&parsed, landxml_options)
         .map_err(map_landxml_error)?;
 
     let mut preview = Preview::default();
