@@ -126,7 +126,7 @@ pub(crate) fn make_in_app(job: PdfJob, file_name: String, extra_args: Vec<String
         .stack_size(8 << 20)
         .spawn(move || {
             let (presentation, options) = prepared(job, file_name, extra_args)?;
-            let made = render(presentation, &options)?;
+            let made = render(presentation, &options, false)?;
             if let Some(warning) = crate::export::lost_pictures(made.pictures.waiting + made.pictures.lost) {
                 log::warn!("PDF: {warning}");
             }

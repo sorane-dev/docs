@@ -2769,7 +2769,7 @@ pub(crate) fn render(
             document_properties(&presentation))?;
         println!("{}", path.display());
     }
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "export"))]
     if options.format == Format::Tiff {
         let path = options.out_dir.join(format!("{}.tif", options.name));
         write_multipage_tiff(&path, &pages)?;
@@ -2802,7 +2802,7 @@ fn image_addresses(presentation: &Presentation) -> Vec<String> {
     urls
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "export"))]
 fn write_multipage_tiff(path: &Path, pages: &[(image::RgbaImage, (f32, f32))]) -> Result<(), String> {
     use tiff::encoder::{Compression, Predictor, TiffEncoder, colortype::RGB8};
     if pages.is_empty() {
