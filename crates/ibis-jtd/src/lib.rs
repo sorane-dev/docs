@@ -389,7 +389,7 @@ fn table_grid_denom(total: u16, half_cells: Option<u16>) -> u16 {
 /// (shared by body and `LayoutBoxText`).
 fn push_table_block(
     blocks: &mut Vec<Block>,
-    table: FlowTable,
+    mut table: FlowTable,
     can_merge: bool,
     table_key: Option<(u16, u16)>,
     last_table_key: Option<(u16, u16)>,
@@ -400,13 +400,13 @@ fn push_table_block(
     {
         let same_key = table_key == last_table_key;
         if same_key && previous.columns == table.columns && previous.borders == table.borders {
-            previous.rows.extend(table.rows.clone());
+            previous.rows.append(&mut table.rows);
             combined = true;
         } else if table_key.is_some()
             && same_key
             && previous.borders == table.borders
         {
-            combined = merge_table_grids(previous, &table);
+            combined = merge_table_grids_raw(previous, &table);
         }
     }
     if !combined {
@@ -1154,6 +1154,11 @@ fn box_text_body(
     paragraph.id = *next_id;
     *next_id += 1;
     blocks.push(Block::Paragraph(paragraph));
+    for block in &mut blocks {
+        if let Block::Table(table) = block {
+            table.resolve_borders();
+        }
+    }
     while blocks.len() > 1 && blocks.last().is_some_and(shows_nothing) {
         blocks.pop();
     }
@@ -2209,6 +2214,11 @@ pub fn read(data: &[u8]) -> Result<Presentation, Error> {
         && explicit_para_after_table
         && has_only_floating_shapes(&paragraph.runs);
     flow.body.push(Block::Paragraph(paragraph));
+    for block in &mut flow.body {
+        if let Block::Table(table) = block {
+            table.resolve_borders();
+        }
+    }
     trim_trailing_blank(&mut flow.body);
     // K0290 (`K0290-trailing-table-empty-para.md` R1): distinguish a genuine explicit 0x10 empty
     // paragraph after a trailing table (e.g. shiteiisi_rirekisyo -> direct.line = Some(p.line))
@@ -2899,13 +2909,42 @@ fn view_style_lines(data: &[u8]) -> Option<u16> {
 
 /// Align two adjacent observed display-line grids using spans. This retains
 /// every original cell boundary; it does not infer logical JTD merges.
-fn merge_table_grids(previous: &mut FlowTable, next: &FlowTable) -> bool {
+///
+/// The new spans are planned before any cell changes. A long comparison
+/// table adds one ruled line at a time, so cloning the rows already
+/// accumulated would copy the whole table on every line.
+fn merge_table_grids_raw(previous: &mut FlowTable, next: &FlowTable) -> bool {
     fn edges(columns: &[i64]) -> Option<Vec<i64>> {
         let mut out = vec![0i64];
         for &width in columns {
             out.push(out.last()?.checked_add(width)?);
         }
         Some(out)
+    }
+    fn planned_spans(rows: &[FlowRow], old: &[i64], grid: &[i64]) -> Option<Vec<Vec<u32>>> {
+        let mut planned = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut spans = Vec::with_capacity(row.cells.len());
+            let mut at = 0usize;
+            for cell in &row.cells {
+                let end = at + cell.span.max(1) as usize;
+                if end >= old.len() {
+                    return None;
+                }
+                let (Ok(start), Ok(stop)) =
+                    (grid.binary_search(&old[at]), grid.binary_search(&old[end]))
+                else {
+                    return None;
+                };
+                spans.push((stop - start) as u32);
+                at = end;
+            }
+            if at != old.len() - 1 {
+                return None;
+            }
+            planned.push(spans);
+        }
+        Some(planned)
     }
     let Some(a) = edges(&previous.columns) else {
         return false;
@@ -2923,37 +2962,43 @@ fn merge_table_grids(previous: &mut FlowTable, next: &FlowTable) -> bool {
     if grid.len() > 1025 {
         return false;
     }
-    fn remap(rows: &mut [FlowRow], old: &[i64], grid: &[i64]) -> bool {
-        for row in rows {
-            let mut at = 0usize;
-            for cell in &mut row.cells {
-                let end = at + cell.span.max(1) as usize;
-                if end >= old.len() {
-                    return false;
-                }
-                let (Ok(start), Ok(stop)) =
-                    (grid.binary_search(&old[at]), grid.binary_search(&old[end]))
-                else {
-                    return false;
-                };
-                cell.span = (stop - start) as u32;
-                at = end;
-            }
-            if at != old.len() - 1 {
-                return false;
+    // Fast path: when `b`'s edges are already a subset of `a`, `previous.rows` spans do not change.
+    let grid_unchanged = grid == a;
+    let previous_spans = if grid_unchanged {
+        None
+    } else {
+        match planned_spans(&previous.rows, &a, &grid) {
+            Some(spans) => Some(spans),
+            None => return false,
+        }
+    };
+    let Some(incoming_spans) = planned_spans(&next.rows, &b, &grid) else {
+        return false;
+    };
+    if let Some(previous_spans) = previous_spans {
+        for (row, spans) in previous.rows.iter_mut().zip(previous_spans) {
+            for (cell, span) in row.cells.iter_mut().zip(spans) {
+                cell.span = span;
             }
         }
-        true
+        previous.columns = grid.windows(2).map(|pair| pair[1] - pair[0]).collect();
     }
-    let mut merged = previous.clone();
     let mut incoming = next.rows.clone();
-    if !remap(&mut merged.rows, &a, &grid) || !remap(&mut incoming, &b, &grid) {
+    for (row, spans) in incoming.iter_mut().zip(incoming_spans) {
+        for (cell, span) in row.cells.iter_mut().zip(spans) {
+            cell.span = span;
+        }
+    }
+    previous.rows.extend(incoming);
+    true
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn merge_table_grids(previous: &mut FlowTable, next: &FlowTable) -> bool {
+    if !merge_table_grids_raw(previous, next) {
         return false;
     }
-    merged.columns = grid.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    merged.rows.extend(incoming);
-    merged.resolve_borders();
-    *previous = merged;
+    previous.resolve_borders();
     true
 }
 
@@ -6776,6 +6821,80 @@ mod tests {
         let before = first.clone();
         assert!(!merge_table_grids(&mut first, &table(&[40, 40])));
         assert_eq!(first, before);
+    }
+
+    #[test]
+    fn successive_merges_keep_cell_text_on_the_union_grid() {
+        fn row(columns: &[i64], text: &str) -> FlowTable {
+            FlowTable {
+                columns: columns.to_vec(),
+                rows: vec![FlowRow {
+                    cells: columns
+                        .iter()
+                        .map(|_| FlowCell {
+                            span: 1,
+                            blocks: vec![Block::Paragraph(ibis_doc_model::FlowParagraph {
+                                runs: vec![FlowRun::new(
+                                    FlowRunKind::Text(text.into()),
+                                    FlowRunStyle::default(),
+                                )],
+                                ..ibis_doc_model::FlowParagraph::default()
+                            })],
+                            ..FlowCell::default()
+                        })
+                        .collect(),
+                    ..FlowRow::default()
+                }],
+                ..FlowTable::default()
+            }
+        }
+        let text_of = |table: &FlowTable, row: usize, cell: usize| match &table.rows[row].cells
+            [cell]
+            .blocks[0]
+        {
+            Block::Paragraph(paragraph) => match &paragraph.runs[0].kind {
+                FlowRunKind::Text(text) => text.clone(),
+                _ => panic!("cell text"),
+            },
+            _ => panic!("cell paragraph"),
+        };
+        let mut merged = row(&[50, 50], "left");
+        assert!(merge_table_grids(&mut merged, &row(&[25, 25, 50], "right")));
+        assert!(merge_table_grids(&mut merged, &row(&[25, 75], "third")));
+        assert_eq!(merged.columns, [25, 25, 50]);
+        assert_eq!(merged.rows.len(), 3);
+        assert_eq!(text_of(&merged, 0, 0), "left");
+        assert_eq!(text_of(&merged, 0, 1), "left");
+        assert_eq!(text_of(&merged, 1, 2), "right");
+        assert_eq!(text_of(&merged, 2, 0), "third");
+        assert_eq!(text_of(&merged, 2, 1), "third");
+        assert_eq!(
+            merged.rows[0]
+                .cells
+                .iter()
+                .map(|cell| cell.span)
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert_eq!(
+            merged.rows[1]
+                .cells
+                .iter()
+                .map(|cell| cell.span)
+                .collect::<Vec<_>>(),
+            [1, 1, 1]
+        );
+        assert_eq!(
+            merged.rows[2]
+                .cells
+                .iter()
+                .map(|cell| cell.span)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let before = merged.clone();
+        assert!(!merge_table_grids(&mut merged, &row(&[40, 40], "rejected")));
+        assert_eq!(merged, before);
     }
 
     #[test]
