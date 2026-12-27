@@ -42,7 +42,7 @@ pub struct CityGmlReport {
 
 /// バイト列が CityGML / PLATEAU GML かどうかを判定する。
 pub fn is_citygml(data: &[u8]) -> bool {
-    if sorane_gov_xml::formats::plateau_citygml::is_plateau_citygml_xml(data) {
+    if sorane_xml::formats::plateau_citygml::is_plateau_citygml_xml(data) {
         return true;
     }
     let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
@@ -108,12 +108,12 @@ fn inspect_with_selection(
     selected_id: Option<&str>,
     include_footprints: bool,
 ) -> Result<CityGmlReport, Error> {
-    let options = sorane_gov_xml::XmlParseOptions::new(
+    let options = sorane_xml::XmlParseOptions::new(
         96 * 1024 * 1024,
         crate::format_util::DEFAULT_MAX_XML_NODES,
     )
-    .with_doctype_policy(sorane_gov_xml::DoctypePolicy::RejectAll);
-    let model = sorane_gov_xml::parse_plateau_citygml_with_options(data, options)
+    .with_doctype_policy(sorane_xml::DoctypePolicy::RejectAll);
+    let model = sorane_xml::parse_plateau_citygml_with_options(data, options)
         .map_err(|e| Error::new(format!("CityGML XML error: {e}")))?;
 
     let header = String::from_utf8_lossy(&data[..data.len().min(8192)]);

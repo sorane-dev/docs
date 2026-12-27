@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use sorane_gov_xml::GovDocument;
+use sorane_xml::GovDocument;
 
 use crate::format_util::{SvgCanvas, escape_xml};
 use crate::{Error, Opened};
@@ -17,14 +17,57 @@ const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 pub fn is_egov_xml(data: &[u8]) -> bool {
     !data.is_empty()
         && data.len() <= MAX_XML_BYTES
-        && sorane_gov_xml::formats::egov::is_egov_xml(data)
+        && sorane_xml::formats::egov::is_egov_xml(data)
 }
 
-/// Returns `true` if `data` is an e-Gov official document ZIP (`XML + XSL` or e-Gov XML package).
+/// Returns `true` if `data` is an e-Gov official document ZIP (`XML + XSL`, `kousei*.xml`,
+/// `<DOC>` issued cover XML, or non-excluded ZIP carrying known official XML/XTX payloads).
 pub fn is_egov_zip(data: &[u8]) -> bool {
     data.starts_with(b"PK\x03\x04")
         && data.len() <= MAX_ARCHIVE_BYTES
-        && sorane_gov_xml::formats::egov::is_egov_zip(data)
+        && sorane_xml::is_egov_zip(data)
+}
+
+/// Returns `true` if `data` is a non-excluded ZIP archive containing at least one
+/// inspectable XML payload (matching `soraneMark`'s public-document viewer scope).
+/// Intended as a low-priority fallback after all specialist ZIP formats.
+pub fn is_official_xml_package_zip(data: &[u8]) -> bool {
+    data.starts_with(b"PK\x03\x04")
+        && data.len() <= MAX_ARCHIVE_BYTES
+        && sorane_xml::is_official_xml_package_zip(data)
+}
+
+/// Fallback preview handler for non-OPC XML document ZIPs, delegating classification
+/// to `sorane_xml::classify_zip_package` and surfacing size/unsupported ZIP errors
+/// explicitly instead of falling through to the OPC `[Content_Types].xml` error.
+pub fn preview_official_xml_package_zip(
+    data: &[u8],
+) -> Result<Option<(String, Option<String>)>, Error> {
+    if !data.starts_with(b"PK\x03\x04") {
+        return Ok(None);
+    }
+    match sorane_xml::classify_zip_package(data) {
+        Ok(kind) if kind.is_xml_package() => Ok(Some((to_markdown(data)?, to_svg(data).ok()))),
+        Ok(_) => Ok(None),
+        Err(err) => {
+            if matches!(
+                err,
+                sorane_xml::GovXmlError::SizeLimit(_) | sorane_xml::GovXmlError::Unsupported(_)
+            ) && let Ok(archive) = crate::zip::Archive::new(data)
+            {
+                let has_xml_or_zip = archive.names().iter().any(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.ends_with(".xml")
+                        || lower.ends_with(".xtx")
+                        || lower.ends_with(".zip")
+                });
+                if has_xml_or_zip {
+                    return Err(Error::new(err.to_string()));
+                }
+            }
+            Ok(None)
+        }
+    }
 }
 
 fn inspect_egov(data: &[u8]) -> Result<(GovDocument, bool), Error> {
@@ -33,14 +76,14 @@ fn inspect_egov(data: &[u8]) -> Result<(GovDocument, bool), Error> {
         if data.len() > MAX_ARCHIVE_BYTES {
             return Err(Error::new("e-Gov ZIP archive exceeds maximum allowed size"));
         }
-        let doc = sorane_gov_xml::formats::egov::inspect_zip(data)
+        let doc = sorane_xml::formats::egov::inspect_zip(data)
             .map_err(|e| Error::new(e.to_string()))?;
         Ok((doc, true))
     } else {
         if data.len() > MAX_XML_BYTES {
             return Err(Error::new("e-Gov XML document exceeds maximum allowed size"));
         }
-        let doc = sorane_gov_xml::formats::egov::inspect_xml(data)
+        let doc = sorane_xml::formats::egov::inspect_xml(data)
             .map_err(|e| Error::new(e.to_string()))?;
         Ok((doc, false))
     }
@@ -375,5 +418,107 @@ mod tests {
         assert!(svg.contains("日本年金機構"));
         assert!(svg.contains("2026120100009999"));
         assert!(svg.contains("そらね株式会社"));
+    }
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        for (name, body) in entries {
+            writer
+                .add(name, ibis_ooxml::zip::EntryMeta::new(), body)
+                .unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn opens_xsl_less_egov_issued_application_and_nested_zips() {
+        let doc_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<DOC>
+  <DATA><Notice>Issued Record</Notice></DATA>
+  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>
+</DOC>"#;
+        let issued_zip = make_zip(&[("issued.xml", doc_xml), ("attach.pdf", b"%PDF-1.4\n")]);
+        assert!(is_egov_zip(&issued_zip));
+        assert!(crate::format_registry::is_extractable_zip(&issued_zip));
+        let opened = crate::open(issued_zip.clone()).expect("open issued e-Gov ZIP");
+        assert!(opened.source.is_format_preview());
+        let extracted = crate::extract::extract_to_markdown(Some("zip"), &issued_zip).unwrap();
+        assert_eq!(extracted.format, "egov-zip");
+        assert!(extracted.markdown.contains("issued.xml"));
+
+        let kousei_xml = br#"<?xml version="1.0" encoding="UTF-8"?><DATA><Item>1</Item></DATA>"#;
+        let app_zip = make_zip(&[("kousei.xml", kousei_xml), ("form.pdf", b"%PDF-1.4\n")]);
+        assert!(is_egov_zip(&app_zip));
+        assert!(crate::open(app_zip).is_ok());
+
+        let kousei_ts_zip = make_zip(&[("kousei20261225010203004.xml", kousei_xml)]);
+        assert!(is_egov_zip(&kousei_ts_zip));
+
+        let nested_zip = make_zip(&[("inner/issued.zip", &issued_zip)]);
+        assert!(is_egov_zip(&nested_zip));
+        assert!(crate::open(nested_zip).is_ok());
+    }
+
+    #[test]
+    fn opens_etax_xtx_myna_medical_and_generic_xml_zips_without_xsl() {
+        let xtx = br#"<?xml version="1.0" encoding="UTF-8"?>
+<DATA xmlns="http://xml.e-tax.nta.go.jp/XSD/shotoku">
+  <IT><ZEIMUSHO>Test Tax Office</ZEIMUSHO></IT>
+</DATA>"#;
+        let etax_zip = make_zip(&[("return.xtx", xtx)]);
+        assert!(is_egov_zip(&etax_zip));
+        assert!(crate::open(etax_zip).is_ok());
+
+        let medical = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<医療費通知><受診年月>2026-01</受診年月><医療機関等名称>テスト診療所</医療機関等名称></医療費通知>"
+            .as_bytes();
+        let myna_med_zip = make_zip(&[("medical.xml", medical)]);
+        assert!(is_egov_zip(&myna_med_zip));
+        assert!(crate::open(myna_med_zip).is_ok());
+
+        let generic = br#"<?xml version="1.0" encoding="UTF-8"?><Notice><Item>1</Item></Notice>"#;
+        let generic_zip = make_zip(&[("notice.xml", generic)]);
+        assert!(!is_egov_zip(&generic_zip));
+        assert!(is_official_xml_package_zip(&generic_zip));
+        assert!(crate::format_registry::is_extractable_zip(&generic_zip));
+        let opened = crate::open(generic_zip.clone()).expect("open generic XML ZIP");
+        assert!(opened.source.is_format_preview());
+        let extracted = crate::extract::extract_to_markdown(Some("zip"), &generic_zip).unwrap();
+        assert_eq!(extracted.format, "official-xml-zip");
+        assert!(extracted.markdown.contains("notice.xml"));
+    }
+
+    #[test]
+    fn excludes_ooxml_broken_ooxml_odf_and_preserves_specialist_zip_routing() {
+        let docx = crate::blank_file(crate::Kind::Document).unwrap();
+        assert!(!is_egov_zip(&docx));
+        assert!(!is_official_xml_package_zip(&docx));
+        let opened = crate::open(docx).expect("open blank docx");
+        assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Document);
+        assert!(!opened.source.is_format_preview());
+
+        let broken_docx = make_zip(&[
+            ("_rels/.rels", br#"<Relationships/>"#),
+            ("word/document.xml", br#"<w:document/>"#),
+        ]);
+        assert!(!is_egov_zip(&broken_docx));
+        assert!(!is_official_xml_package_zip(&broken_docx));
+        let err = crate::open(broken_docx).err().expect("broken docx must fail");
+        assert!(err.to_string().contains("[Content_Types].xml"), "{err}");
+
+        let odf_like = make_zip(&[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            ("content.xml", br#"<?xml version="1.0"?><office:document-content/>"#),
+        ]);
+        assert!(!is_egov_zip(&odf_like));
+        assert!(!is_official_xml_package_zip(&odf_like));
+
+        let kenshin = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<ClinicalDocument xmlns=\"urn:hl7-org:v3\"><title>特定健康診査結果</title></ClinicalDocument>"
+            .as_bytes();
+        let kenshin_zip = make_zip(&[("DATA/ix08_001.xml", kenshin)]);
+        assert!(!is_egov_zip(&kenshin_zip));
+        let extracted = crate::extract::extract_to_markdown(Some("zip"), &kenshin_zip).unwrap();
+        assert_eq!(extracted.format, "myna-zip");
     }
 }

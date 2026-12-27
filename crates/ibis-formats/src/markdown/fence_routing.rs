@@ -9,10 +9,10 @@
 //!    PlantUML, raw SVG, link cards, browser mockups, ASCII art, BPMN, policy/spec/standards
 //!    tables, CSV/TSV, and editable PPTX visual AutoShapes).
 //! 2. `sorane-mark` built-in fences discovered dynamically via `sorane_mark::fence_capabilities`.
-//! 3. Extension `FenceRenderer` packs (such as `sorane-gov-xml`'s `FormatRegistry`).
+//! 3. Extension `FenceRenderer` packs (such as `sorane-xml`'s `FormatRegistry`).
 //!
 //! Adding a new built-in fence in `sorane-mark` or a new official XML format in
-//! `sorane-gov-xml` requires no changes here: capability queries route it automatically across
+//! `sorane-xml` requires no changes here: capability queries route it automatically across
 //! DOCX import, PPTX slides, HTML export, and the CommonMark round-trip guard (`guard.rs`).
 
 use sorane_mark::{FenceDocumentMode, FenceOutputKind};
@@ -252,7 +252,7 @@ pub(super) fn classify_fence(info: &str, target: MarkdownTarget) -> FenceRoute {
     FenceRoute::OrdinaryCode
 }
 
-/// Returns `true` when `info` names any `soraneDocs`-native, `sorane-mark`, or `sorane-gov-xml`
+/// Returns `true` when `info` names any `soraneDocs`-native, `sorane-mark`, or `sorane-xml`
 /// dialect fence (used by `guard.rs` so the CommonMark round-trip guard leaves dialect fences
 /// to the reader).
 ///

@@ -9,13 +9,13 @@ use crate::{Error, Opened};
 pub fn is_jma_xml(data: &[u8]) -> bool {
     !data.is_empty()
         && data.len() <= DEFAULT_MAX_XML_BYTES
-        && sorane_gov_xml::formats::jma::is_jma_xml(data)
+        && sorane_xml::formats::jma::is_jma_xml(data)
 }
 
 pub fn is_public_commons_xml(data: &[u8]) -> bool {
     !data.is_empty()
         && data.len() <= DEFAULT_MAX_XML_BYTES
-        && sorane_gov_xml::formats::jma::is_l_alert_xml(data)
+        && sorane_xml::formats::jma::is_l_alert_xml(data)
 }
 
 pub fn is_jma_or_commons(data: &[u8]) -> bool {
@@ -26,7 +26,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if !is_jma_or_commons(data) {
         return Err(Error::new("Not a JMA or Public Commons XML document"));
     }
-    let doc = sorane_gov_xml::formats::jma::inspect(data)
+    let doc = sorane_xml::formats::jma::inspect(data)
         .map_err(|e| Error::new(e.to_string()))?;
     Ok(doc.to_markdown())
 }

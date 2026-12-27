@@ -111,7 +111,7 @@ impl BaseEditor {
     }
 
     /// Remember raw bytes for a signed official XML / e-Gov ZIP / e-Tax document so the DigitalSignature InfoBar
-    /// and offline verification dialog (`sorane-gov-xml` 0.8.0) are enabled identically to PDF/OOXML.
+    /// and offline verification dialog (`sorane-xml` 0.8.0) are enabled identically to PDF/OOXML.
     pub(crate) fn note_official_xml_signatures(&mut self, bytes: std::sync::Arc<Vec<u8>>) {
         self.signature.present = true;
         self.signature.malformed = false;
@@ -193,7 +193,7 @@ impl BaseEditor {
     pub fn show_signature_report(&mut self, cx: &mut Context<Self>) {
         let now_secs = (crate::clock::unix_millis() / 1000).max(1);
 
-        // 1. Signed official XML / e-Gov ZIP / e-Tax document verified via sorane-gov-xml 0.8.0.
+        // 1. Signed official XML / e-Gov ZIP / e-Tax document verified via sorane-xml 0.8.0.
         if let Some(bytes) = self.signature.official_xml_bytes.clone() {
             let policy = self.signature.offline_trust.clone();
             let message = match ibis_formats::xml_signature::verify_official_document_signatures(

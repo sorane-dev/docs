@@ -204,7 +204,7 @@ fn render_docbook(doc: &Document<'_>) -> Result<String, Error> {
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if is_jats_xml(data) {
-        let mut doc = sorane_gov_xml::formats::publishing_xml::inspect_academic(data)
+        let mut doc = sorane_xml::formats::publishing_xml::inspect_academic(data)
             .map_err(|e| Error::new(e.to_string()))?;
         if !doc.title.contains("JATS XML") {
             doc.title = format!("{} (JATS XML)", doc.title);
@@ -212,7 +212,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         return Ok(doc.to_markdown());
     }
     if is_tei_xml(data) {
-        let doc = sorane_gov_xml::formats::publishing_xml::inspect_academic(data)
+        let doc = sorane_xml::formats::publishing_xml::inspect_academic(data)
             .map_err(|e| Error::new(e.to_string()))?;
         return Ok(doc.to_markdown());
     }
