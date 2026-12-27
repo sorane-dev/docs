@@ -2050,7 +2050,11 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             // The control characters (U+0000, U+0009, U+000D ...): a CFF font (Yu Gothic, Hiragino) maps them to the space's glyph as well, and the smallest code won, so a space was copied as U+0000 (GitHub issue #363).
             0x0000..=0x001F | 0x007F..=0x009F => 4,
             0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => 3,
-            0xE000..=0xF8FF => 3,
+            // BMP and Supplementary Private Use Areas (Planes 15–16): in Bunsen/IPAmj OTC Face 0,
+            // MJ backward-compatibility PUP codepoints (U+101000..=U+104295) share glyphs with
+            // standard kanji and cmap format 14 IVS sequences; penalizing PUA lets standard Unicode
+            // and IVS win in PDF /ToUnicode while PUP-only GJ/combining glyphs still keep theirs.
+            0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD => 3,
             // Kangxi radicals and the radicals supplement (⼤ for 大, ⻄ for 西:
             // a Japanese font maps them to the ideograph's glyph), and the
             // compatibility ideographs.
@@ -2461,6 +2465,345 @@ mod turn_tests {
         // krilla computes StemV = 10 + 0.244 * (weight - 50): 400 -> 95.4, 700 -> 168.6.
         assert!(pdf_text.contains("/StemV 168.6"), "T27: embedded Bold variable font must emit Bold /StemV 168.6");
         assert!(pdf_text.contains("/StemV 95.4"), "T27: embedded Regular variable font must keep Regular /StemV 95.4");
+    }
+
+    /// Phase 3 regression: a single 2-face variable `.otc` (`ttcf`) containing Face 0 (MJ + IVS +
+    /// MJ backward-compat PUP + combining PUP) and Face 1 (GJ PUP) must:
+    /// 1. map Face 0's IVS glyph to `<base><IVS>` (not the shared Plane-16 MJ PUP codepoint) while
+    ///    preserving PUP codepoints for PUP-only glyphs in both Face 0 and Face 1;
+    /// 2. embed both faces from the single OTC buffer at both Regular (`wght=400`) and Bold
+    ///    (`wght=700`) with matching `/StemV` descriptors; and
+    /// 3. round-trip text extraction via `ibis_pdf` recovering standard kanji, IVS, combining PUP,
+    ///    and GJ PUP cleanly.
+    #[test]
+    fn bunsen_otc_dual_face_variable_weight_and_tounicode_pdf_export() {
+        use krilla::text::KrillaGlyph;
+
+        fn sfnt_checksum(data: &[u8]) -> u32 {
+            let mut sum = 0u32;
+            for chunk in data.chunks(4) {
+                let mut b = [0u8; 4];
+                b[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(b));
+            }
+            sum
+        }
+
+        fn build_name(family: &str, ps_name: &str) -> Vec<u8> {
+            let entries: &[(u16, &str)] = &[
+                (1, family),
+                (2, "Regular"),
+                (4, &format!("{family} Regular")),
+                (6, ps_name),
+                (16, family),
+                (17, "Regular"),
+            ];
+            let mut strings = Vec::new();
+            let mut records = Vec::new();
+            for &(name_id, text) in entries {
+                let encoded: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+                let offset = strings.len() as u16;
+                let len = encoded.len() as u16;
+                strings.extend_from_slice(&encoded);
+                records.extend_from_slice(&3u16.to_be_bytes());
+                records.extend_from_slice(&1u16.to_be_bytes());
+                records.extend_from_slice(&0x0409u16.to_be_bytes());
+                records.extend_from_slice(&name_id.to_be_bytes());
+                records.extend_from_slice(&len.to_be_bytes());
+                records.extend_from_slice(&offset.to_be_bytes());
+            }
+            let storage_offset = (6 + records.len()) as u16;
+            let mut out = Vec::new();
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+            out.extend_from_slice(&storage_offset.to_be_bytes());
+            out.extend_from_slice(&records);
+            out.extend_from_slice(&strings);
+            out
+        }
+
+        fn build_cmap(mappings: &[(u32, u32)], ivs: Option<(u32, u32, u16)>) -> Vec<u8> {
+            let mut sorted = mappings.to_vec();
+            sorted.sort_by_key(|&(cp, _)| cp);
+            let mut fmt12 = Vec::new();
+            let fmt12_len = (16 + sorted.len() * 12) as u32;
+            fmt12.extend_from_slice(&12u16.to_be_bytes());
+            fmt12.extend_from_slice(&0u16.to_be_bytes());
+            fmt12.extend_from_slice(&fmt12_len.to_be_bytes());
+            fmt12.extend_from_slice(&0u32.to_be_bytes());
+            fmt12.extend_from_slice(&(sorted.len() as u32).to_be_bytes());
+            for &(cp, gid) in &sorted {
+                fmt12.extend_from_slice(&cp.to_be_bytes());
+                fmt12.extend_from_slice(&cp.to_be_bytes());
+                fmt12.extend_from_slice(&gid.to_be_bytes());
+            }
+
+            let mut subtables: Vec<(u16, u16, Vec<u8>)> = vec![(3, 10, fmt12)];
+            if let Some((base, selector, gid)) = ivs {
+                let mut fmt14 = Vec::new();
+                fmt14.extend_from_slice(&14u16.to_be_bytes());
+                fmt14.extend_from_slice(&30u32.to_be_bytes()); // length
+                fmt14.extend_from_slice(&1u32.to_be_bytes()); // numVarSelectorRecords
+                fmt14.extend_from_slice(&[(selector >> 16) as u8, (selector >> 8) as u8, selector as u8]);
+                fmt14.extend_from_slice(&0u32.to_be_bytes()); // defaultUVSOffset
+                fmt14.extend_from_slice(&21u32.to_be_bytes()); // nonDefaultUVSOffset
+                fmt14.extend_from_slice(&1u32.to_be_bytes()); // numUVSMappings
+                fmt14.extend_from_slice(&[(base >> 16) as u8, (base >> 8) as u8, base as u8]);
+                fmt14.extend_from_slice(&gid.to_be_bytes());
+                subtables.insert(0, (0, 5, fmt14));
+            }
+
+            let header_len = 4 + subtables.len() * 8;
+            let mut out = Vec::new();
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&(subtables.len() as u16).to_be_bytes());
+            let mut offset = header_len as u32;
+            for (platform, encoding, data) in &subtables {
+                out.extend_from_slice(&platform.to_be_bytes());
+                out.extend_from_slice(&encoding.to_be_bytes());
+                out.extend_from_slice(&offset.to_be_bytes());
+                offset += data.len() as u32;
+            }
+            for (_, _, data) in subtables {
+                out.extend_from_slice(&data);
+            }
+            out
+        }
+
+        fn build_fvar_wght(min: i32, default: i32, max: i32) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&1u16.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&16u16.to_be_bytes());
+            out.extend_from_slice(&2u16.to_be_bytes());
+            out.extend_from_slice(&1u16.to_be_bytes());
+            out.extend_from_slice(&20u16.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(b"wght");
+            out.extend_from_slice(&(min << 16).to_be_bytes());
+            out.extend_from_slice(&(default << 16).to_be_bytes());
+            out.extend_from_slice(&(max << 16).to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&256u16.to_be_bytes());
+            out
+        }
+
+        fn build_simple_square_glyph() -> Vec<u8> {
+            let mut g = Vec::new();
+            g.extend_from_slice(&1i16.to_be_bytes()); // numberOfContours
+            g.extend_from_slice(&0i16.to_be_bytes()); // xMin
+            g.extend_from_slice(&0i16.to_be_bytes()); // yMin
+            g.extend_from_slice(&500i16.to_be_bytes()); // xMax
+            g.extend_from_slice(&500i16.to_be_bytes()); // yMax
+            g.extend_from_slice(&3u16.to_be_bytes()); // endPtsOfContours[0] = 3
+            g.extend_from_slice(&0u16.to_be_bytes()); // instructionLength
+            g.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]); // flags: on-curve, 16-bit signed dx/dy
+            for dx in [0i16, 500, 0, -500] {
+                g.extend_from_slice(&dx.to_be_bytes());
+            }
+            for dy in [0i16, 0, 500, 0] {
+                g.extend_from_slice(&dy.to_be_bytes());
+            }
+            while g.len() % 4 != 0 {
+                g.push(0);
+            }
+            g
+        }
+
+        fn make_face(family: &str, ps_name: &str, num_glyphs: u16, mappings: &[(u32, u32)], ivs: Option<(u32, u32, u16)>) -> Vec<u8> {
+            let mut head = vec![0u8; 54];
+            head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+            head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+            head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+            head[40..42].copy_from_slice(&500i16.to_be_bytes()); // xMax
+            head[42..44].copy_from_slice(&500i16.to_be_bytes()); // yMax
+            // indexToLocFormat = 0 (short)
+
+            let mut hhea = vec![0u8; 36];
+            hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+            hhea[4..6].copy_from_slice(&880i16.to_be_bytes());
+            hhea[6..8].copy_from_slice(&(-120i16).to_be_bytes());
+            hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+            let mut maxp = vec![0u8; 32];
+            maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+            maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+            maxp[6..8].copy_from_slice(&4u16.to_be_bytes()); // maxPoints
+            maxp[8..10].copy_from_slice(&1u16.to_be_bytes()); // maxContours
+
+            let mut os2 = vec![0u8; 96];
+            os2[0..2].copy_from_slice(&4u16.to_be_bytes());
+            os2[4..6].copy_from_slice(&400u16.to_be_bytes());
+            os2[6..8].copy_from_slice(&5u16.to_be_bytes());
+            os2[62..64].copy_from_slice(&0x0040u16.to_be_bytes());
+            os2[68..70].copy_from_slice(&880i16.to_be_bytes());
+            os2[70..72].copy_from_slice(&(-120i16).to_be_bytes());
+            os2[74..76].copy_from_slice(&880u16.to_be_bytes());
+            os2[76..78].copy_from_slice(&120u16.to_be_bytes());
+            os2[86..88].copy_from_slice(&500i16.to_be_bytes()); // sxHeight
+            os2[88..90].copy_from_slice(&700i16.to_be_bytes()); // sCapHeight
+
+            let mut hmtx = Vec::new();
+            for _ in 0..num_glyphs {
+                hmtx.extend_from_slice(&1000u16.to_be_bytes());
+                hmtx.extend_from_slice(&0i16.to_be_bytes());
+            }
+
+            let square = build_simple_square_glyph();
+            let mut glyf = Vec::new();
+            let mut loca = Vec::new();
+            for _ in 0..num_glyphs {
+                loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+                glyf.extend_from_slice(&square);
+            }
+            loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+
+            let mut post = vec![0u8; 32];
+            post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+            let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+                (*b"OS/2", os2),
+                (*b"cmap", build_cmap(mappings, ivs)),
+                (*b"fvar", build_fvar_wght(300, 400, 700)),
+                (*b"glyf", glyf),
+                (*b"head", head),
+                (*b"hhea", hhea),
+                (*b"hmtx", hmtx),
+                (*b"loca", loca),
+                (*b"maxp", maxp),
+                (*b"name", build_name(family, ps_name)),
+                (*b"post", post),
+            ];
+            tables.sort_by_key(|(tag, _)| *tag);
+
+            let num_tables = tables.len() as u16;
+            let mut out = Vec::new();
+            out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            out.extend_from_slice(&num_tables.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+
+            let mut offset = 12 + tables.len() * 16;
+            let mut body = Vec::new();
+            for (tag, data) in &tables {
+                out.extend_from_slice(tag);
+                out.extend_from_slice(&sfnt_checksum(data).to_be_bytes());
+                out.extend_from_slice(&(offset as u32).to_be_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                body.extend_from_slice(data);
+                while body.len() % 4 != 0 {
+                    body.push(0);
+                }
+                offset = 12 + tables.len() * 16 + body.len();
+            }
+            out.extend_from_slice(&body);
+            out
+        }
+
+        fn pack_otc(faces: &[Vec<u8>]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"ttcf");
+            out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            out.extend_from_slice(&(faces.len() as u32).to_be_bytes());
+            let mut cursor = 12 + faces.len() * 4;
+            let mut offsets = Vec::with_capacity(faces.len());
+            for face in faces {
+                offsets.push(cursor as u32);
+                cursor += face.len();
+                cursor = cursor.div_ceil(4) * 4;
+            }
+            for off in &offsets {
+                out.extend_from_slice(&off.to_be_bytes());
+            }
+            for (face, &base) in faces.iter().zip(&offsets) {
+                let mut patched = face.clone();
+                let num_tables = u16::from_be_bytes([patched[4], patched[5]]) as usize;
+                for t in 0..num_tables {
+                    let pos = 12 + t * 16 + 8;
+                    let old = u32::from_be_bytes(patched[pos..pos + 4].try_into().unwrap());
+                    patched[pos..pos + 4].copy_from_slice(&(old + base).to_be_bytes());
+                }
+                out.extend_from_slice(&patched);
+                while out.len() % 4 != 0 {
+                    out.push(0);
+                }
+            }
+            out
+        }
+
+        // Face 0 (MJ): gid 1 = 葛 (U+845B), gid 2 = IVS 葛+U+E0100 AND MJ PUP U+101000, gid 3 = combining PUP U+10022A.
+        let mj = make_face(
+            "Bunsen Test",
+            "BunsenTest-Regular",
+            4,
+            &[(0x845B, 1), (0x101000, 2), (0x10022A, 3)],
+            Some((0x845B, 0xE0100, 2)),
+        );
+        // Face 1 (GJ): gid 1 = GJ PUP U+100000.
+        let gj = make_face("Bunsen Test GJ Face", "BunsenTestGJFace-Regular", 2, &[(0x100000, 1)], None);
+        let otc = Arc::new(pack_otc(&[mj, gj]));
+
+        // 1. Verify ToUnicode character resolution from the single OTC buffer.
+        let mj_chars = glyph_characters(&otc, 0);
+        assert_eq!(mj_chars.get(&1).map(String::as_str), Some("\u{845B}"));
+        assert_eq!(
+            mj_chars.get(&2).map(String::as_str),
+            Some("\u{845B}\u{E0100}"),
+            "cmap format 14 IVS must beat shared Plane-16 MJ backward-compat PUP"
+        );
+        assert_eq!(
+            mj_chars.get(&3).map(String::as_str),
+            Some("\u{10022A}"),
+            "PUP-only combining glyph must preserve its Plane-16 codepoint"
+        );
+        let gj_chars = glyph_characters(&otc, 1);
+        assert_eq!(gj_chars.get(&1).map(String::as_str), Some("\u{100000}"));
+
+        // 2. Build PDF fonts from the SAME OTC buffer at index 0 & 1 for both Regular (400) and Bold (700).
+        let mj_reg = build_pdf_font(FontBytes::Shared(otc.clone()), 0, None, (false, false), &vec![(*b"wght", 400.0)]).expect("MJ regular");
+        let gj_reg = build_pdf_font(FontBytes::Shared(otc.clone()), 1, None, (false, false), &vec![(*b"wght", 400.0)]).expect("GJ regular");
+        let mj_bold = build_pdf_font(FontBytes::Shared(otc.clone()), 0, None, (false, false), &vec![(*b"wght", 700.0)]).expect("MJ bold");
+        let gj_bold = build_pdf_font(FontBytes::Shared(otc.clone()), 1, None, (false, false), &vec![(*b"wght", 700.0)]).expect("GJ bold");
+
+        // 3. Emit a real PDF drawing MJ plain, MJ IVS, MJ combining PUP, and GJ PUP in both Regular and Bold.
+        let mut doc = Document::new();
+        let mut page = doc.start_page_with(PageSettings::from_wh(400.0, 200.0).unwrap());
+        let mut surface = page.surface();
+        let draws: &[(&PdfFont, u32, f32, f32)] = &[
+            (&mj_reg, 1, 20.0, 40.0),
+            (&mj_reg, 2, 40.0, 40.0),
+            (&mj_reg, 3, 60.0, 40.0),
+            (&gj_reg, 1, 80.0, 40.0),
+            (&mj_bold, 2, 20.0, 80.0),
+            (&gj_bold, 1, 40.0, 80.0),
+        ];
+        for &(pf, gid, x, y) in draws {
+            let text = pf.characters.get(&gid).map(String::as_str).unwrap_or("");
+            let g = KrillaGlyph::new(krilla::text::GlyphId::new(gid), pf.advances[gid as usize], 0.0, 0.0, 0.0, 0..text.len(), None);
+            surface.draw_glyphs(krilla::geom::Point::from_xy(x, y), &[g], pf.font.clone(), text, 16.0, false);
+        }
+        surface.finish();
+        page.finish();
+        let pdf_bytes = doc.finish().expect("finish Bunsen OTC PDF");
+        let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_lossy.contains("/StemV 95.4"), "expected Regular /StemV 95.4 in OTC PDF");
+        assert!(pdf_lossy.contains("/StemV 168.6"), "expected Bold /StemV 168.6 in OTC PDF");
+
+        // 4. Extract text from the emitted PDF via ibis_pdf and confirm exact round-trip of IVS + PUP.
+        let mut container = ibis_pdf::PdfContainer::from_bytes(pdf_bytes).expect("parse emitted PDF");
+        let extracted = ibis_pdf::interpret::interpret_page_scene(&mut container, 0)
+            .expect("interpret page 0")
+            .text_index
+            .plain_text();
+        assert!(extracted.contains("\u{845B}\u{E0100}"), "expected IVS in extracted PDF text, got {extracted:?}");
+        assert!(extracted.contains('\u{10022A}'), "expected combining PUP in extracted PDF text, got {extracted:?}");
+        assert!(extracted.contains('\u{100000}'), "expected GJ PUP in extracted PDF text, got {extracted:?}");
+        assert!(
+            !extracted.contains('\u{101000}'),
+            "MJ backward-compat PUP must not leak into extracted PDF text when IVS exists: {extracted:?}"
+        );
     }
 }
 
