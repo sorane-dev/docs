@@ -49,6 +49,19 @@ pub(crate) const SAME_TYPEFACE_NAMES: &[(&str, &str)] = &[
     ("ＭＳ ゴシック", "MS Gothic"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
     ("ＭＳ Ｐ明朝", "MS PMincho"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
     ("ＭＳ 明朝", "MS Mincho"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    // Bunsen Mincho / Gothic (sorane-dev/moji) OTC editions: Japanese and English names in the `name` table.
+    ("文選明朝", "Bunsen Mincho"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選明朝 GJ面", "Bunsen Mincho GJ Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選明朝 画面版", "Bunsen Mincho Screen"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選明朝 画面版 GJ面", "Bunsen Mincho Screen GJ Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選ゴシック", "Bunsen Gothic"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選ゴシック GJ面", "Bunsen Gothic GJ Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選KAGE明朝", "Bunsen KAGE Mincho"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選KAGE明朝 GJ面", "Bunsen KAGE Mincho GJ Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選KAGE明朝 EX面", "Bunsen KAGE Mincho EX Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選KAGEゴシック", "Bunsen KAGE Gothic"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選KAGEゴシック GJ面", "Bunsen KAGE Gothic GJ Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
+    ("文選KAGEゴシック EX面", "Bunsen KAGE Gothic EX Face"), // i18n-ok（フォント名の対応表（ファイルに保存されるフォント名）。font_label の対）
 ];
 
 /// Typefaces of another design that stand in for a typeface the PC lacks (Carlito for Calibri, the Liberation fonts for Arial and Times New Roman, Windows'
@@ -288,6 +301,13 @@ fn find_installed_face(
     use_system_index: bool,
 ) -> Option<(SharedString, Option<(FontWeight, bool)>)> {
     if let Some(idx) = extra_index
+        && let Some((cands, weight, italic)) = idx.lookup_candidates(q)
+        && let Some(family) = resolve_direct_in(cands, installed)
+    {
+        return Some((family, Some((FontWeight(f32::from(weight)), italic))));
+    }
+    if use_system_index
+        && let Some(idx) = crate::shape_view::late_opentype_index()
         && let Some((cands, weight, italic)) = idx.lookup_candidates(q)
         && let Some(family) = resolve_direct_in(cands, installed)
     {

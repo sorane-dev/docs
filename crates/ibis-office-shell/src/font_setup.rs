@@ -38,7 +38,7 @@ const SKIP_PREFIX: &str = "font-setup.skip.";
 /// | `id` | the font's folder name (on Pages and here); `[A-Za-z0-9._-]`; default: the file's name without its extension, lower case |
 /// | `name_en` | the family name in English (required) |
 /// | `name_ja` | the name in Japanese (default `name_en`) |
-/// | `file` | the font file's name (`.ttf`, `.otf` or `.ttc`; required) |
+/// | `file` | the font file's name (`.ttf`, `.otf`, `.ttc` or `.otc`; required) |
 /// | `size` | the file's size in bytes (the download is checked against it) |
 /// | `url` | the font file's address (required; https) |
 /// | `license` | the licence's name, as shown (`SIL OFL 1.1`) |
@@ -252,7 +252,7 @@ pub fn parse_list_at(text: &str, base: Option<&str>) -> Vec<FontEntry> {
         };
         let extension = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
         let extension_ok = match kind {
-            EntryKind::Font => matches!(extension.as_str(), "ttf" | "otf" | "ttc"),
+            EntryKind::Font => matches!(extension.as_str(), "ttf" | "otf" | "ttc" | "otc"),
             // The dictionary is the one file the app reads (`ibis_office_base::app_data::VARIANT_DICTIONARY_FILE`).
             EntryKind::Dictionary => file == ibis_office_base::app_data::VARIANT_DICTIONARY_FILE,
         };
@@ -1588,6 +1588,21 @@ mod tests {
             assert!(is_skipped("t-list-skip.ttf"));
             set_skipped("t-list-skip.ttf", false);
             assert!(!is_skipped("t-list-skip.ttf"));
+        }
+
+        #[test]
+        fn parse_list_accepts_otc_font_collections() {
+            let text = concat!(
+                r#"{"id":"BunsenMincho","name_en":"Bunsen Mincho","name_ja":"文選明朝","file":"BunsenMincho-VF.otc","size":80439753,"url":"https://example.com/BunsenMincho-VF.otc","license":"IPA Font License v1.0 / SIL OFL 1.1","checked":false}"#, "\n", // i18n-ok（試験のフォント名）
+                r#"{"id":"BunsenGothic","name_en":"Bunsen Gothic","name_ja":"文選ゴシック","file":"BunsenGothic-VF.otc","size":118747580,"url":"https://example.com/BunsenGothic-VF.otc","license":"IPA Font License v1.0 / SIL OFL 1.1","checked":false}"#, "\n", // i18n-ok（試験のフォント名）
+            );
+            let entries = parse_list(text);
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].file, "BunsenMincho-VF.otc");
+            assert_eq!(entries[0].name_ja, "文選明朝"); // i18n-ok（試験のフォント名）
+            assert!(!entries[0].checked_by_default);
+            assert_eq!(entries[1].file, "BunsenGothic-VF.otc");
+            assert_eq!(entries[1].name_ja, "文選ゴシック"); // i18n-ok（試験のフォント名）
         }
     }
 }

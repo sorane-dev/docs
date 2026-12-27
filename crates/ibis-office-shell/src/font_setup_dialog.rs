@@ -604,10 +604,10 @@ impl BaseEditor {
         Some(chrome::SidebarPanel::with_footer(text("shell.font-setup.title"), body.into_any_element(), actions))
     }
 
-    /// Pick local `.ttf` / `.otf` / `.ttc` font files in the browser, persist them in IndexedDB, and register them immediately.
+    /// Pick local `.ttf` / `.otf` / `.ttc` / `.otc` font files in the browser, persist them in IndexedDB, and register them immediately.
     #[cfg(target_family = "wasm")]
     fn font_setup_upload_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pick = crate::web::pick_files(".ttf,.otf,.ttc");
+        let pick = crate::web::pick_files(".ttf,.otf,.ttc,.otc");
         cx.spawn_in(window, async move |this, cx| {
             let Ok(picked) = pick.await else { return };
             let mut added_names: Vec<String> = Vec::new();

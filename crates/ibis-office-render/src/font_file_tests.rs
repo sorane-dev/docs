@@ -173,7 +173,8 @@ fn k0068_a_replaced_font_file_keeps_the_mapping() {
     assert_eq!(again[0].as_ref(), carlito(), "a new look at the file gives the new one");
 }
 
-/// P6: a collection is split into one font file each (the text system reads the first font of a collection only), as before.
+/// P6 (macOS): CoreGraphics reads only face 0 of a collection, so `.ttc`/`.otc` is split into one font file each.
+#[cfg(target_os = "macos")]
 #[test]
 fn k0068_collection_is_still_split() {
     let folder = Folder::new("collection");
@@ -189,4 +190,27 @@ fn k0068_collection_is_still_split() {
         let face = ttf_parser::Face::parse(font, 0).expect("it parses as a font");
         assert!(face.number_of_glyphs() > 100);
     }
+}
+
+/// P6 (Linux/Windows): `CosmicTextSystem` (`fontdb`) and `DirectWrite` read all faces of a `ttcf` collection natively,
+/// so `.ttc`/`.otc` is mapped zero-copy without heap duplication.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn k0068_collection_is_mapped_zero_copy_on_non_macos() {
+    let folder = Folder::new("collection-otc");
+    let path = folder.0.join("two.otc");
+    let two = [padded_font(4 << 20), carlito().to_vec()];
+    let bytes = collection_of(&two);
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    let (fonts, big) = big_allocations_of(|| crate::shape_view::fonts_of_file(&path));
+    assert_eq!(fonts.len(), 1, "zero-copy mmap returns the collection slice directly");
+    assert!(matches!(fonts[0], std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed mmap slice");
+    assert_eq!(fonts[0].get(..4), Some(&b"ttcf"[..]));
+    assert_eq!(ttf_parser::fonts_in_collection(&fonts[0]), Some(2));
+    for idx in 0..2 {
+        let face = ttf_parser::Face::parse(&fonts[0], idx).expect("collection face parses");
+        assert!(face.number_of_glyphs() > 100);
+    }
+    assert!(big < 4 << 20, "{big} bytes of big allocations: collection was copied into the heap");
 }

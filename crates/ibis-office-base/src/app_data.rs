@@ -221,7 +221,7 @@ pub fn legacy_fonts_dir() -> Option<PathBuf> {
     (Some(&old) != fonts_dir().as_ref()).then_some(old)
 }
 
-/// The font files in [`fonts_dir`] (`.ttf`, `.otf`, `.ttc` in the folder of each font), sorted, and those of [`legacy_fonts_dir`] that are not in it yet (the migration is not done or could not
+/// The font files in [`fonts_dir`] (`.ttf`, `.otf`, `.ttc`, `.otc` in the folder of each font), sorted, and those of [`legacy_fonts_dir`] that are not in it yet (the migration is not done or could not
 /// finish: the fonts stay in use). The app gives them to its text system at start, so they are fonts of the app (a document that names one draws with it).
 #[cfg(not(target_family = "wasm"))]
 pub fn downloaded_font_files() -> Vec<PathBuf> {
@@ -247,7 +247,7 @@ fn font_files_in(root: Option<&std::path::Path>) -> Vec<PathBuf> {
         for file in inside.flatten() {
             let path = file.path();
             let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc")) {
+            if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
                 files.push(path);
             }
         }
@@ -307,7 +307,7 @@ pub(crate) fn downloaded_item_licenses_in(
                     continue;
                 }
                 let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-                if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc")) {
+                if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
                     has_font = true;
                 } else if !matches!(ext.as_deref(), Some("woff" | "woff2")) {
                     files.push((name, path));
@@ -520,6 +520,30 @@ mod tests {
                 ("dict-full".into(), vec!["LICENSE-Mozc.txt".into(), "NOTICE.md".into()]),
             ]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn otc_font_collections_are_discovered_with_their_licenses() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-otc-app-data");
+        let _ = std::fs::remove_dir_all(&root);
+        let fonts = root.join("fonts");
+        std::fs::create_dir_all(fonts.join("bunsen-mincho")).unwrap();
+        let otc = fonts.join("bunsen-mincho/BunsenMincho-VF.otc");
+        std::fs::write(&otc, b"ttcf").unwrap();
+        std::fs::write(fonts.join("bunsen-mincho/IPA_Font_License_Agreement_v1.0.txt"), b"ipa").unwrap();
+        std::fs::write(fonts.join("bunsen-mincho/OFL.txt"), b"ofl").unwrap();
+
+        let discovered = font_files_in(Some(&fonts));
+        assert_eq!(discovered, vec![otc]);
+
+        let licenses = downloaded_item_licenses_in(Some(&fonts), None, None);
+        assert_eq!(licenses.len(), 1);
+        assert_eq!(licenses[0].id, "bunsen-mincho");
+        let names: Vec<&str> = licenses[0].files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["IPA_Font_License_Agreement_v1.0.txt", "OFL.txt"]);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -18,10 +18,27 @@ impl PupFonts {
             administrative: Face::find(ts, GJ_FAMILIES),
         }
     }
-    fn family(&self, c: char) -> Option<SharedString> {
+    fn family(&self, ts: &TextSystem, run_family: &str, c: char) -> Option<SharedString> {
         let cp = c as u32;
         if !(0x100000..=0x10fffd).contains(&cp) {
             return None;
+        }
+        // If the run's own family belongs to a composite family (e.g. Bunsen Mincho / Gothic),
+        // keep MJ/combining PUPs on its own primary face and route missing GJ PUPs to its own
+        // matching GJ companion face so serif/sans design stays consistent.
+        let gj_candidates = ibis_office_render::composite_fonts::gj_companions_for_primary(run_family);
+        if !gj_candidates.is_empty() {
+            if let Some(primary) = Face::find(ts, &[run_family])
+                && primary.has(c)
+            {
+                return None;
+            }
+            let refs: Vec<&str> = gj_candidates.iter().map(String::as_str).collect();
+            if let Some(gj) = Face::find(ts, &refs)
+                && gj.has(c)
+            {
+                return Some(gj.family);
+            }
         }
         // The compatibility face also holds combining-sequence PUPs outside
         // the Han range. Give it priority only for entries in its actual cmap.
@@ -58,13 +75,13 @@ pub(crate) fn runs(ts: &TextSystem, text: &str, original: &[TextRun]) -> Vec<Tex
         return original.to_vec();
     }
     let fonts = PupFonts::discover_from(ts);
-    split_runs(text, original, |c| fonts.family(c))
+    split_runs(text, original, |run_family, c| fonts.family(ts, run_family, c))
 }
 
 fn split_runs(
     text: &str,
     original: &[TextRun],
-    family: impl Fn(char) -> Option<SharedString>,
+    family: impl Fn(&str, char) -> Option<SharedString>,
 ) -> Vec<TextRun> {
     let mut result: Vec<TextRun> = Vec::new();
     let mut offset: usize = 0;
@@ -83,7 +100,7 @@ fn split_runs(
             let mut next = run.clone();
             next.len = c.len_utf8();
             if !followed_by_selector {
-                if let Some(name) = family(c) {
+                if let Some(name) = family(&run.font.family, c) {
                     next.font.family = name;
                 }
             }
@@ -156,7 +173,7 @@ mod tests {
             underline: Some(Default::default()),
             ..Default::default()
         };
-        let result = split_runs(text, &[first, second], |c| match c {
+        let result = split_runs(text, &[first, second], |_, c| match c {
             '\u{101000}' => Some("compat".into()),
             '\u{10de92}' => Some("admin".into()),
             _ => None,
@@ -187,6 +204,46 @@ mod tests {
         assert_eq!(pos, text.len());
     }
     #[test]
+    fn keeps_mj_pup_on_bunsen_primary_and_routes_gj_pup_to_matching_style() {
+        let text = "漢\u{101000}\u{10de92}漢\u{101000}\u{10de92}";
+        let mincho = TextRun {
+            len: "漢\u{101000}\u{10de92}".len(),
+            font: font("Bunsen Mincho"),
+            ..Default::default()
+        };
+        let gothic = TextRun {
+            len: "漢\u{101000}\u{10de92}".len(),
+            font: font("Bunsen Gothic"),
+            ..Default::default()
+        };
+        let result = split_runs(text, &[mincho, gothic], |run_family, c| match (run_family, c) {
+            // MJ PUP is already in the Bunsen primary face -> None keeps the primary face.
+            ("Bunsen Mincho" | "Bunsen Gothic", '\u{101000}') => None,
+            // GJ PUP routes to the matching serif/sans GJ companion face.
+            ("Bunsen Mincho", '\u{10de92}') => Some("Bunsen Mincho GJ Face".into()),
+            ("Bunsen Gothic", '\u{10de92}') => Some("Bunsen Gothic GJ Face".into()),
+            _ => None,
+        });
+        let mut pos = 0;
+        let spans: Vec<_> = result
+            .iter()
+            .map(|r| {
+                let start = pos;
+                pos += r.len;
+                (&text[start..pos], r.font.family.as_ref())
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                ("漢\u{101000}", "Bunsen Mincho"),
+                ("\u{10de92}", "Bunsen Mincho GJ Face"),
+                ("漢\u{101000}", "Bunsen Gothic"),
+                ("\u{10de92}", "Bunsen Gothic GJ Face"),
+            ]
+        );
+    }
+    #[test]
     fn leaves_invalid_boundaries_and_variation_sequences_untouched() {
         let text = "\u{101000}\u{e0100}";
         let run = TextRun {
@@ -195,13 +252,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            split_runs(text, &[run.clone()], |c| (c == '\u{101000}')
+            split_runs(text, &[run.clone()], |_, c| (c == '\u{101000}')
                 .then(|| "target".into())),
             vec![run.clone()]
         );
         let bad = TextRun { len: 1, ..run };
         assert_eq!(
-            split_runs(text, &[bad.clone()], |_| Some("target".into())),
+            split_runs(text, &[bad.clone()], |_, _| Some("target".into())),
             vec![bad]
         );
     }

@@ -145,10 +145,53 @@ pub struct Face {
     data: Arc<Vec<u8>>,
     index: u32,
 }
-pub const GJ_FAMILIES: &[&str] = &["Add Character_GJMincho", "追加文字行政事務標準明朝"];
-pub const MJ_FAMILIES: &[&str] = &["IPAmjMincho", "IPAmj明朝", "IPAmj Mincho"];
+pub const GJ_FAMILIES: &[&str] = &[
+    "Bunsen Mincho GJ Face",
+    "文選明朝 GJ面", // i18n-ok（フォントのファミリー名）
+    "Bunsen Mincho Screen GJ Face",
+    "文選明朝 画面版 GJ面", // i18n-ok（フォントのファミリー名）
+    "Bunsen KAGE Mincho GJ Face",
+    "文選KAGE明朝 GJ面", // i18n-ok（フォントのファミリー名）
+    "Bunsen Gothic GJ Face",
+    "文選ゴシック GJ面", // i18n-ok（フォントのファミリー名）
+    "Bunsen KAGE Gothic GJ Face",
+    "文選KAGEゴシック GJ面", // i18n-ok（フォントのファミリー名）
+    "Add Character_GJMincho",
+    "追加文字行政事務標準明朝", // i18n-ok（フォントのファミリー名）
+];
+pub const MJ_FAMILIES: &[&str] = &[
+    "Bunsen Mincho",
+    "文選明朝", // i18n-ok（フォントのファミリー名）
+    "Bunsen Mincho Screen",
+    "文選明朝 画面版", // i18n-ok（フォントのファミリー名）
+    "Bunsen KAGE Mincho",
+    "文選KAGE明朝", // i18n-ok（フォントのファミリー名）
+    "Bunsen Gothic",
+    "文選ゴシック", // i18n-ok（フォントのファミリー名）
+    "Bunsen KAGE Gothic",
+    "文選KAGEゴシック", // i18n-ok（フォントのファミリー名）
+    "IPAmjMincho",
+    "IPAmj明朝", // i18n-ok（フォントのファミリー名）
+    "IPAmj Mincho",
+];
 
 impl Face {
+    /// Discover a matched `(MJ, GJ)` composite pair (e.g. Bunsen Mincho + Bunsen Mincho GJ Face,
+    /// Bunsen Gothic + Bunsen Gothic GJ Face, or IPAmjMincho + Add Character_GJMincho) before
+    /// falling back to independent MJ / GJ lookup.
+    pub fn find_administrative_pair(ts: &TextSystem) -> (Option<Self>, Option<Self>) {
+        for spec in crate::render::composite_fonts::COMPOSITE_FAMILIES {
+            let Some(mj) = Self::find(ts, spec.primary) else {
+                continue;
+            };
+            let gj = spec.companions.first().and_then(|group| Self::find(ts, group));
+            if gj.is_some() {
+                return (Some(mj), gj);
+            }
+        }
+        (Self::find(ts, MJ_FAMILIES), Self::find(ts, GJ_FAMILIES))
+    }
+
     pub fn find(ts: &TextSystem, candidates: &[&str]) -> Option<Self> {
         for name in candidates {
             let family: SharedString = (*name).into();
@@ -244,6 +287,7 @@ impl BaseEditor {
                     cx.notify();
                 }
             });
+        let (mj, gj) = Face::find_administrative_pair(cx.text_system());
         self.variant_input = Some(VariantInputPanel {
             query,
             searched: word,
@@ -252,8 +296,8 @@ impl BaseEditor {
                 .and_then(|data| parse_candidates(&data)),
             file_name: None,
             file_error: false,
-            mj: Face::find(cx.text_system(), MJ_FAMILIES),
-            gj: Face::find(cx.text_system(), GJ_FAMILIES),
+            mj,
+            gj,
             actions,
             _subscription: subscription,
         });

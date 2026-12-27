@@ -2553,7 +2553,7 @@ pub fn is_east_asian_typeface(name: &str) -> bool {
 const EAST_ASIAN_HINTS_OF_0812: &[&str] = &[
     "M PLUS", "Noto Sans JP", "Noto Serif JP", "Noto Sans CJK", "Noto Serif CJK", "Yu Gothic", "YuGothic", "Yu Mincho", "YuMincho",
     "Meiryo", "Hiragino", "MS Gothic", "MS Mincho", "MS PGothic", "MS PMincho", "MS UI Gothic", "BIZ UD", "GJMincho", "Kosugi",
-    "Sawarabi", "IPA", "Source Han",
+    "Sawarabi", "IPA", "Source Han", "Bunsen",
 ];
 
 /// The words K0273 added (the Chinese and Korean typefaces of its Markdown): not for drawing a workbook's or a presentation's typeface the PC lacks.
@@ -2636,16 +2636,23 @@ fn downloaded_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
 /// system reads it (a downloaded font is 26 MB; reading it into the heap, and the text system's own copy of it, were 165 MB of the app's resident memory, K0068). The mapping is
 /// **never unmapped** (the fonts live as long as the app does; it is kept once for each file, so a second text system gets the same one). A file that is changed in place while
 /// it is mapped would fault the reader (SIGBUS): セットアップ writes `<name>.part` and renames it over the font, which leaves the mapped (old) file as it was; nothing else
-/// writes into a font file. A collection is copied into one font file each (the text system reads the first font of a collection only), and its mapping is dropped at once (the copies are what stay).
+/// writes into a font file.
+///
+/// On macOS, CoreGraphics' `CGFont::from_data_provider` reads only face 0 of a collection (`.ttc`/`.otc`), so collections are split into standalone sfnt faces and their temporary
+/// mapping is dropped at once. On Linux and Windows, `CosmicTextSystem` (`fontdb`) and `DirectWrite` natively enumerate every face in a `ttcf` collection, so `.ttc`/`.otc` files
+/// are mapped zero-copy just like single-face fonts.
 #[cfg(not(target_family = "wasm"))]
 pub fn fonts_of_file(path: &std::path::Path) -> Vec<std::borrow::Cow<'static, [u8]>> {
-    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ttc")) {
+    #[cfg(target_os = "macos")]
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ttc") || e.eq_ignore_ascii_case("otc")) {
         let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
         // SAFETY: as in `mapped_font_file`.
         let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else { return Vec::new() };
         return split_collection(&map).into_iter().map(std::borrow::Cow::Owned).collect();
     }
     match mapped_font_file(path) {
+        #[cfg(target_os = "macos")]
+        Some(mapped) if mapped.get(..4) == Some(b"ttcf") => split_collection(mapped).into_iter().map(std::borrow::Cow::Owned).collect(),
         Some(mapped) => vec![std::borrow::Cow::Borrowed(mapped)],
         None => Vec::new(),
     }
@@ -2721,15 +2728,20 @@ fn add_extra_font_dirs(cx: &App, names: &mut HashSet<String>) {
         for entry in entries.flatten() {
             let path = entry.path();
             let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc"))
+            if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc"))
                 && let Ok(data) = std::fs::read(&path)
             {
                 crate::math_font::offer_font(&data);
-                if ext.as_deref() == Some("ttc") {
-                    // The text system reads the first font of a collection only: each is given on its own (Cambria Math is
-                    // the second of Cambria's).
+                #[cfg(target_os = "macos")]
+                if matches!(ext.as_deref(), Some("ttc" | "otc")) || data.get(..4) == Some(b"ttcf") {
+                    // CoreGraphics reads only face 0 of a collection: each face is split on macOS (Cambria Math is
+                    // the second of Cambria's; Bunsen GJ Face is the second of a Bunsen OTC).
                     fonts.extend(split_collection(&data).into_iter().map(std::borrow::Cow::Owned));
                 } else {
+                    fonts.push(std::borrow::Cow::Owned(data));
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
                     fonts.push(std::borrow::Cow::Owned(data));
                 }
             }
@@ -2744,7 +2756,8 @@ fn add_extra_font_dirs(cx: &App, names: &mut HashSet<String>) {
     }
 }
 
-/// The fonts of a TrueType collection (`.ttc`) as one font file each (their tables copied).
+/// The fonts of a TrueType/OpenType collection (`.ttc`/`.otc`) as one font file each (their tables copied).
+#[cfg(any(target_os = "macos", test))]
 fn split_collection(data: &[u8]) -> Vec<Vec<u8>> {
     let be32 = |at: usize| data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let be16 = |at: usize| data.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
@@ -2838,6 +2851,11 @@ pub(crate) struct OpenTypeIndex {
     /// The family names of Name ID 1 of the Windows records (GDI's, lower case; US English's where a face has them), or of the other records of a face with none: the names Word for Mac finds
     /// a typeface by (`has_win32_family`).
     win32_families: HashSet<String>,
+    /// Primary family name (lower case) -> ordered companion face groups `(priority, candidate_names)`
+    /// discovered within the same multi-face `.otc`/`.ttc` collection (priority 0 = GJ, 1 = EX).
+    collection_companions: HashMap<String, Vec<(u8, Vec<String>)>>,
+    /// Companion family name (lower case) -> primary family names discovered within the same collection.
+    collection_primaries: HashMap<String, Vec<String>>,
 }
 
 impl OpenTypeIndex {
@@ -2848,14 +2866,105 @@ impl OpenTypeIndex {
         self.win32_families.contains(&name.trim().to_lowercase())
     }
 
-    // limit-ok: sized by data already in memory (the shape's, chart's or text's own lengths), not by a number read from a file
-    pub(crate) fn insert_face(&mut self, face: &OpenTypeFaceInfo) {
+    fn face_family_names(face: &OpenTypeFaceInfo) -> Vec<String> {
         let mut all_families: Vec<String> = Vec::with_capacity(face.id16_names.len() + face.id1_names.len());
         for n in face.id16_names.iter().chain(face.id1_names.iter()) {
             if !all_families.iter().any(|x| x == n) {
                 all_families.push(n.clone());
             }
         }
+        all_families
+    }
+
+    /// Insert every face of one font file (single font or `.otc`/`.ttc` collection) and
+    /// automatically record same-collection primary -> companion (`GJ` / `EX`) pairs.
+    pub(crate) fn insert_collection_faces(&mut self, faces: &[OpenTypeFaceInfo]) {
+        for face in faces {
+            self.insert_face(face);
+        }
+        if faces.len() < 2 {
+            return;
+        }
+        let face_names: Vec<Vec<String>> = faces.iter().map(Self::face_family_names).collect();
+        for (comp_idx, comp_names) in face_names.iter().enumerate() {
+            let mut matched: Option<(usize, u8)> = None;
+            'find_primary: for name in comp_names {
+                let Some((base, priority)) = crate::composite_fonts::strip_companion_suffix(name) else {
+                    continue;
+                };
+                for (prim_idx, prim_names) in face_names.iter().enumerate() {
+                    if prim_idx == comp_idx {
+                        continue;
+                    }
+                    if prim_names.iter().any(|p| p.trim().eq_ignore_ascii_case(base)) {
+                        matched = Some((prim_idx, priority));
+                        break 'find_primary;
+                    }
+                }
+            }
+            let Some((prim_idx, priority)) = matched else {
+                continue;
+            };
+            let prim_names = &face_names[prim_idx];
+            if prim_names.is_empty() || comp_names.is_empty() {
+                continue;
+            }
+            for p in prim_names {
+                let key = p.trim().to_lowercase();
+                if key.is_empty() {
+                    continue;
+                }
+                let groups = self.collection_companions.entry(key).or_default();
+                let already = groups.iter().any(|(prio, g)| {
+                    *prio == priority && g.iter().any(|existing| comp_names.iter().any(|c| c.eq_ignore_ascii_case(existing)))
+                });
+                if !already {
+                    groups.push((priority, comp_names.clone()));
+                    groups.sort_by_key(|(prio, _)| *prio);
+                }
+            }
+            for c in comp_names {
+                let key = c.trim().to_lowercase();
+                if key.is_empty() {
+                    continue;
+                }
+                let primaries = self.collection_primaries.entry(key).or_default();
+                for p in prim_names {
+                    if !primaries.iter().any(|existing| existing.eq_ignore_ascii_case(p)) {
+                        primaries.push(p.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Companion face candidate groups discovered in the same collection as `family`,
+    /// ordered by `(priority, group)` (0 = GJ, 1 = EX).
+    pub(crate) fn companion_groups_with_priority(&self, family: &str) -> Vec<(u8, Vec<String>)> {
+        let key = family.trim().to_lowercase();
+        if let Some(groups) = self.collection_companions.get(&key) {
+            return groups.clone();
+        }
+        // Also resolve through any localized alias of the same face recorded in `languages`.
+        if let Some(localized) = self.languages.get(&key) {
+            for (_, alt) in localized {
+                if let Some(groups) = self.collection_companions.get(&alt.trim().to_lowercase()) {
+                    return groups.clone();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Primary family names associated with companion face `family` in the same collection.
+    pub(crate) fn primary_for_companion(&self, family: &str) -> Option<&[String]> {
+        let key = family.trim().to_lowercase();
+        self.collection_primaries.get(&key).map(Vec::as_slice)
+    }
+
+    // limit-ok: sized by data already in memory (the shape's, chart's or text's own lengths), not by a number read from a file
+    pub(crate) fn insert_face(&mut self, face: &OpenTypeFaceInfo) {
+        let all_families = Self::face_family_names(face);
         if all_families.is_empty() {
             return;
         }
@@ -3021,7 +3130,9 @@ fn parse_family_languages(name: &[u8]) -> Vec<(u16, u16, String)> {
 /// the low 10 bits) its font's `name` table has (GitHub issue #387: SimSun's collection names its second face 新宋体 in Chinese and NSimSun in English, and a
 /// list in one language and a document in another name the one typeface). `None` where no font file of the system names it so.
 pub fn typeface_name_in(name: &str, languages: &[u16]) -> Option<String> {
-    system_opentype_index().name_in(name, languages)
+    late_opentype_index()
+        .and_then(|idx| idx.name_in(name, languages))
+        .or_else(|| system_opentype_index().name_in(name, languages))
 }
 
 impl OpenTypeIndex {
@@ -3261,7 +3372,7 @@ struct FontFile {
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// The font files (`ttf`, `otf`, `ttc`) under `dir`, in the order the folders list them.
+/// The font files (`ttf`, `otf`, `ttc`, `otc`) under `dir`, in the order the folders list them.
 fn font_files_in(dir: &std::path::Path, depth: usize, out: &mut Vec<FontFile>) {
     if depth > 4 {
         return;
@@ -3275,7 +3386,7 @@ fn font_files_in(dir: &std::path::Path, depth: usize, out: &mut Vec<FontFile>) {
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-        if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc")) {
+        if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
             let changed = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
             out.push(FontFile { path, size: meta.len(), changed });
         }
@@ -3423,9 +3534,7 @@ fn scan_font_dirs_into(dirs: &[std::path::PathBuf], index: &mut OpenTypeIndex) {
     }
     let all: Vec<(FontFile, Vec<OpenTypeFaceInfo>)> = files.into_iter().zip(faces_of).map(|(f, faces)| (f, faces.unwrap_or_default())).collect();
     for (_, faces) in &all {
-        for face in faces {
-            index.insert_face(face);
-        }
+        index.insert_collection_faces(faces);
     }
     if stale && let Some(path) = cache_path {
         write_font_index_cache(&path, &all);
@@ -3465,6 +3574,12 @@ fn system_font_directories() -> Vec<std::path::PathBuf> {
             dirs.push(home.join(".fonts"));
         }
     }
+    if let Some(downloaded) = ibis_office_base::app_data::fonts_dir() {
+        dirs.push(downloaded);
+    }
+    if let Some(legacy) = ibis_office_base::app_data::legacy_fonts_dir() {
+        dirs.push(legacy);
+    }
     if let Some(extra) = std::env::var_os("IBIS_EXTRA_FONT_DIRS") {
         dirs.extend(std::env::split_paths(&extra));
     }
@@ -3477,9 +3592,8 @@ pub(crate) fn system_opentype_index() -> &'static OpenTypeIndex {
     SYSTEM_OPENTYPE_INDEX.get_or_init(|| {
         let mut index = OpenTypeIndex::default();
         for data in BUNDLED_FONTS {
-            for face in parse_opentype_faces_from_slice(data) {
-                index.insert_face(&face);
-            }
+            let faces = parse_opentype_faces_from_slice(data);
+            index.insert_collection_faces(&faces);
         }
         #[cfg(not(target_family = "wasm"))]
         scan_font_dirs_into(&system_font_directories(), &mut index);
@@ -3680,9 +3794,7 @@ const SYSTEM_GOTHIC: &[&str] = &[
     "MS Gothic", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "BIZ UDGothic", "Meiryo",
     "Noto Sans CJK JP", "Noto Sans JP", "IPAexGothic",
 ];
-/// Families of the two downloadable mincho faces. A missing mincho uses IPAmj only when both are installed;
-/// glyphs IPAmj lacks then come from the additional administrative face.
-const IPAMJ_FAMILIES: &[&str] = &["IPAmjMincho", "IPAmj明朝"]; // i18n-ok（フォントのファミリー名）
+#[cfg(target_os = "macos")]
 const ACGJ_FAMILIES: &[&str] = &["Add Character_GJMincho", "追加文字行政事務標準明朝"]; // i18n-ok（フォントのファミリー名）
 
 
@@ -3784,8 +3896,14 @@ pub fn ensure_system_font_names(cx: &gpui_kit::App) {
 }
 
 static LATE_FONTS: std::sync::RwLock<Option<&'static HashSet<String>>> = std::sync::RwLock::new(None);
+/// OpenType metadata (localized names and same-OTC companion pairs) for fonts added at runtime (`add_fonts_now`).
+static LATE_OPENTYPE_INDEX: std::sync::RwLock<Option<&'static OpenTypeIndex>> = std::sync::RwLock::new(None);
 /// How many times fonts were added while the app runs: the font list (font_list.rs) is made again when it changes.
 static FONTS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn late_opentype_index() -> Option<&'static OpenTypeIndex> {
+    *LATE_OPENTYPE_INDEX.read().unwrap_or_else(|e| e.into_inner())
+}
 
 /// How many times fonts were added while the app runs (`add_fonts_now`).
 pub fn fonts_generation() -> u64 {
@@ -3809,12 +3927,23 @@ pub fn text_system_replaced() {
 }
 
 /// Fonts downloaded while the app runs (セットアップ, the user's question of 2026-11-12: they were usable only after a restart): given to
-/// the text system now, and the font names, the font list and the documents' font matching take them at once. A collection is split
-/// as at start. In the browser `files` are what the page read from IndexedDB.
+/// the text system now, and the font names, the font list and the documents' font matching take them at once. Collections are split
+/// on macOS (where CoreGraphics reads face 0 only) and passed intact on Linux/Windows/WASM. In the browser `files` are what the page read from IndexedDB.
 pub fn add_fonts_now(cx: &App, files: Vec<Vec<u8>>) -> bool {
+    let parsed_collections: Vec<Vec<OpenTypeFaceInfo>> = files
+        .iter()
+        .map(|data| parse_opentype_faces_from_slice(data))
+        .filter(|faces| !faces.is_empty())
+        .collect();
+    #[cfg(target_os = "macos")]
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = files
         .into_iter()
         .flat_map(|data| if data.get(..4) == Some(b"ttcf") { split_collection(&data) } else { vec![data] })
+        .map(std::borrow::Cow::Owned)
+        .collect();
+    #[cfg(not(target_os = "macos"))]
+    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = files
+        .into_iter()
         .map(std::borrow::Cow::Owned)
         .collect();
     if fonts.is_empty() {
@@ -3828,6 +3957,13 @@ pub fn add_fonts_now(cx: &App, files: Vec<Vec<u8>>) -> bool {
     {
         // The SVG renderer cannot access the browser's canvas font fallback.
         gpui_kit::register_svg_fonts(&fonts);
+    }
+    if !parsed_collections.is_empty() {
+        let mut index = late_opentype_index().cloned().unwrap_or_default();
+        for faces in &parsed_collections {
+            index.insert_collection_faces(faces);
+        }
+        *LATE_OPENTYPE_INDEX.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(index)));
     }
     let mut names = system_font_names().cloned().unwrap_or_default();
     names.extend(cx.text_system().all_font_names());
@@ -3856,9 +3992,7 @@ impl Fonts {
             let hash = data_hash(&font.data);
             if let Some((_, family, faces)) = registered.iter().find(|(h, _, _)| *h == hash) {
                 self.installed.insert(family.clone());
-                for face in faces {
-                    self.embedded_index.insert_face(face);
-                }
+                self.embedded_index.insert_collection_faces(faces);
                 let weight = faces.first().map_or_else(
                     || strip_weight_suffix(&font.typeface).map_or(400, |(_, w)| w.0 as u16),
                     |f| f.weight,
@@ -3872,9 +4006,7 @@ impl Fonts {
             match preload.font(font) {
                 Some((family, ttf)) => {
                     let faces = parse_opentype_faces_from_slice(&ttf);
-                    for face in &faces {
-                        self.embedded_index.insert_face(face);
-                    }
+                    self.embedded_index.insert_collection_faces(&faces);
                     let weight = faces.first().map_or_else(
                         || strip_weight_suffix(&font.typeface).map_or(400, |(_, w)| w.0 as u16),
                         |f| f.weight,
@@ -4031,16 +4163,69 @@ impl Fonts {
             features.push(("palt".into(), 1));
             features.push(("pwid".into(), 1));
         }
+        let base_fallbacks = self.with_word_east_asian_stand_in(
+            style,
+            chain_fallbacks(&family, style).or_else(|| self.mincho_supplement(style.font.as_deref())),
+        );
+        let fallbacks = self.with_administrative_fallback(&family, self.with_composite_companions(&family, base_fallbacks));
         Font {
             weight,
             style: if style.italic { FontStyle::Italic } else { FontStyle::Normal },
             // Kerned above the size the file says (`kern`, inherited from the master: 1200 is 12 pt; text of exactly 12 pt is not kerned in
             // PowerPoint's PDFs, PTXT-00107); not kerned when it says nothing.
             features: FontFeatures(Arc::new(features)),
-            fallbacks: self.with_administrative_fallback(self.with_word_east_asian_stand_in(style, chain_fallbacks(&family, style).or_else(|| self.mincho_supplement(style.font.as_deref())))),
+            fallbacks,
             family,
             ..font(".SystemUIFont")
         }
+    }
+
+    /// Ordered companion faces (e.g. GJ, then EX) that belong to the same composite family
+    /// or OpenType Font Collection as `primary`.
+    fn composite_companions(&self, primary: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push_group = |candidates: &[&str]| {
+            if let Some(found) = self.installed_of(candidates)
+                && !found.eq_ignore_ascii_case(primary)
+                && !out.iter().any(|existing| existing.eq_ignore_ascii_case(&found))
+            {
+                out.push(found.to_string());
+            }
+        };
+        for &group in crate::composite_fonts::static_companion_groups(primary) {
+            push_group(group);
+        }
+        let mut dynamic: Vec<(u8, Vec<String>)> = Vec::new();
+        dynamic.extend(self.embedded_index.companion_groups_with_priority(primary));
+        if let Some(late) = late_opentype_index() {
+            dynamic.extend(late.companion_groups_with_priority(primary));
+        }
+        dynamic.extend(system_opentype_index().companion_groups_with_priority(primary));
+        dynamic.sort_by_key(|(prio, _)| *prio);
+        for (_, group) in dynamic {
+            let refs: Vec<&str> = group.iter().map(String::as_str).collect();
+            push_group(&refs);
+        }
+        out
+    }
+
+    /// Prepend companion faces of `primary` (e.g. `文選明朝 GJ面` for `文選明朝`, `文選ゴシック GJ面`
+    /// for `文選ゴシック`, `Add Character_GJMincho` for `IPAmjMincho`) so the primary MJ face and
+    /// its GJ/EX faces behave as one unified font family.
+    fn with_composite_companions(&self, primary: &str, fallbacks: Option<FontFallbacks>) -> Option<FontFallbacks> {
+        let companions = self.composite_companions(primary);
+        if companions.is_empty() {
+            return fallbacks;
+        }
+        let mut names = companions;
+        if let Some(existing) = fallbacks {
+            for name in existing.fallback_list() {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        Some(FontFallbacks::from_fonts(names))
     }
 
     /// A Word document's typeface the PC lacks: its East Asian stand-in (`word_east_asian_stand_in`, ＭＳ 明朝 where the family is Cambria or Calibri) first among the
@@ -4056,11 +4241,15 @@ impl Fonts {
 
     /// On macOS (#251, masanork's change; on by default since the user's decision of 2026-11-19, it was `IBIS_ADMIN_PUP_MODE=1` before): the Digital Agency's Add Character_GJMincho,
     /// when it is installed, added to the fonts a character is taken from, so that the macOS text system (`forks/gpui-pre-macos`, which gives the supplementary private-use
-    /// characters to it directly where CoreText's cascade chose LastResort) draws the administrative variants. Nothing elsewhere, and nothing where the font is not there.
+    /// characters to it directly where CoreText's cascade chose LastResort) draws the administrative variants. When `primary` already brings its own composite GJ companion
+    /// (e.g. Bunsen Mincho / Gothic), keep that companion without appending a mismatched typeface. Nothing elsewhere, and nothing where the font is not there.
     #[allow(unused_variables)]
-    fn with_administrative_fallback(&self, fallbacks: Option<FontFallbacks>) -> Option<FontFallbacks> {
+    fn with_administrative_fallback(&self, primary: &str, fallbacks: Option<FontFallbacks>) -> Option<FontFallbacks> {
         #[cfg(target_os = "macos")]
         {
+            if !self.composite_companions(primary).is_empty() {
+                return fallbacks;
+            }
             if let Some((family, _)) = ["Add Character_GJMincho", "追加文字行政事務標準明朝"].iter().find_map(|n| self.available(n)) { // i18n-ok（フォントのファミリー名）
                 let mut names: Vec<String> = fallbacks.as_ref().map(|f| f.fallback_list().to_vec()).unwrap_or_default();
                 if !names.iter().any(|n| n.as_str() == family.as_ref()) {
@@ -4197,18 +4386,32 @@ impl Fonts {
         names.iter().find_map(|name| self.available(name).map(|(family, _)| family))
     }
 
-    /// Both downloadable mincho faces are present, so a missing mincho can use them as one set.
-    fn administrative_mincho_set(&self) -> bool {
-        self.installed_of(IPAMJ_FAMILIES).is_some() && self.installed_of(ACGJ_FAMILIES).is_some()
+    /// An installed composite administrative pair (e.g. Bunsen Mincho + GJ, Bunsen Gothic + GJ,
+    /// or IPAmjMincho + Add Character_GJMincho) matching `face`. Returns the primary family only
+    /// when both the primary face and its GJ companion are installed.
+    fn administrative_set_for(&self, face: CjkFace) -> Option<SharedString> {
+        for spec in crate::composite_fonts::COMPOSITE_FAMILIES {
+            if spec.cjk_face != face {
+                continue;
+            }
+            let Some(primary) = self.installed_of(spec.primary) else {
+                continue;
+            };
+            let has_gj = spec.companions.first().and_then(|group| self.installed_of(group)).is_some();
+            if has_gj {
+                return Some(primary);
+            }
+        }
+        None
     }
 
-    /// An installed face of the same category. IPAmj is used for mincho only when the additional
-    /// administrative mincho is installed too. `None` leaves the Office stand-in in place.
+    /// An installed face of the same category. Composite administrative pairs (Bunsen Mincho /
+    /// Bunsen Gothic / IPAmjMincho + GJ) are used only when both primary and GJ faces are installed.
+    /// `None` leaves the Office stand-in in place.
     fn category_stand_in(&self, face: CjkFace) -> Option<SharedString> {
         match face {
-            CjkFace::Mincho if self.administrative_mincho_set() => self.installed_of(IPAMJ_FAMILIES),
-            CjkFace::Mincho => self.installed_of(&MS_MINCHO_STAND_INS),
-            CjkFace::Gothic => self.installed_of(SYSTEM_GOTHIC),
+            CjkFace::Mincho => self.administrative_set_for(CjkFace::Mincho).or_else(|| self.installed_of(&MS_MINCHO_STAND_INS)),
+            CjkFace::Gothic => self.administrative_set_for(CjkFace::Gothic).or_else(|| self.installed_of(SYSTEM_GOTHIC)),
         }
     }
 
@@ -4220,17 +4423,10 @@ impl Fonts {
             let supplement = self.installed_of(ACGJ_FAMILIES)?;
             return Some(FontFallbacks::from_fonts(vec![supplement.to_string()]));
         }
-        let name = self.resolve(requested?);
-        if self.available(name).is_some()
-            || !is_east_asian_typeface(name)
-            || cjk_face_hint(name) != Some(CjkFace::Mincho)
-            || self.uses_recorded_office_stand_in(name)
-            || !self.administrative_mincho_set()
-        {
-            return None;
-        }
-        let supplement = self.installed_of(ACGJ_FAMILIES)?;
-        Some(FontFallbacks::from_fonts(vec![supplement.to_string()]))
+        let _ = requested;
+        // Companion faces (Bunsen GJ/EX, Add Character_GJMincho) are attached by
+        // `with_composite_companions` based on the resolved primary family.
+        None
     }
 
     fn named_weight(name: &str, family: SharedString, weight: FontWeight) -> (SharedString, FontWeight) {
@@ -10554,6 +10750,157 @@ mod font_resolution_tests {
         assert_eq!(acgj_only.family("ＭＳ 明朝").0.as_ref(), "Hiragino Mincho ProN");
         let yu_only = category_fonts(&["YuGothic"], Some(std::collections::BTreeMap::new()), std::collections::BTreeMap::new());
         assert_eq!(yu_only.family("ＭＳ ゴシック").0.as_ref(), "YuGothic");
+    }
+
+    fn make_test_otc(faces: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&(faces.len() as u32).to_be_bytes());
+        let header_len = 12 + faces.len() * 4;
+        let mut face_offsets = Vec::with_capacity(faces.len());
+        let mut cursor = header_len;
+        // Pack each SFNT directory followed by its tables (rebased to the OTC start).
+        for face in faces {
+            face_offsets.push(cursor as u32);
+            cursor += face.len();
+            cursor = cursor.div_ceil(4) * 4;
+        }
+        for off in &face_offsets {
+            out.extend_from_slice(&off.to_be_bytes());
+        }
+        for (face, &base) in faces.iter().zip(&face_offsets) {
+            let mut patched = face.clone();
+            let num_tables = u16::from_be_bytes([patched[4], patched[5]]) as usize;
+            for t in 0..num_tables {
+                let off_pos = 12 + t * 16 + 8;
+                let old_off = u32::from_be_bytes(patched[off_pos..off_pos + 4].try_into().unwrap());
+                patched[off_pos..off_pos + 4].copy_from_slice(&(old_off + base).to_be_bytes());
+            }
+            out.extend_from_slice(&patched);
+            out.resize(out.len().div_ceil(4) * 4, 0);
+        }
+        out
+    }
+
+    #[test]
+    fn otc_collection_auto_pairs_mj_gj_and_ex_and_splits_cleanly() {
+        let mj = make_test_ttf(
+            &[(1, "Jichitai Mincho"), (1, "自治体明朝"), (16, "Jichitai Mincho"), (16, "自治体明朝")], // i18n-ok（試験のフォント名）
+            400,
+            false,
+        );
+        let ex = make_test_ttf(
+            &[(1, "Jichitai Mincho EX Face"), (1, "自治体明朝 EX面"), (16, "Jichitai Mincho EX Face"), (16, "自治体明朝 EX面")], // i18n-ok（試験のフォント名）
+            400,
+            false,
+        );
+        let gj = make_test_ttf(
+            &[(1, "Jichitai Mincho GJ Face"), (1, "自治体明朝 GJ面"), (16, "Jichitai Mincho GJ Face"), (16, "自治体明朝 GJ面")], // i18n-ok（試験のフォント名）
+            400,
+            false,
+        );
+        // Intentionally place EX before GJ inside the OTC to verify priority sorting puts GJ first.
+        let otc = make_test_otc(&[mj, ex, gj]);
+
+        let split = split_collection(&otc);
+        assert_eq!(split.len(), 3);
+        assert_eq!(parse_opentype_faces_from_slice(&split[0]).len(), 1);
+        assert_eq!(parse_opentype_faces_from_slice(&split[1]).len(), 1);
+        assert_eq!(parse_opentype_faces_from_slice(&split[2]).len(), 1);
+
+        let faces = parse_opentype_faces_from_slice(&otc);
+        assert_eq!(faces.len(), 3);
+        let mut index = OpenTypeIndex::default();
+        index.insert_collection_faces(&faces);
+
+        let companions = index.companion_groups_with_priority("自治体明朝"); // i18n-ok（試験のフォント名）
+        assert_eq!(companions.len(), 2);
+        assert_eq!(companions[0].0, 0);
+        assert!(companions[0].1.iter().any(|n| n == "Jichitai Mincho GJ Face"));
+        assert_eq!(companions[1].0, 1);
+        assert!(companions[1].1.iter().any(|n| n == "Jichitai Mincho EX Face"));
+
+        let primaries = index.primary_for_companion("自治体明朝 GJ面").expect("GJ primary recorded"); // i18n-ok（試験のフォント名）
+        assert!(primaries.iter().any(|n| n == "Jichitai Mincho"));
+
+        // Verify Fonts::font resolves custom OTC primary with GJ -> EX fallback order.
+        let mut fonts = category_fonts(
+            &["Jichitai Mincho", "Jichitai Mincho GJ Face", "Jichitai Mincho EX Face"],
+            Some(std::collections::BTreeMap::new()),
+            std::collections::BTreeMap::new(),
+        );
+        fonts.embedded_index = index;
+        let drawn = fonts.font(&TextStyle { font: Some("自治体明朝".into()), ..TextStyle::default() }); // i18n-ok（試験のフォント名）
+        assert_eq!(drawn.family.as_ref(), "Jichitai Mincho");
+        assert_eq!(
+            drawn.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Jichitai Mincho GJ Face".to_string(), "Jichitai Mincho EX Face".to_string()])
+        );
+    }
+
+    #[test]
+    fn bunsen_mincho_and_gothic_treat_mj_and_gj_as_single_composite_family() {
+        let installed = [
+            "Bunsen Mincho",
+            "Bunsen Mincho GJ Face",
+            "Bunsen Gothic",
+            "Bunsen Gothic GJ Face",
+            "Bunsen KAGE Mincho",
+            "Bunsen KAGE Mincho GJ Face",
+            "Bunsen KAGE Mincho EX Face",
+            "IPAmjMincho",
+            "Add Character_GJMincho",
+            "Hiragino Mincho ProN",
+            "Hiragino Sans",
+        ];
+        let fonts = category_fonts(&installed, Some(std::collections::BTreeMap::new()), std::collections::BTreeMap::new());
+
+        // Explicit Japanese name resolves via SAME_TYPEFACE_NAMES and attaches only its own GJ face.
+        let mincho = fonts.font(&TextStyle { font: Some("文選明朝".into()), ..TextStyle::default() }); // i18n-ok（試験のフォント名）
+        assert_eq!(mincho.family.as_ref(), "Bunsen Mincho");
+        assert_eq!(
+            mincho.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Bunsen Mincho GJ Face".to_string()])
+        );
+
+        // Explicit Gothic keeps Gothic GJ and never mixes Mincho GJ / Add Character_GJMincho.
+        let gothic = fonts.font(&TextStyle { font: Some("文選ゴシック".into()), ..TextStyle::default() }); // i18n-ok（試験のフォント名）
+        assert_eq!(gothic.family.as_ref(), "Bunsen Gothic");
+        assert_eq!(
+            gothic.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Bunsen Gothic GJ Face".to_string()])
+        );
+
+        // 3-face KAGE edition chains GJ then EX.
+        let kage = fonts.font(&TextStyle { font: Some("文選KAGE明朝".into()), ..TextStyle::default() }); // i18n-ok（試験のフォント名）
+        assert_eq!(kage.family.as_ref(), "Bunsen KAGE Mincho");
+        assert_eq!(
+            kage.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Bunsen KAGE Mincho GJ Face".to_string(), "Bunsen KAGE Mincho EX Face".to_string()])
+        );
+
+        // Explicit IPAmjMincho also attaches Add Character_GJMincho as a unified composite family.
+        let ipamj = fonts.font(&TextStyle { font: Some("IPAmjMincho".into()), ..TextStyle::default() });
+        assert_eq!(ipamj.family.as_ref(), "IPAmjMincho");
+        assert_eq!(
+            ipamj.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Add Character_GJMincho".to_string()])
+        );
+
+        // Missing Mincho and missing Gothic use Bunsen Mincho and Bunsen Gothic composite sets.
+        let missing_mincho = fonts.font(&TextStyle { font: Some("ＭＳ 明朝".into()), ..TextStyle::default() }); // i18n-ok（試験のフォント名）
+        assert_eq!(missing_mincho.family.as_ref(), "Bunsen Mincho");
+        assert_eq!(
+            missing_mincho.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Bunsen Mincho GJ Face".to_string()])
+        );
+        let missing_gothic = fonts.font(&TextStyle { font: Some("ＭＳ ゴシック".into()), ..TextStyle::default() }); // i18n-ok（試験のフォント名）
+        assert_eq!(missing_gothic.family.as_ref(), "Bunsen Gothic");
+        assert_eq!(
+            missing_gothic.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
+            Some(vec!["Bunsen Gothic GJ Face".to_string()])
+        );
     }
 
     /// A recorded charset or Excel family still decides for unknown faces, including a mincho name with charset 128.

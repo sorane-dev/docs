@@ -284,6 +284,14 @@ fn japanese_font_sort_key(name: &str) -> &str {
         "びずゆーでぃー" // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
     } else if name.starts_with("凸版文久") { // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
         "とっぱんぶんきゅう" // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+    } else if name.starts_with("文選明朝") || name.starts_with("Bunsen Mincho") { // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+        "ぶんせんみんちょう" // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+    } else if name.starts_with("文選ゴシック") || name.starts_with("Bunsen Gothic") { // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+        "ぶんせんごしっく" // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+    } else if name.starts_with("文選KAGE明朝") || name.starts_with("Bunsen KAGE Mincho") { // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+        "ぶんせんかげみんちょう" // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+    } else if name.starts_with("文選KAGEゴシック") || name.starts_with("Bunsen KAGE Gothic") { // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
+        "ぶんせんかげごしっく" // i18n-ok（日本語のフォント名とその読み（並べ替え用のデータ））
     } else {
         name
     }
@@ -295,19 +303,35 @@ fn build<'a>(system: impl Iterator<Item = &'a str>) -> FontList {
     let mut english = HashMap::new();
     #[cfg(target_family = "wasm")]
     let system = system.chain(WEB_EXTRA.iter().copied());
-    for family in system {
-        let family = family.trim();
-        if family.is_empty() || family.starts_with('.') {
+    let entries: Vec<(String, String)> = system
+        .filter_map(|family| {
+            let family = family.trim();
+            if family.is_empty() || family.starts_with('.') {
+                return None;
+            }
+            let name = localized.get(family).map_or(family, String::as_str);
+            Some((family.to_string(), name.to_string()))
+        })
+        .collect();
+    let mut present: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(entries.len() * 2);
+    for (raw, name) in &entries {
+        present.insert(raw.to_lowercase());
+        present.insert(name.to_lowercase());
+    }
+    let has_primary = |candidate: &str| present.contains(&candidate.trim().to_lowercase());
+    for (family, name) in entries {
+        if crate::render::composite_fonts::is_hidden_companion_with(&family, has_primary)
+            || crate::render::composite_fonts::is_hidden_companion_with(&name, has_primary)
+        {
             continue;
         }
-        let name = localized.get(family).map_or(family, String::as_str);
         if choices.iter().any(|c| c.name == name) {
             continue;
         }
         if name != family {
-            english.insert(name.to_string(), family.to_string());
+            english.insert(name.clone(), family.clone());
         }
-        choices.push(FontChoice { name: name.to_string(), english: family.to_string() });
+        choices.push(FontChoice { name, english: family });
     }
     // Sort order:
     // 1. Japanese fonts first, sorted by Japanese syllabary order / canonical key.
@@ -430,6 +454,41 @@ mod tests {
         let names: Vec<&str> = list.choices.iter().map(|c| c.name.as_str()).collect();
         // Japanese fonts come first, sorted by Japanese reading/syllabary, followed by Latin fonts alphabetically.
         assert_eq!(names, ["ヒラギノ角ゴシック", "メイリオ", "游明朝", "arial", "Arial", "Courier", "Zapfino"]);
+    }
+
+    #[test]
+    fn composite_companion_faces_are_hidden_when_primary_is_present() {
+        let list = build([
+            "文選明朝", // i18n-ok（試験のフォント名）
+            "文選明朝 GJ面", // i18n-ok（試験のフォント名）
+            "文選ゴシック", // i18n-ok（試験のフォント名）
+            "文選ゴシック GJ面", // i18n-ok（試験のフォント名）
+            "Bunsen KAGE Mincho",
+            "Bunsen KAGE Mincho GJ Face",
+            "Bunsen KAGE Mincho EX Face",
+            "IPAmjMincho",
+            "Add Character_GJMincho",
+            "自治体明朝", // i18n-ok（試験のフォント名）
+            "自治体明朝 GJ面", // i18n-ok（試験のフォント名）
+            "Arial",
+        ].into_iter());
+        let names: Vec<&str> = list.choices.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"文選明朝")); // i18n-ok（試験のフォント名）
+        assert!(names.contains(&"文選ゴシック")); // i18n-ok（試験のフォント名）
+        assert!(names.contains(&"Bunsen KAGE Mincho"));
+        assert!(names.contains(&"IPAmjMincho"));
+        assert!(names.contains(&"自治体明朝")); // i18n-ok（試験のフォント名）
+        assert!(!names.contains(&"文選明朝 GJ面")); // i18n-ok（試験のフォント名）
+        assert!(!names.contains(&"文選ゴシック GJ面")); // i18n-ok（試験のフォント名）
+        assert!(!names.contains(&"Bunsen KAGE Mincho GJ Face"));
+        assert!(!names.contains(&"Bunsen KAGE Mincho EX Face"));
+        assert!(!names.contains(&"Add Character_GJMincho"));
+        assert!(!names.contains(&"自治体明朝 GJ面")); // i18n-ok（試験のフォント名）
+
+        // Standalone companion without its primary remains selectable.
+        let standalone = build(["Add Character_GJMincho", "Arial"].into_iter());
+        let standalone_names: Vec<&str> = standalone.choices.iter().map(|c| c.name.as_str()).collect();
+        assert!(standalone_names.contains(&"Add Character_GJMincho"));
     }
 
     #[test]
