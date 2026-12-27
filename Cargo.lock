@@ -17742,7 +17742,7 @@ dependencies = [
 [[package]]
 name = "send-client"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=4a05dfc165898f6191070256b5641b8868dedd21#4a05dfc165898f6191070256b5641b8868dedd21"
+source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
 dependencies = [
  "base64ct",
  "getrandom 0.4.4",
@@ -17762,7 +17762,7 @@ dependencies = [
 [[package]]
 name = "send-crypto"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=4a05dfc165898f6191070256b5641b8868dedd21#4a05dfc165898f6191070256b5641b8868dedd21"
+source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64ct",
@@ -17792,7 +17792,7 @@ dependencies = [
 [[package]]
 name = "send-identity-match"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=4a05dfc165898f6191070256b5641b8868dedd21#4a05dfc165898f6191070256b5641b8868dedd21"
+source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
 dependencies = [
  "thiserror 2.0.21",
  "unicode-normalization",
@@ -17801,7 +17801,7 @@ dependencies = [
 [[package]]
 name = "send-relay-core"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=4a05dfc165898f6191070256b5641b8868dedd21#4a05dfc165898f6191070256b5641b8868dedd21"
+source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-trait",
@@ -17822,7 +17822,7 @@ dependencies = [
 [[package]]
 name = "send-types"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=4a05dfc165898f6191070256b5641b8868dedd21#4a05dfc165898f6191070256b5641b8868dedd21"
+source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
 dependencies = [
  "base64ct",
  "hex",
@@ -18996,9 +18996,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-xml"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccd845f750803470cdd36749a6bfd386480c23cc65e4d88e1aa753fb19d0d51b"
+checksum = "dfbf22b3ca19e7a0afaf2174bc080270deb9808ea7771ffbb8794461186359f4"
 dependencies = [
  "base64 0.23.1",
  "bergshamra-c14n",

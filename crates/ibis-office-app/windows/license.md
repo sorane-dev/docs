@@ -952,7 +952,7 @@ ibisOffice の Windows 版（x64・ARM64 の zip と msi）に含まれる、ibi
 | sorane-pki | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-pki |
 | sorane-vc | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-vc |
 | sorane-workspace | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-workspace |
-| sorane-xml | 0.13.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/xml |
+| sorane-xml | 0.14.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/xml |
 | spin | 0.10.1 | MIT | https://github.com/mvdnes/spin-rs.git |
 | spin | 0.9.9 | MIT | https://github.com/mvdnes/spin-rs.git |
 | spki | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/spki |

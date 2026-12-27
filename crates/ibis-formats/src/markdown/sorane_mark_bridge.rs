@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.14.0 + `sorane-xml` 0.13.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.14.0 + `sorane-xml` 0.14.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).

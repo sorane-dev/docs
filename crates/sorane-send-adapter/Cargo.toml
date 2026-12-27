@@ -9,8 +9,8 @@ publish.workspace = true
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
 ibis-formats = { workspace = true }
-send-client = { git = "https://github.com/sorane-dev/send.git", rev = "4a05dfc165898f6191070256b5641b8868dedd21" }
-send-crypto = { git = "https://github.com/sorane-dev/send.git", rev = "4a05dfc165898f6191070256b5641b8868dedd21" }
-send-types = { git = "https://github.com/sorane-dev/send.git", rev = "4a05dfc165898f6191070256b5641b8868dedd21" }
+send-client = { git = "https://github.com/sorane-dev/send.git", rev = "a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e" }
+send-crypto = { git = "https://github.com/sorane-dev/send.git", rev = "a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e" }
+send-types = { git = "https://github.com/sorane-dev/send.git", rev = "a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

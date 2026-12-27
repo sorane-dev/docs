@@ -4,7 +4,7 @@
 
 //! Unified offline signature, RFC 3161 timestamp, and certificate-path
 //! verification adapter for Japanese official XML documents and e-Gov ZIP
-//! packages, backed by `sorane-xml` 0.13.0.
+//! packages, backed by `sorane-xml` 0.14.0.
 //!
 //! Also provides [`OfflineTrustPolicy`], shared across official XML/e-Gov ZIP
 //! and PDF verification UI so users can toggle bundled GPKI/LGPKI root anchors
