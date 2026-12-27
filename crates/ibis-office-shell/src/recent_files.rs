@@ -319,6 +319,7 @@ mod tests {
         assert!(java.contains("takePersistableUriPermission") && java.contains("getSharedPreferences(ORIGINALS_PREFS") && java.contains("Uri uri = originalOf(localPath);"));
         let ios = ibis_doc_model::test_fixture::app_text("apps/ios/main.m").expect("apps/ is here");
         assert!(ios.contains("bookmarkDataWithOptions") && ios.contains("URLByResolvingBookmarkData") && ios.contains("NSURL *url = IbisOriginalOf(localPath);"));
+        assert!(ios.contains("char *ibis_ios_original_place") && ios.contains("URLByDeletingLastPathComponent"));
     }
 
     /// K0170 P07 (the user's decision: the original file is edited directly): the working copy is a temporary file while the document is open, not a substitute for the original. Each open makes

@@ -972,6 +972,15 @@ bool ibis_ios_has_original(const char *path) {
     return IbisOriginalOf(localPath) != nil;
 }
 
+char *ibis_ios_original_place(const char *path) {
+    if (!path) return NULL;
+    NSString *localPath = [NSString stringWithUTF8String:path];
+    NSURL *url = IbisOriginalOf(localPath);
+    NSString *place = url.URLByDeletingLastPathComponent.lastPathComponent;
+    const char *utf8 = place.UTF8String;
+    return utf8 ? strdup(utf8) : NULL;
+}
+
 int ibis_ios_refresh_from_original(const char *path) {
     if (!path) return 1;
     NSString *localPath = [NSString stringWithUTF8String:path];
