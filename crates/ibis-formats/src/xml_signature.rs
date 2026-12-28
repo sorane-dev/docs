@@ -709,6 +709,20 @@ fn append_sig_lines(lines: &mut Vec<String>, source_label: &str, idx: usize, sig
     }
 }
 
+/// Build a deterministic offline LTV (long-term validation) upgrade request manifest
+/// for an official XML document via `sorane_xml::build_ltv_upgrade_request`.
+pub fn build_official_ltv_upgrade_request(
+    bytes: &[u8],
+) -> Result<sorane_xml::LtvUpgradeRequest, crate::Error> {
+    sorane_xml::build_ltv_upgrade_request(bytes).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Analyze Ideographic Variation Sequences (IVS) and special characters in an official
+/// XML document via `sorane_xml::analyze_ivs_xml`.
+pub fn analyze_official_xml_ivs(bytes: &[u8]) -> Result<sorane_xml::IvsAnalysis, crate::Error> {
+    sorane_xml::analyze_ivs_xml(bytes).map_err(|e| crate::Error::new(e.to_string()))
+}
+
 /// Format a human-readable Japanese report for the Shell signature inspection dialog.
 pub fn format_official_signature_report_text(
     report: &OfficialSignatureReport,
@@ -997,5 +1011,16 @@ mod tests {
     fn formats_unix_utc_correctly() {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(1_766_361_600), "2025-12-22T00:00:00Z");
+    }
+
+    #[test]
+    fn builds_ltv_upgrade_request_and_analyzes_ivs() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Notice><Name>葛\u{E0100}飾区</Name></Notice>"
+            .as_bytes();
+        let ltv = build_official_ltv_upgrade_request(xml).expect("ltv upgrade request");
+        assert_eq!(ltv.document_sha256.len(), 64);
+
+        let ivs = analyze_official_xml_ivs(xml).expect("ivs analysis");
+        assert!(ivs.total_occurrences >= 1, "{ivs:?}");
     }
 }
