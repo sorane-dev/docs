@@ -73,50 +73,22 @@ pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
     }
 
     let signature = doc.signatures.first().map(|sig| {
-        let (mut cert_issuer, mut cert_subject, mut cert_validity) =
-            if let Some(cert) = sig.x509_cert.as_ref() {
-                let issuer = cert.issuer_cn.clone().or_else(|| cert.issuer.clone());
-                let subject = cert.subject_cn.clone().or_else(|| cert.subject.clone());
-                let validity = match (&cert.not_before, &cert.not_after) {
-                    (Some(nb), Some(na)) => Some(format!(
-                        "{} 〜 {}",
-                        &nb[..nb.len().min(10)],
-                        &na[..na.len().min(10)]
-                    )),
-                    _ => None,
-                };
-                (issuer, subject, validity)
-            } else {
-                (None, None, None)
-            };
-
-        // Fallback for minimal synthetic DER snippets that lack full X.509 framing.
-        if sig.has_x509_certificate
-            && (cert_issuer.is_none() || cert_subject.is_none() || cert_validity.is_none())
+        let (cert_issuer, cert_subject, cert_validity) = if let Some(cert) = sig.x509_cert.as_ref()
         {
-            let text = decode_xml_bytes(data);
-            if let Ok(parsed) = crate::format_util::parse_xml_bounded(
-                &text,
-                "e-Tax XML",
-                crate::format_util::DEFAULT_MAX_XML_BYTES,
-                crate::format_util::DEFAULT_MAX_XML_NODES,
-            ) && let Some(b64) = parsed
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "X509Certificate")
-                .and_then(|n| n.text())
-                && let Some((iss, subj, val)) = crate::xmldsig::parse_x509_summary(b64)
-            {
-                if cert_issuer.is_none() {
-                    cert_issuer = iss;
-                }
-                if cert_subject.is_none() {
-                    cert_subject = subj;
-                }
-                if cert_validity.is_none() {
-                    cert_validity = val;
-                }
-            }
-        }
+            let issuer = cert.issuer_cn.clone().or_else(|| cert.issuer.clone());
+            let subject = cert.subject_cn.clone().or_else(|| cert.subject.clone());
+            let validity = match (&cert.not_before, &cert.not_after) {
+                (Some(nb), Some(na)) => Some(format!(
+                    "{} 〜 {}",
+                    &nb[..nb.len().min(10)],
+                    &na[..na.len().min(10)]
+                )),
+                _ => None,
+            };
+            (issuer, subject, validity)
+        } else {
+            (None, None, None)
+        };
 
         EtaxSignatureInfo {
             signature_method: sig.signature_method.clone(),
@@ -448,13 +420,43 @@ mod tests {
 
     #[test]
     fn parses_etax_data_envelope_with_it_labels_and_x509() {
-        // Minimal synthetic DER snippet containing two CNs and two UTCTimes
-        let der: Vec<u8> = vec![
-            0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x07, b'T', b'e', b's', b't', b' ', b'C', b'A',
-            0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x06, b'S', b'i', b'g', b'n', b'e', b'r',
-            0x17, 0x0d, b'2', b'6', b'0', b'1', b'0', b'1', b'0', b'0', b'0', b'0', b'0', b'0', b'Z',
-            0x17, 0x0d, b'2', b'9', b'1', b'2', b'3', b'1', b'2', b'3', b'5', b'9', b'5', b'9', b'Z',
-        ];
+        fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            if body.len() < 0x80 {
+                out.push(body.len() as u8);
+            } else {
+                out.push(0x81);
+                out.push(body.len() as u8);
+            }
+            out.extend_from_slice(body);
+            out
+        }
+        fn der_cn(cn: &[u8]) -> Vec<u8> {
+            let mut atv = vec![0x06, 0x03, 0x55, 0x04, 0x03];
+            atv.extend_from_slice(&der_tlv(0x0c, cn));
+            let rdn = der_tlv(0x31, &der_tlv(0x30, &atv));
+            der_tlv(0x30, &rdn)
+        }
+        let mut tbs = Vec::new();
+        // serialNumber = 1
+        tbs.extend_from_slice(&der_tlv(0x02, &[0x01]));
+        // signature AlgorithmIdentifier = sha256WithRSAEncryption
+        tbs.extend_from_slice(&der_tlv(
+            0x30,
+            &[
+                0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00,
+            ],
+        ));
+        // issuer = CN=Test CA
+        tbs.extend_from_slice(&der_cn(b"Test CA"));
+        // validity = 2026-01-01..2029-12-31
+        let mut validity = der_tlv(0x17, b"260101000000Z");
+        validity.extend_from_slice(&der_tlv(0x17, b"291231235959Z"));
+        tbs.extend_from_slice(&der_tlv(0x30, &validity));
+        // subject = CN=Signer
+        tbs.extend_from_slice(&der_cn(b"Signer"));
+        // Minimal valid ASN.1 X.509 Certificate wrapping TBSCertificate
+        let der = der_tlv(0x30, &der_tlv(0x30, &tbs));
         let b64 = crate::markdown::encode_base64(&der);
         let xml = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>

@@ -94,6 +94,7 @@ pub fn evaluate_cvss(input: &str) -> Option<CvssResult> {
             sorane_mark::CvssVersion::V3_0 => "3.0",
             sorane_mark::CvssVersion::V3_1 => "3.1",
             sorane_mark::CvssVersion::V4_0 => "4.0",
+            _ => "unknown",
         };
         let severity = match res.severity {
             sorane_mark::CvssSeverity::None => SeverityRating::None,

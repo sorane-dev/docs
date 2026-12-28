@@ -173,6 +173,111 @@ fn strip_embedded_objects(service: &mut Service, args: &Value) -> Result<Value, 
     Ok(json!({ "written": output.display().to_string(), "bytes": copy.len(), "removed": removed }))
 }
 
+fn xml_security_audit(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["xml", "xtx", "svg", "zip"],
+        true,
+    )?;
+    let bytes = read_embedded_source(&path)?;
+    let is_zip = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        || bytes.starts_with(b"PK\x03\x04");
+    let triage = if is_zip {
+        ibis_formats::static_triage::triage_zip_bytes(&bytes)
+    } else {
+        ibis_formats::static_triage::triage_xml_bytes(&bytes)
+    };
+    let mut out = json!({
+        "path": path.display().to_string(),
+        "format": triage.format,
+        "risk_level": triage.risk_level,
+        "safe": triage.signals.is_empty(),
+        "signals": triage.signals,
+    });
+    if args.get("include_ivs").and_then(Value::as_bool).unwrap_or(false) && !is_zip {
+        let ivs = ibis_formats::xml_signature::analyze_official_xml_ivs(&bytes)
+            .map_err(|e| ToolError::invalid(format!("IVS analysis failed: {e}")))?;
+        out["ivs"] = serde_json::to_value(ivs)
+            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+    }
+    if args
+        .get("include_ltv_request")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && !is_zip
+    {
+        let ltv = ibis_formats::xml_signature::build_official_ltv_upgrade_request(&bytes)
+            .map_err(|e| ToolError::invalid(format!("LTV upgrade request failed: {e}")))?;
+        out["ltv_request"] = serde_json::to_value(ltv)
+            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+    }
+    Ok(out)
+}
+
+fn export_disarmed_xml(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let source = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["xml", "xtx", "svg", "zip"],
+        true,
+    )?;
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .ok_or_else(|| ToolError::invalid("source file must have an extension"))?;
+    let output = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &[ext.as_str()],
+        false,
+    )?;
+    let strict = match args.opt_str("profile")?.unwrap_or("gov-document") {
+        "strict" => true,
+        "gov-document" | "gov_document" | "standard" | "default" => false,
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported profile '{other}' (expected gov-document or strict)"
+            )));
+        }
+    };
+    let include_sarif = args
+        .get("include_sarif")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let bytes = read_embedded_source(&source)?;
+
+    let (out_bytes, report) = if ext == "svg" {
+        let disarmed =
+            ibis_formats::sanitize::disarm_svg_bytes(&bytes, strict).map_err(ToolError::invalid)?;
+        (disarmed.xml.into_bytes(), disarmed.report)
+    } else if ext == "zip" || bytes.starts_with(b"PK\x03\x04") {
+        let disarmed =
+            ibis_formats::sanitize::disarm_zip_bytes(&bytes, strict).map_err(ToolError::invalid)?;
+        (disarmed.bytes, disarmed.report)
+    } else {
+        let disarmed =
+            ibis_formats::sanitize::disarm_xml_bytes(&bytes, strict).map_err(ToolError::invalid)?;
+        (disarmed.xml.into_bytes(), disarmed.report)
+    };
+    write_new_copy(&output, &out_bytes)?;
+    let mut res = json!({
+        "written": output.display().to_string(),
+        "bytes": out_bytes.len(),
+        "report": report,
+    });
+    if include_sarif {
+        let sarif_val: Value = serde_json::from_str(&report.to_sarif_json())
+            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        res["sarif"] = sarif_val;
+    }
+    Ok(res)
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -233,6 +338,41 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: sanitize,
+        },
+        Tool {
+            name: "app_get_xml_security_audit",
+            description: "Run static XXE, XInclude, XSLT, encoding, ZIP-bomb, and XSW security auditing on XML, XTX, SVG, or ZIP files via sorane-xml 1.1, with optional IVS analysis and LTV upgrade request output.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .xml, .xtx, .svg, or .zip file path.")),
+                        ("include_ivs", boolean("Include Ideographic Variation Sequence (IVS) analysis for XML/SVG inputs (default: false).")),
+                        ("include_ltv_request", boolean("Include offline LTV upgrade request manifest for XML inputs (default: false).")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: xml_security_audit,
+        },
+        Tool {
+            name: "app_export_disarmed_xml",
+            description: "Disarm and reconstruct untrusted XML, XTX, SVG, or ZIP files via sorane-xml 1.1 pure-Rust CDR, writing a new file with SHA-256 manifest and optional SARIF 2.1.0 report.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable source .xml, .xtx, .svg, or .zip file path.")),
+                        ("output_path", string("New destination file path (matching extension). Must not exist.")),
+                        ("profile", json!({"enum": ["gov-document", "strict"], "description": "CDR policy profile (default: gov-document)."})),
+                        ("include_sarif", boolean("Include SARIF 2.1.0 audit output in response JSON (default: false).")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: export_disarmed_xml,
         },
     ]
 }
@@ -399,6 +539,85 @@ mod tests {
         assert!(r2.get("hidden_slides").is_none());
         assert_eq!(r2["off_slide_objects_count"], 0);
         assert_eq!(r2["has_thumbnail"], false);
+    }
+
+    #[test]
+    fn xml_security_audit_and_cdr_disarm_mcp_tools_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let xxe_path = dir.path().join("xxe.xml");
+        let ivs_path = dir.path().join("ivs.xml");
+        let svg_src = dir.path().join("unsafe.svg");
+        let svg_dst = dir.path().join("safe.svg");
+
+        fs::write(
+            &xxe_path,
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<Notice>&xxe;</Notice>"#,
+        )
+        .unwrap();
+        fs::write(
+            &ivs_path,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Notice><City>葛\u{E0100}飾区</City></Notice>"
+                .as_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            &svg_src,
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+  <script>alert(1)</script>
+  <rect x="0" y="0" width="40" height="40" onclick="evil()"/>
+</svg>"#,
+        )
+        .unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let xxe_res = svc
+            .call("app_get_xml_security_audit", &json!({ "path": xxe_path }))
+            .expect("audit xxe");
+        assert_eq!(xxe_res["risk_level"], "High");
+        assert_eq!(xxe_res["safe"], false);
+
+        let ivs_res = svc
+            .call(
+                "app_get_xml_security_audit",
+                &json!({
+                    "path": ivs_path,
+                    "include_ivs": true,
+                    "include_ltv_request": true,
+                }),
+            )
+            .expect("audit clean xml with ivs and ltv");
+        assert_eq!(ivs_res["risk_level"], "Clean");
+        assert_eq!(ivs_res["safe"], true);
+        assert!(ivs_res["ivs"]["total_occurrences"].as_u64().unwrap() >= 1);
+        assert_eq!(
+            ivs_res["ltv_request"]["document_sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+
+        let cdr_res = svc
+            .call(
+                "app_export_disarmed_xml",
+                &json!({
+                    "path": svg_src,
+                    "output_path": svg_dst,
+                    "profile": "strict",
+                    "include_sarif": true,
+                }),
+            )
+            .expect("disarm svg");
+        assert_eq!(cdr_res["report"]["output_safe"], true);
+        assert_eq!(cdr_res["sarif"]["version"], "2.1.0");
+        let disarmed_text = fs::read_to_string(&svg_dst).unwrap();
+        assert!(!disarmed_text.contains("<script"));
+        assert!(!disarmed_text.contains("onclick"));
+        assert!(disarmed_text.contains("<rect"));
     }
 }
 

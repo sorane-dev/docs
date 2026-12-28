@@ -620,7 +620,8 @@ fn collect_all_text(doc: &Document) -> String {
         .unwrap_or_default()
 }
 
-/// Official Japanese My Number (12-digit Individual Number) check-digit validator.
+/// Official Japanese My Number (12-digit Individual Number) check-digit validator,
+/// backed by `sorane_xml::is_valid_my_number` with repeated-digit rejection.
 pub fn is_valid_mynumber_12(digits: &str) -> bool {
     let bytes = digits.as_bytes();
     if bytes.len() != 12 || !bytes.iter().all(u8::is_ascii_digit) {
@@ -630,15 +631,32 @@ pub fn is_valid_mynumber_12(digits: &str) -> bool {
     if bytes.iter().all(|&b| b == bytes[0]) {
         return false;
     }
-    let mut sum: u32 = 0;
-    for n in 1..=11usize {
-        let p = (bytes[11 - n] - b'0') as u32;
-        let q = if n <= 6 { (n + 1) as u32 } else { (n - 5) as u32 };
-        sum += p * q;
-    }
-    let rem = sum % 11;
-    let check = if rem <= 1 { 0 } else { 11 - rem };
-    (bytes[11] - b'0') as u32 == check
+    sorane_xml::is_valid_my_number(digits)
+}
+
+fn build_cdr_options(strict: bool) -> sorane_xml::DisarmOptions {
+    let mut opts = sorane_xml::DisarmOptions::default();
+    opts.profile = if strict {
+        sorane_xml::DisarmProfile::Strict
+    } else {
+        sorane_xml::DisarmProfile::GovDocument
+    };
+    opts
+}
+
+/// Disarm and reconstruct untrusted XML bytes using `sorane-xml` 1.1 pure-Rust CDR.
+pub fn disarm_xml_bytes(bytes: &[u8], strict: bool) -> Result<sorane_xml::DisarmedXml, String> {
+    sorane_xml::disarm_xml(bytes, &build_cdr_options(strict)).map_err(|e| e.to_string())
+}
+
+/// Disarm and reconstruct untrusted SVG bytes using `sorane-xml` 1.1 strict allowlist CDR.
+pub fn disarm_svg_bytes(bytes: &[u8], strict: bool) -> Result<sorane_xml::DisarmedXml, String> {
+    sorane_xml::disarm_svg(bytes, &build_cdr_options(strict)).map_err(|e| e.to_string())
+}
+
+/// Disarm and repack an untrusted ZIP archive using `sorane-xml` 1.1 pure-Rust CDR.
+pub fn disarm_zip_bytes(bytes: &[u8], strict: bool) -> Result<sorane_xml::DisarmedZip, String> {
+    sorane_xml::disarm_zip(bytes, &build_cdr_options(strict)).map_err(|e| e.to_string())
 }
 
 fn scan_pii_in_text(text: &str, location: &str, out: &mut Vec<PiiFinding>) {
@@ -1176,5 +1194,40 @@ mod tests {
         assert!(after.printer_settings_parts.is_empty());
         assert!(after.hidden_defined_names.is_empty());
         assert!(after.external_link_parts.is_empty());
+    }
+
+    #[test]
+    fn disarms_svg_xml_and_zip_via_sorane_xml_cdr() {
+        let svg = br#"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+  <script>alert(1)</script>
+  <rect x="0" y="0" width="50" height="50" onclick="evil()"/>
+</svg>"#;
+        let disarmed_svg = disarm_svg_bytes(svg, true).expect("disarm svg");
+        assert!(disarmed_svg.is_svg);
+        assert!(disarmed_svg.report.output_safe);
+        assert!(!disarmed_svg.xml.contains("<script"));
+        assert!(!disarmed_svg.xml.contains("onclick"));
+        assert!(disarmed_svg.xml.contains("<rect"));
+
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- comment -->
+<?custom-pi data?>
+<Notice><Body>Safe</Body></Notice>"#;
+        let disarmed_xml = disarm_xml_bytes(xml, true).expect("disarm xml");
+        assert!(disarmed_xml.report.output_safe);
+        assert_eq!(disarmed_xml.report.input_sha256.len(), 64);
+        assert_eq!(disarmed_xml.report.output_sha256.len(), 64);
+        assert!(!disarmed_xml.xml.contains("custom-pi"));
+        assert!(disarmed_xml.report.to_sarif_json().contains("2.1.0"));
+
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        writer
+            .add("notice.xml", ibis_ooxml::zip::EntryMeta::new(), xml)
+            .unwrap();
+        let zip = writer.finish().unwrap();
+        let disarmed_zip = disarm_zip_bytes(&zip, true).expect("disarm zip");
+        assert!(disarmed_zip.report.output_safe);
+        assert!(disarmed_zip.retained_entries.iter().any(|e| e == "notice.xml"));
     }
 }

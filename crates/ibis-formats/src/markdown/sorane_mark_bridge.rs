@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.14.0 + `sorane-xml` 0.14.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 1.0 + `sorane-xml` 1.1.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
@@ -10,7 +10,7 @@
 //!    using `EditionContainerMode::PreserveAuthoring` and `ResolveOptions::expand_front_matter_vars`).
 //! 3. Host-agnostic asset resolution (`resolve_document_assets` with native `FsAssetResolver` / wasm `MemoryAssetResolver`).
 //! 4. Unified declarative fence routing (`fence_routing` via `RenderExtensions::fence_capabilities`) & structured block IR (`RenderExtensions::render_fence_blocks`).
-//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 0.14.0 CSS `annotate=true` spec overlays.
+//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) using native `sorane-mark` 1.0 CSS `annotate=true` spec overlays.
 //! 6. CriticMarkup extraction, Typst / WebPub manifest export, Japanese typesetting profiles, source map, spec graph/diff, and project config discovery.
 
 use std::collections::BTreeMap;
@@ -51,9 +51,9 @@ pub(super) const LEGACY_BROWSER_MARKER: &str = "__browser_html__";
 /// editor LSP completion and hover tooling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFenceSpec {
-    pub language: &'static str,
+    pub language: String,
     pub provider: &'static str,
-    pub summary: &'static str,
+    pub summary: String,
     pub attributes: &'static [(&'static str, &'static str)],
 }
 
@@ -62,6 +62,7 @@ const GOV_XML_FENCE_ATTRS: &[(&str, &str)] = &[
     ("layout=svg", "Render a summary or domain SVG preview"),
     ("layout=diagram", "Render a domain SVG diagram preview"),
     ("table=true", "Include accompanying structured tables alongside SVG/diagram output"),
+    ("layout=form", "Render sandboxed official XSLT 1.0 form preview (requires xsl= or <?xml-stylesheet?>)"),
     ("layout=markdown", "Render extracted Markdown summary"),
     ("layout=source", "Show original XML source only"),
     ("source=full", "Include collapsible original XML source"),
@@ -79,16 +80,17 @@ pub fn unified_fence_capabilities(info: &str) -> Option<FenceCapabilities> {
 }
 
 /// Return metadata specifications for all host-registered extension fences (currently
-/// `sorane-xml` official Japanese XML formats).
+/// `sorane-xml` official Japanese and international XML formats).
 pub fn extension_fence_specs() -> &'static [ExtensionFenceSpec] {
     static SPECS: OnceLock<Vec<ExtensionFenceSpec>> = OnceLock::new();
     SPECS.get_or_init(|| {
-        sorane_xml::SUPPORTED_FENCE_LANGUAGES
-            .iter()
-            .map(|&language| ExtensionFenceSpec {
-                language,
+        sorane_xml::FormatRegistry::default_builtin()
+            .fence_language_infos()
+            .into_iter()
+            .map(|info| ExtensionFenceSpec {
+                language: info.language,
                 provider: "sorane-xml",
-                summary: gov_xml_fence_summary(language),
+                summary: info.label,
                 attributes: GOV_XML_FENCE_ATTRS,
             })
             .collect()
@@ -100,52 +102,6 @@ pub fn lookup_extension_fence_spec(lang: &str) -> Option<&'static ExtensionFence
     extension_fence_specs()
         .iter()
         .find(|spec| spec.language.eq_ignore_ascii_case(lang))
-}
-
-fn gov_xml_fence_summary(lang: &str) -> &'static str {
-    match lang {
-        "gov-xml" => "Japanese official XML auto-detected preview (e-Gov, e-Tax, MOJ, MynaPortal, FHIR, ISO 20022, geospatial, security, publishing, etc.).",
-        "egov-xml" | "egov-notice" => "e-Gov / Japan Pension Service official notice or application XML preview.",
-        "etax" => "NTA e-Tax national tax filing XML preview.",
-        "eltax" => "eLTAX local tax filing XML preview.",
-        "tax-deduction" | "kojo-xml" => "NTA electronic tax deduction certificate & payment report XML (TEG/HSZ) preview.",
-        "moj-touki" | "touki-xml" => "MOJ online registration & deposit (登記・供託) XML preview.",
-        "moj-map" | "chizu-xml" => "MOJ cadastral map XML (登記所備付地図) with North-up SVG parcel boundary preview.",
-        "edinet-xbrl" | "xbrl-xml" => "EDINET / FSA XBRL financial disclosure XML preview.",
-        "ixbrl" => "Inline XBRL (iXBRL 2013/2008 XHTML) financial disclosure preview.",
-        "myna-xml" => "MynaPortal HL7 CDA health checkup / medical expense / e-prescription / referral XML preview.",
-        "fhir-xml" | "jp-fhir" => "HL7 FHIR R4 / JP Core clinical XML document preview.",
-        "pmda-xml" | "packins-xml" => "PMDA electronic package insert XML (医療用医薬品・医療機器 電子添文) preview.",
-        "jp-pint" => "JP PINT / UBL 2.1 Invoice & CreditNote XML preview.",
-        "peppol-ubl" | "ubl-xml" => "Peppol BIS / UBL 2.1 trade document (Order, DespatchAdvice, ReceiptAdvice, MLR) preview.",
-        "jma-xml" => "Japan Meteorological Agency (JMA) disaster prevention XML & Atom feed preview.",
-        "l-alert" => "L-Alert / Public Information Commons EDXL XML preview.",
-        "cap-xml" => "OASIS CAP 1.2/1.1 emergency alert XML preview with area polygon SVG.",
-        "egov-law-xml" | "law-xml" => "e-Gov standard Japanese law XML (<Law> / <LawFullText>) preview.",
-        "jpo-xml" => "Japan Patent Office (JPO) / WIPO ST.96 & ST.36 patent XML preview.",
-        "iso20022" | "zengin-xml" => "ISO 20022 / Zengin EDI (ZEDI) financial XML preview.",
-        "cals-xml" => "MLIT/MAFF/municipal CALS/EC electronic delivery XML preview.",
-        "boring-xml" | "kunijiban" => "MLIT geotechnical borehole columnar log XML (ボーリング柱状図) preview with SVG diagram.",
-        "landxml" | "j-landxml" => "MLIT i-Construction J-LandXML / LandXML 1.2 alignment & TIN surface preview.",
-        "gsi-gml" | "fgd-gml" | "ksj-gml" => "GSI Fundamental Geospatial Data (FGD/DKGD/DKGNI) and MLIT KSJ GML preview.",
-        "citygml" | "plateau-gml" => "MLIT PLATEAU / CityGML 2.0 & 3.0 (i-UR) building footprint & flood-risk preview.",
-        "kml" | "kml-xml" | "gpx-xml" => "KML 2.2 / GPX 1.1 geospatial XML preview with North-up SVG map.",
-        "cyclonedx-xml" => "CycloneDX SBOM XML preview.",
-        "spdx-xml" => "SPDX RDF/XML SBOM preview.",
-        "jvn-xml" => "JVN iPedia vulnerability advisory RDF/XML preview.",
-        "scap-xml" | "oval-xml" | "xccdf-xml" => "SCAP / OVAL / XCCDF security benchmark XML preview.",
-        "jats-xml" => "JATS / BITS scholarly article XML preview.",
-        "epub-opf" => "EPUB OPF / NCX publication metadata & spine XML preview.",
-        "tei-xml" => "TEI P5 humanities/text encoding XML preview.",
-        "ifc-xml" | "ifcxml" => "buildingSMART IFCXML BIM model XML preview.",
-        "dcat-xml" => "W3C DCAT RDF/XML data catalog preview.",
-        "saml-xml" => "SAML 2.0 metadata XML preview.",
-        "xacml-xml" => "XACML authorization policy XML preview.",
-        "ooxml-xml" => "OOXML standalone XML document preview.",
-        "odf-xml" => "OpenDocument (ODF) standalone XML preview.",
-        "rss-xml" | "atom-xml" => "RSS 2.0 / RSS 1.0 RDF / Atom 1.0 syndication feed XML preview.",
-        _ => "Official XML document preview via sorane-xml.",
-    }
 }
 
 /// In-memory [`AssetResolver`] for Wasm/virtual callers without filesystem access.
@@ -174,6 +130,7 @@ pub struct MarkdownHtmlOptions<'a> {
     pub targets: &'a [&'a str],
     pub preserve_speaker_notes: bool,
     pub dual_theme: bool,
+    pub allow_safe_html: bool,
 }
 
 impl Default for MarkdownHtmlOptions<'_> {
@@ -189,6 +146,7 @@ impl Default for MarkdownHtmlOptions<'_> {
             targets: &[],
             preserve_speaker_notes: false,
             dual_theme: false,
+            allow_safe_html: false,
         }
     }
 }
@@ -222,6 +180,7 @@ pub fn render_markdown_to_html(
         highlight_code: opts.highlight_code,
         targets: opts.targets.iter().map(|s| (*s).to_owned()).collect(),
         preserve_speaker_notes: opts.preserve_speaker_notes,
+        allow_safe_html: opts.allow_safe_html,
         vars,
         includes,
         ..RenderOptions::default()
@@ -1209,7 +1168,7 @@ fn extract_embedded_png(html: &str) -> Option<Vec<u8>> {
 }
 
 /// Render a `browser` / `window` (including `browser html ... annotate=true`) fence via
-/// `sorane-mark` 0.14.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
+/// `sorane-mark` 1.0's `browser-mockups` engine (native pure-CSS `[data-spec-id]` overlay),
 /// returning raw PNG bytes and pixel dimensions.
 pub(super) fn render_browser_fence(
     info: &str,
@@ -3539,5 +3498,57 @@ typesetting:
             v04_text.contains("株式会社そらねホールディングス"),
             "{v04_text}"
         );
+
+        // 5. sorane-xml 1.1: newly added public/institutional XML fences auto-discovered with registry labels
+        for lang in ["icba-xml", "nta-houjin", "myna-record", "sdmx-xml"] {
+            let spec = lookup_extension_fence_spec(lang)
+                .unwrap_or_else(|| panic!("expected extension_fence_specs() to auto-discover {lang}"));
+            assert!(!spec.summary.trim().is_empty(), "empty summary for {lang}");
+        }
+
+        // 6. sorane-mark 1.0 Wave 1-3 fences route cleanly via unified_fence_capabilities
+        for (info, expected) in [
+            (
+                "cddl preview",
+                super::super::fence_routing::FenceRoute::SoraneMarkBlocks,
+            ),
+            (
+                "x509 preview",
+                super::super::fence_routing::FenceRoute::SoraneMarkBlocks,
+            ),
+            (
+                "wireguard preview",
+                super::super::fence_routing::FenceRoute::SoraneMarkBlocks,
+            ),
+            (
+                "github-actions preview layout=diagram",
+                super::super::fence_routing::FenceRoute::SoraneMarkSvg {
+                    preserve_code_style: true,
+                },
+            ),
+        ] {
+            assert_eq!(
+                super::super::fence_routing::classify_fence(
+                    info,
+                    super::super::MarkdownTarget::Document
+                ),
+                expected,
+                "unexpected route for {info}"
+            );
+        }
+
+        // 7. sorane-mark 1.0 allow_safe_html option preserves safe HTML tags while stripping <script>
+        let safe_md = "<div class=\"callout\"><p>Safe <strong>text</strong></p></div>\n\n<script>alert(1)</script>\n";
+        let safe_out = render_markdown_to_html(
+            safe_md,
+            &MarkdownHtmlOptions {
+                allow_safe_html: true,
+                ..MarkdownHtmlOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(safe_out.html.contains("<div class=\"callout\">"), "{}", safe_out.html);
+        assert!(safe_out.html.contains("<strong>text</strong>"), "{}", safe_out.html);
+        assert!(!safe_out.html.contains("<script>"), "{}", safe_out.html);
     }
 }

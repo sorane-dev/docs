@@ -339,6 +339,44 @@ pub fn triage_pdf_bytes(bytes: &[u8]) -> TriageReport {
     TriageReport::from_signals("PDF", signals)
 }
 
+fn triage_report_from_xml_audit(
+    format: &str,
+    report: sorane_xml::XmlSecurityAuditReport,
+) -> TriageReport {
+    let signals = report
+        .findings
+        .into_iter()
+        .map(|f| {
+            let severity = match f.severity {
+                sorane_xml::SecuritySeverity::Critical | sorane_xml::SecuritySeverity::High => {
+                    TriageSeverity::High
+                }
+                sorane_xml::SecuritySeverity::Medium => TriageSeverity::Medium,
+                sorane_xml::SecuritySeverity::Low => TriageSeverity::Low,
+            };
+            TriageSignal {
+                severity,
+                category: format!("{:?}", f.code),
+                location: f.location.unwrap_or_else(|| "xml".to_owned()),
+                detail: f.message,
+            }
+        })
+        .collect();
+    TriageReport::from_signals(format, signals)
+}
+
+/// Perform static XXE, XInclude, XSLT, encoding, and XSW security triage on XML/SVG bytes
+/// via `sorane-xml` 1.1.
+pub fn triage_xml_bytes(bytes: &[u8]) -> TriageReport {
+    triage_report_from_xml_audit("XML", sorane_xml::audit_xml_security(bytes))
+}
+
+/// Perform static ZIP-slip, ZIP-bomb, and embedded XML/XSLT security triage on ZIP bytes
+/// via `sorane-xml` 1.1.
+pub fn triage_zip_bytes(bytes: &[u8]) -> TriageReport {
+    triage_report_from_xml_audit("ZIP", sorane_xml::audit_zip_security(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +433,29 @@ mod tests {
             .signals
             .iter()
             .any(|s| s.category == "PDF Auto-Action"));
+    }
+
+    #[test]
+    fn triages_xml_and_zip_via_sorane_xml_security_audit() {
+        let benign = br#"<?xml version="1.0" encoding="UTF-8"?><Notice><Body>OK</Body></Notice>"#;
+        let benign_report = triage_xml_bytes(benign);
+        assert_eq!(benign_report.risk_level, "Clean");
+        assert!(benign_report.signals.is_empty());
+
+        let xxe = br#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+<Notice>&xxe;</Notice>"#;
+        let xxe_report = triage_xml_bytes(xxe);
+        assert_eq!(xxe_report.risk_level, "High");
+        assert!(!xxe_report.signals.is_empty());
+
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        writer
+            .add("evil.xml", ibis_ooxml::zip::EntryMeta::new(), xxe)
+            .unwrap();
+        let zip = writer.finish().unwrap();
+        let zip_report = triage_zip_bytes(&zip);
+        assert_eq!(zip_report.risk_level, "High");
+        assert!(!zip_report.signals.is_empty());
     }
 }

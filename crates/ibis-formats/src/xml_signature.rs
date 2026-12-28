@@ -504,6 +504,7 @@ fn format_check_ja(check: &SignatureCheck) -> String {
         SignatureCheck::Mismatch => "不一致（改ざん・破損の可能性）".to_owned(),
         SignatureCheck::Unsupported(why) => format!("未対応 ({why})"),
         SignatureCheck::Unavailable(why) => format!("検証不可 ({why})"),
+        _ => "不明な検証結果".to_owned(),
     }
 }
 
@@ -513,6 +514,7 @@ fn format_trust_ja(trust: SignerTrust, path: Option<&CertificatePathReport>) -> 
         SignerTrust::PathValidated => "検証成功（指定ルートCAまで到達）",
         SignerTrust::Rejected => "拒否（失効・期限外・または方針不適合）",
         SignerTrust::Indeterminate => "判定保留（ルート未到達または失効情報不足）",
+        _ => "不明（未対応の信頼状態）",
     };
     if let Some(p) = path {
         let rev = match p.revocation {
@@ -520,6 +522,7 @@ fn format_trust_ja(trust: SignerTrust, path: Option<&CertificatePathReport>) -> 
             RevocationStatus::Good => "失効確認: 有効 (Good)",
             RevocationStatus::Revoked => "失効確認: 失効済み (Revoked)",
             RevocationStatus::Unknown => "失効確認: 不明 (Unknown)",
+            _ => "失効確認: 不明（未対応状態）",
         };
         if let Some(reason) = p.reason.as_deref() {
             format!("{base} / {rev}（{reason}）")
@@ -577,6 +580,7 @@ fn format_timestamp_line(index: usize, ts: &TimestampEvidence) -> String {
                 CertificatePathStatus::Validated => "TSAパス一致",
                 CertificatePathStatus::Rejected => "TSAパス拒否",
                 CertificatePathStatus::Indeterminate => "TSAパス保留",
+                _ => "TSAパス不明",
             };
             format!(" / {st}")
         })
@@ -695,6 +699,7 @@ fn append_sig_lines(lines: &mut Vec<String>, source_label: &str, idx: usize, sig
             CertificatePathStatus::Validated => "有効（タイムスタンプ時刻基準）",
             CertificatePathStatus::Rejected => "拒否（タイムスタンプ時刻基準）",
             CertificatePathStatus::Indeterminate => "保留（タイムスタンプ時刻基準）",
+            _ => "不明（タイムスタンプ時刻基準）",
         };
         lines.push(format!(
             "　タイムスタンプ時刻での証明書評価：{}（評価時刻: {}）",
@@ -702,6 +707,20 @@ fn append_sig_lines(lines: &mut Vec<String>, source_label: &str, idx: usize, sig
             format_unix_utc(hist.verification_time_unix_seconds)
         ));
     }
+}
+
+/// Build a deterministic offline LTV (long-term validation) upgrade request manifest
+/// for an official XML document via `sorane_xml::build_ltv_upgrade_request`.
+pub fn build_official_ltv_upgrade_request(
+    bytes: &[u8],
+) -> Result<sorane_xml::LtvUpgradeRequest, crate::Error> {
+    sorane_xml::build_ltv_upgrade_request(bytes).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Analyze Ideographic Variation Sequences (IVS) and special characters in an official
+/// XML document via `sorane_xml::analyze_ivs_xml`.
+pub fn analyze_official_xml_ivs(bytes: &[u8]) -> Result<sorane_xml::IvsAnalysis, crate::Error> {
+    sorane_xml::analyze_ivs_xml(bytes).map_err(|e| crate::Error::new(e.to_string()))
 }
 
 /// Format a human-readable Japanese report for the Shell signature inspection dialog.
@@ -992,5 +1011,16 @@ mod tests {
     fn formats_unix_utc_correctly() {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(1_766_361_600), "2025-12-22T00:00:00Z");
+    }
+
+    #[test]
+    fn builds_ltv_upgrade_request_and_analyzes_ivs() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Notice><Name>葛\u{E0100}飾区</Name></Notice>"
+            .as_bytes();
+        let ltv = build_official_ltv_upgrade_request(xml).expect("ltv upgrade request");
+        assert_eq!(ltv.document_sha256.len(), 64);
+
+        let ivs = analyze_official_xml_ivs(xml).expect("ivs analysis");
+        assert!(ivs.total_occurrences >= 1, "{ivs:?}");
     }
 }

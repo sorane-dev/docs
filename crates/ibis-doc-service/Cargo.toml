@@ -28,6 +28,9 @@ sha2 = "0.10"
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tempfile = "3"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ibis-formats = { workspace = true, features = ["typeset"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 miniz_oxide = "0.8"
