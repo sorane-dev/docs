@@ -18,11 +18,12 @@ use std::sync::OnceLock;
 use ibis_vba_abi::{
     AbiVersionFn, FreeBufFn, IBIS_VBA_ABI_VERSION, IBIS_VBA_ERR_RUNTIME, IBIS_VBA_OK, IbisVbaBuf,
     IbisVbaHostVtable, IbisVbaSession, InvokeFn, OP_EVAL_EXPR, OP_INVOKE_PROC, OP_LOAD_MODULE,
-    OP_LOAD_MODULES, OP_LOAD_VBA_PROJECT, OP_PING, OP_RESET_SESSION, OP_RUN_WORKBOOK_MACRO,
-    OP_SET_SANDBOX_CONFIG, OP_VBE_COMPLETE, OP_VBE_DEBUG_EVAL, OP_VBE_DEBUG_START,
-    OP_VBE_DEBUG_STEP, OP_VBE_DIAGNOSTICS, OP_VBE_LIST_MODULES, OP_VBE_RECORD_ACTIONS,
-    OP_VBE_USERFORM_RUN, OP_VBE_WRITE_PROJECT_BIN, SYM_ABI_VERSION, SYM_FREE_BUF, SYM_INVOKE,
-    SYM_SESSION_FREE, SYM_SESSION_NEW, SessionFreeFn, SessionNewFn, decode_fields, encode_fields,
+    OP_LOAD_MODULES, OP_LOAD_VBA_PROJECT, OP_PING, OP_RESET_SESSION, OP_RUN_ACCESS_MACRO,
+    OP_RUN_WORKBOOK_MACRO, OP_SET_SANDBOX_CONFIG, OP_VBE_COMPLETE, OP_VBE_DEBUG_EVAL,
+    OP_VBE_DEBUG_START, OP_VBE_DEBUG_STEP, OP_VBE_DIAGNOSTICS, OP_VBE_LIST_MODULES,
+    OP_VBE_RECORD_ACTIONS, OP_VBE_USERFORM_RUN, OP_VBE_WRITE_PROJECT_BIN, SYM_ABI_VERSION,
+    SYM_FREE_BUF, SYM_INVOKE, SYM_SESSION_FREE, SYM_SESSION_NEW, SessionFreeFn, SessionNewFn,
+    decode_fields, encode_fields,
 };
 
 /// Whether this binary was compiled as a distribution build.
@@ -317,6 +318,10 @@ impl OwnedVbaSession {
     pub fn vbe_debug_eval_json(&mut self, req: &serde_json::Value) -> Result<serde_json::Value, VbaCallError> {
         self.as_session_mut(|s| s.vbe_debug_eval_json(req))
     }
+
+    pub fn run_access_macro_json(&mut self, req: &serde_json::Value) -> Result<serde_json::Value, VbaCallError> {
+        self.as_session_mut(|s| s.run_access_macro_json(req))
+    }
 }
 
 impl Drop for OwnedVbaSession {
@@ -457,6 +462,12 @@ impl VbaSession<'_> {
     /// Run a workbook macro (`mode = "proc"` or `"auto_open"`) through the Excel Object Model in the DLL.
     pub fn run_workbook_macro_json(&mut self, req: &serde_json::Value) -> Result<serde_json::Value, VbaCallError> {
         self.invoke_json(OP_RUN_WORKBOOK_MACRO, req, "RunMacroResult")
+    }
+
+    /// Run a Microsoft Access VBA procedure (`Module.Proc`, `Form_*.Control_Click`, or `Proc`)
+    /// through `AccessHost` and SQLite/Turso inside the on-demand DLL.
+    pub fn run_access_macro_json(&mut self, req: &serde_json::Value) -> Result<serde_json::Value, VbaCallError> {
+        self.invoke_json(OP_RUN_ACCESS_MACRO, req, "RunAccessMacroResult")
     }
 
     /// Check syntax diagnostics across VBA modules inside the DLL (`T27`).

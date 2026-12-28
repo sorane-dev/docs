@@ -270,6 +270,13 @@ fn load_workbook_modules_via_rt(editor: &BaseEditor, rt: &VbaRuntime) -> Vec<Vba
             return parsed;
         }
     }
+    let access_mods: Vec<VbaModuleDraft> = vba_bridge::extract_access_vba_modules_from_editor(editor)
+        .into_iter()
+        .map(|(name, kind, source)| VbaModuleDraft { name, kind, source })
+        .collect();
+    if !access_mods.is_empty() {
+        return access_mods;
+    }
     vec![default_module_draft()]
 }
 
@@ -838,16 +845,21 @@ impl BaseEditor {
         };
 
         let res = with_vba_runtime(self, dll_override.as_ref(), cx, |this, rt, cx| {
-            vba_bridge::run_macro_in_editor(
-                this,
-                rt,
-                None,
-                Some(&mods_json),
-                "proc",
-                &proc_target,
-                cx,
-            )
-            .map_err(|e| e.to_string())
+            if vba_bridge::is_access_vba_editor(this) {
+                vba_bridge::run_access_macro_in_editor(this, rt, &mods_json, &proc_target, true)
+                    .map_err(|e| e.to_string())
+            } else {
+                vba_bridge::run_macro_in_editor(
+                    this,
+                    rt,
+                    None,
+                    Some(&mods_json),
+                    "proc",
+                    &proc_target,
+                    cx,
+                )
+                .map_err(|e| e.to_string())
+            }
         });
         match res {
             Ok(outcome) => {
@@ -885,16 +897,21 @@ impl BaseEditor {
         };
         let mods_json = modules_to_json(&self.wb().vba_project_modules);
         let res = with_vba_runtime(self, dll_override.as_ref(), cx, |this, rt, cx| {
-            vba_bridge::run_macro_in_editor(
-                this,
-                rt,
-                None,
-                Some(&mods_json),
-                "proc",
-                &proc_name,
-                cx,
-            )
-            .map_err(|e| e.to_string())
+            if vba_bridge::is_access_vba_editor(this) {
+                vba_bridge::run_access_macro_in_editor(this, rt, &mods_json, &proc_name, true)
+                    .map_err(|e| e.to_string())
+            } else {
+                vba_bridge::run_macro_in_editor(
+                    this,
+                    rt,
+                    None,
+                    Some(&mods_json),
+                    "proc",
+                    &proc_name,
+                    cx,
+                )
+                .map_err(|e| e.to_string())
+            }
         });
         if let Some(mp) = self.wb_mut().panels.vba_macros.as_mut() {
             mp.status_message = match res {

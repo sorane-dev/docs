@@ -7,7 +7,7 @@
 
 use std::fs;
 
-use ibis_formats::vba_inspect::{inspect_ooxml_vba, inspect_vba_project_bytes};
+use ibis_formats::vba_inspect::{inspect_mdbx_vba, inspect_ooxml_vba, inspect_vba_project_bytes};
 use serde_json::Value;
 
 use crate::catalog::{Access, Tool, object, string};
@@ -19,7 +19,7 @@ fn inspect_vba(service: &mut Service, args: &Value) -> Result<Value, ToolError> 
     let path = paths::resolve(
         &service.allow_dirs,
         args.str_arg("path")?,
-        &["xlsm", "docm", "pptm", "xlsx", "docx", "pptx", "bin"],
+        &["xlsm", "docm", "pptm", "xlsx", "docx", "pptx", "bin", "mdbx"],
         true,
     )?;
     let bytes =
@@ -32,6 +32,8 @@ fn inspect_vba(service: &mut Service, args: &Value) -> Result<Value, ToolError> 
 
     let report = if ext == "bin" {
         inspect_vba_project_bytes(&bytes).map_err(ToolError::invalid)?
+    } else if ext == "mdbx" {
+        inspect_mdbx_vba(&bytes).map_err(ToolError::invalid)?
     } else {
         inspect_ooxml_vba(&bytes).map_err(ToolError::invalid)?
     };
@@ -41,12 +43,12 @@ fn inspect_vba(service: &mut Service, args: &Value) -> Result<Value, ToolError> 
 pub(crate) fn tools() -> Vec<Tool> {
     vec![Tool {
         name: "vba_inspect",
-        description: "Statically inspect VBA macros inside .xlsm, .docm, .pptm, or vbaProject.bin: extracts module source code, flags Win32/Shell/network APIs, and suggests soraneDocs / Google Workspace alternatives.",
+        description: "Statically inspect VBA macros inside .xlsm, .docm, .pptm, .mdbx, or vbaProject.bin: extracts module source code, flags Win32/Shell/network APIs, and suggests soraneDocs / Google Workspace alternatives.",
         access: Access::Read,
         returns_content: true,
         schema: &|| {
             object(
-                &[("path", string("Path to a readable .xlsm, .docm, .pptm, or vbaProject.bin file."))],
+                &[("path", string("Path to a readable .xlsm, .docm, .pptm, .mdbx, or vbaProject.bin file."))],
                 &["path"],
             )
         },
@@ -72,6 +74,33 @@ mod tests {
         let res = inspect_vba(&mut svc, &json_path(&xlsx)).unwrap();
         assert_eq!(res["has_vba"], false);
         assert_eq!(res["module_count"], 0);
+    }
+
+    #[test]
+    fn tools_vba_inspects_mdbx_access_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mdbx = dir.path().join("sample.mdbx");
+        let design = serde_json::json!({
+            "vba_modules": [{
+                "name": "GlyphSearch",
+                "module_type": "Standard",
+                "source": "Option Compare Database\nPublic Function FindGlyph()\n    FindGlyph = DLookup(\"g\", \"t\")\nEnd Function\n"
+            }]
+        });
+        let bytes = ibis_formats::mdbx::build_mdbx_bytes(
+            b"SQLite format 3\0",
+            Some(&design),
+            "access",
+            &["t".to_string()],
+        )
+        .unwrap();
+        fs::write(&mdbx, bytes).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let res = inspect_vba(&mut svc, &json_path(&mdbx)).unwrap();
+        assert_eq!(res["has_vba"], true);
+        assert_eq!(res["module_count"], 1);
+        assert_eq!(res["modules"][0]["name"], "GlyphSearch");
     }
 
     fn json_path(p: &std::path::Path) -> Value {

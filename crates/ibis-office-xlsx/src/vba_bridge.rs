@@ -1197,6 +1197,264 @@ pub fn enable_workbook_macros(
     run_macro_in_editor(editor, rt, Some(&bytes), None, "auto_open", "", cx)
 }
 
+fn infer_access_module_kind(name: &str, raw_kind: &str) -> String {
+    let low_name = name.to_ascii_lowercase();
+    if low_name.starts_with("form_") {
+        return "form".to_owned();
+    }
+    if low_name.starts_with("report_") {
+        return "report".to_owned();
+    }
+    match raw_kind.trim().to_ascii_lowercase().as_str() {
+        "class" | "document" | "docclass" => "class".to_owned(),
+        "form" => "form".to_owned(),
+        "report" => "report".to_owned(),
+        _ => "standard".to_owned(),
+    }
+}
+
+/// Returns true when `editor` has an Access/MDBX database or Access VBA sheet open (`_VBA` / `VBAソース`),
+/// so VBE macro runs route through `OP_RUN_ACCESS_MACRO` (`AccessHost` + SQLite/Turso inside the DLL).
+pub fn is_access_vba_editor(editor: &BaseEditor) -> bool {
+    if let Some(path) = editor_path(editor)
+        && let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && ["mdbx", "mdb", "accdb", "mde", "accde"]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    {
+        return true;
+    }
+    let pres = editor.presentation();
+    pres.workbook.as_deref().is_some_and(|wb| {
+        wb.sheets.iter().any(|s| {
+            s.name.eq_ignore_ascii_case("_VBA") || s.name == "VBAソース"
+        })
+    })
+}
+
+/// Extract `(name, kind, source)` tuples for Microsoft Access VBA modules associated with `editor`.
+///
+/// Prefers the full, untruncated `access/design.json` `vba_modules` list when `editor` is backed by
+/// an `.mdbx` file on disk, falling back to `_VBA` / `VBAソース` workbook sheets.
+pub fn extract_access_vba_modules_from_editor(editor: &BaseEditor) -> Vec<(String, String, String)> {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(path) = editor_path(editor)
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(ibis_formats::mdbx::is_mdbx_extension)
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(Some(design)) = ibis_formats::mdbx::read_mdbx_design_json(&bytes)
+        && let Some(arr) = design.get("vba_modules").and_then(Json::as_array)
+    {
+        let mut out = Vec::new();
+        for m in arr {
+            let Some(name) = m.get("name").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let source = m
+                .get("source")
+                .or_else(|| m.get("code"))
+                .and_then(Json::as_str)
+                .unwrap_or("");
+            let raw_kind = m
+                .get("kind")
+                .or_else(|| m.get("module_type"))
+                .and_then(Json::as_str)
+                .unwrap_or("");
+            out.push((
+                name.to_owned(),
+                infer_access_module_kind(name, raw_kind),
+                source.to_owned(),
+            ));
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    let pres = editor.presentation();
+    let Some(wb) = pres.workbook.as_deref() else {
+        return Vec::new();
+    };
+    let Some(slide_id) = wb
+        .sheets
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case("_VBA") || s.name == "VBAソース")
+        .and_then(|s| s.slide)
+    else {
+        return Vec::new();
+    };
+    let Some(sheet) = pres
+        .slides
+        .iter()
+        .find(|sl| sl.id == slide_id)
+        .and_then(|sl| {
+            sl.shapes.iter().find_map(|sh| match &sh.kind {
+                ShapeKind::Sheet(sheet) => Some(sheet.as_ref()),
+                _ => None,
+            })
+        })
+    else {
+        return Vec::new();
+    };
+
+    let mut rows_by_idx: std::collections::BTreeMap<u32, std::collections::BTreeMap<u32, String>> =
+        std::collections::BTreeMap::new();
+    for cell in sheet.cells.iter() {
+        let text = if !cell.text.is_empty() {
+            cell.text.clone()
+        } else {
+            match &cell.value {
+                CellValue::Text(s) => s.clone(),
+                CellValue::Number(n) => format!("{n}"),
+                CellValue::Bool(b) => b.to_string(),
+                _ => String::new(),
+            }
+        };
+        rows_by_idx
+            .entry(cell.row)
+            .or_default()
+            .insert(cell.column, text);
+    }
+
+    let mut out = Vec::new();
+    for (row_idx, cols) in rows_by_idx {
+        if row_idx == 0 {
+            continue;
+        }
+        let name = cols.get(&0).map(|s| s.trim()).unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let raw_kind = cols.get(&1).map(|s| s.as_str()).unwrap_or("");
+        let source = cols.get(&3).map(|s| s.as_str()).unwrap_or("");
+        out.push((
+            name.to_owned(),
+            infer_access_module_kind(name, raw_kind),
+            source.to_owned(),
+        ));
+    }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct TempSqliteFile(std::path::PathBuf);
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for TempSqliteFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Execute a Microsoft Access VBA procedure for the open `.mdbx` / Access workbook through the
+/// on-demand `ibis_vba` dynamic library (`OP_RUN_ACCESS_MACRO`).
+///
+/// Enforces fail-closed read-only SQL execution by default (`read_only = true`).
+pub fn run_access_macro_in_editor(
+    editor: &mut BaseEditor,
+    rt: &VbaRuntime,
+    modules_json: &Json,
+    proc_name: &str,
+    read_only: bool,
+) -> Result<VbaMacroRunOutcome, VbaRunError> {
+    if macros_are_disabled(editor) {
+        return Err(VbaRunError::Disabled);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    let mut _staged_sqlite: Option<TempSqliteFile> = None;
+    let mut sqlite_path: Option<String> = None;
+
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(path) = editor_path(editor) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if ibis_formats::mdbx::is_mdbx_extension(ext) {
+            let bytes = std::fs::read(path)
+                .map_err(|e| VbaRunError::Apply(format!("failed to read .mdbx file: {e}")))?;
+            let (sqlite_bytes, _) = ibis_formats::mdbx::read_mdbx_parts(&bytes)
+                .map_err(VbaRunError::Apply)?;
+            static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp_path = std::env::temp_dir().join(format!(
+                "ibis_vba_access_{}_{seq}.sqlite",
+                std::process::id()
+            ));
+            std::fs::write(&tmp_path, &sqlite_bytes)
+                .map_err(|e| VbaRunError::Apply(format!("failed to stage .mdbx SQLite: {e}")))?;
+            sqlite_path = Some(tmp_path.to_string_lossy().into_owned());
+            _staged_sqlite = Some(TempSqliteFile(tmp_path));
+        } else if ["sqlite", "sqlite3", "db"]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        {
+            let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            sqlite_path = Some(abs.to_string_lossy().into_owned());
+        }
+    }
+
+    let mut session = rt.new_session().map_err(VbaRunError::Call)?;
+    session
+        .load_modules_json(modules_json)
+        .map_err(VbaRunError::Call)?;
+
+    let req = json!({
+        "proc_name": proc_name,
+        "sqlite_path": sqlite_path,
+        "read_only": read_only,
+    });
+    let result_json = session
+        .run_access_macro_json(&req)
+        .map_err(VbaRunError::Call)?;
+
+    let value_text = result_json
+        .get("value_text")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut immediate_output: Vec<String> = result_json
+        .get("immediate_output")
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(messages) = result_json.get("messages").and_then(Json::as_array) {
+        for msg in messages.iter().filter_map(Json::as_str) {
+            immediate_output.push(format!("[MsgBox] {msg}"));
+        }
+    }
+    if let Some(clip) = result_json.get("clipboard_text").and_then(Json::as_str) {
+        immediate_output.push(format!("[Clipboard] {clip}"));
+    }
+    if let Some(actions) = result_json.get("actions").and_then(Json::as_array) {
+        for act in actions {
+            if let Some(name) = act.get("action").and_then(Json::as_str) {
+                let args: Vec<&str> = act
+                    .get("args")
+                    .and_then(Json::as_array)
+                    .map(|a| a.iter().filter_map(Json::as_str).collect())
+                    .unwrap_or_default();
+                immediate_output.push(format!("[DoCmd.{name}] {}", args.join(", ")));
+            }
+        }
+    }
+
+    Ok(VbaMacroRunOutcome {
+        value_text,
+        immediate_output,
+        mutations_applied: 0,
+        auto_macros_run: Vec::new(),
+        external_adodb_blocked: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use ibis_doc_model::sheet::{CellKind, CellStyle, Sheet, SheetCell, SheetProtection};

@@ -297,6 +297,22 @@ fn read_entry(archive: &ZipArchive, name: &str) -> Result<Option<Vec<u8>>, Strin
     Ok(Some(bytes))
 }
 
+/// Read the embedded `db/database.sqlite` bytes and optional `access/design.json` from an `.mdbx` package.
+pub fn read_mdbx_parts(mdbx_bytes: &[u8]) -> Result<(Vec<u8>, Option<Value>), String> {
+    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
+    let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
+        .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
+    let design_json: Option<Value> = read_entry(&archive, PART_ACCESS_DESIGN)?
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    Ok((sqlite_bytes, design_json))
+}
+
+/// Read only `access/design.json` from an `.mdbx` package without extracting the SQLite payload.
+pub fn read_mdbx_design_json(mdbx_bytes: &[u8]) -> Result<Option<Value>, String> {
+    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
+    Ok(read_entry(&archive, PART_ACCESS_DESIGN)?.and_then(|b| serde_json::from_slice(&b).ok()))
+}
+
 /// Open `.mdbx` OPC bytes into a multi-sheet `Presentation` (`Kind::Workbook`).
 pub fn open_mdbx_to_workbook(
     mdbx_bytes: &[u8],

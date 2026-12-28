@@ -26,7 +26,6 @@ pub struct VbaInspectionReport {
     pub migration_suggestions: Vec<String>,
 }
 
-#[cfg(feature = "vba")]
 fn analyze_vba_source(src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let lower = src.to_ascii_lowercase();
     let mut risks = Vec::new();
@@ -153,6 +152,63 @@ pub fn inspect_ooxml_vba(bytes: &[u8]) -> Result<VbaInspectionReport, String> {
     Ok(report)
 }
 
+/// Inspect an `.mdbx` OPC package (`access/design.json` `vba_modules`) for Microsoft Access VBA macros.
+pub fn inspect_mdbx_vba(mdbx_bytes: &[u8]) -> Result<VbaInspectionReport, String> {
+    let Some(design) = crate::mdbx::read_mdbx_design_json(mdbx_bytes)? else {
+        return Ok(VbaInspectionReport::default());
+    };
+    let Some(mods) = design.get("vba_modules").and_then(|v| v.as_array()) else {
+        return Ok(VbaInspectionReport::default());
+    };
+    if mods.is_empty() {
+        return Ok(VbaInspectionReport::default());
+    }
+
+    let mut report = VbaInspectionReport {
+        has_vba: true,
+        vba_part: Some("access/design.json".to_string()),
+        ..Default::default()
+    };
+    let mut all_suggestions = std::collections::BTreeSet::new();
+    for m in mods {
+        let name = m
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Module")
+            .to_string();
+        let source_code = m
+            .get("source")
+            .or_else(|| m.get("code"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let (risk_flags, mut detected_patterns, suggestions) = analyze_vba_source(&source_code);
+        let lower = source_code.to_ascii_lowercase();
+        if lower.contains("option compare database") {
+            detected_patterns.push("Access Option Compare Database".to_string());
+        }
+        if lower.contains("adodb.") || lower.contains("currentproject.connection") || lower.contains("currentdb") {
+            detected_patterns.push("Access ADODB/DAO Data Access".to_string());
+        }
+        if lower.contains("dlookup(") || lower.contains("dcount(") || lower.contains("docmd.") {
+            detected_patterns.push("Access Domain Functions / DoCmd".to_string());
+        }
+        for s in suggestions {
+            all_suggestions.insert(s);
+        }
+        report.modules.push(VbaModuleInfo {
+            name,
+            lines: source_code.lines().count(),
+            source_code,
+            risk_flags,
+            detected_patterns,
+        });
+    }
+    report.module_count = report.modules.len();
+    report.migration_suggestions = all_suggestions.into_iter().collect();
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,4 +230,24 @@ End Sub
         assert!(patterns.iter().any(|p| p.contains("Wareki")));
         assert!(suggestions.len() >= 3);
     }
+
+    #[test]
+    fn inspects_mdbx_access_vba_modules() {
+        let design = serde_json::json!({
+            "vba_modules": [{
+                "name": "SearchMod",
+                "module_type": "Standard",
+                "source": "Option Compare Database\nPublic Function Lookup()\n    Lookup = DLookup(\"a\", \"t\")\nEnd Function\n"
+            }]
+        });
+        let mdbx = crate::mdbx::build_mdbx_bytes(b"SQLite format 3\0", Some(&design), "access", &["t".to_string()])
+            .expect("build synthetic mdbx");
+        let report = inspect_mdbx_vba(&mdbx).expect("inspect mdbx");
+        assert!(report.has_vba);
+        assert_eq!(report.vba_part.as_deref(), Some("access/design.json"));
+        assert_eq!(report.module_count, 1);
+        assert!(report.modules[0].detected_patterns.iter().any(|p| p.contains("Option Compare Database")));
+        assert!(report.modules[0].detected_patterns.iter().any(|p| p.contains("DoCmd")));
+    }
 }
+
