@@ -1027,6 +1027,7 @@ fn export_webpub_manifest_tool(service: &mut Service, args: &Value) -> Result<Va
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_typeset_fonts_arg(
     service: &Service,
     args: &Value,
@@ -1060,6 +1061,7 @@ fn load_typeset_fonts_arg(
     Ok(bundle)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn export_typeset_pdf_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let source_kind = args
         .opt_str("source_kind")?
@@ -1183,6 +1185,7 @@ fn export_typeset_pdf_tool(service: &mut Service, args: &Value) -> Result<Value,
     }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn get_typeset_diagnostics_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let source_kind = args
         .opt_str("source_kind")?
@@ -1242,6 +1245,20 @@ fn get_typeset_diagnostics_tool(service: &mut Service, args: &Value) -> Result<V
         }
     };
     serde_json::to_value(report).map_err(|e| ToolError::new("internal", e.to_string()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn export_typeset_pdf_tool(_service: &mut Service, _args: &Value) -> Result<Value, ToolError> {
+    Err(ToolError::invalid(
+        "sorane-typeset tools require a native target with filesystem font access",
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn get_typeset_diagnostics_tool(_service: &mut Service, _args: &Value) -> Result<Value, ToolError> {
+    Err(ToolError::invalid(
+        "sorane-typeset tools require a native target with filesystem font access",
+    ))
 }
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -2470,6 +2487,7 @@ mod tests {
         assert!(!llms_full.contains("職員限り情報"), "{llms_full}");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn sorane_typeset_pdf_and_diagnostics_mcp_tools_end_to_end() {
         let fonts = ibis_formats::typeset::load_auto_fonts();
