@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,8 +7,11 @@ import { zipSync, strToU8 } from 'fflate';
 
 const out = new URL('../www/access-app/generated/', import.meta.url);
 await mkdir(out, { recursive: true });
-for (const file of ['index.mjs', 'sqlite3.wasm']) {
-  await cp(new URL('../node_modules/@sqlite.org/sqlite-wasm/dist/' + file, import.meta.url), new URL(file, out));
+const sqliteDist = new URL('../node_modules/@sqlite.org/sqlite-wasm/dist/', import.meta.url);
+// sqlite-wasm 3.55 splits the browser entry into hashed chunks that index.mjs imports.
+for (const file of await readdir(sqliteDist)) {
+  if (file === 'node.mjs' || !(file.endsWith('.mjs') || file === 'sqlite3.wasm')) continue;
+  await cp(new URL(file, sqliteDist), new URL(file, out));
 }
 await cp(new URL('../node_modules/fflate/esm/browser.js', import.meta.url), new URL('fflate.mjs', out));
 await cp(new URL('../node_modules/fflate/LICENSE', import.meta.url), new URL('fflate-LICENSE.txt', out));
