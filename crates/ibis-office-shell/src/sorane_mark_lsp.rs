@@ -286,7 +286,7 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
                 }
             } else if let Some(ext) = ext_spec {
                 md.push_str("\n\n");
-                md.push_str(ext.summary);
+                md.push_str(&ext.summary);
                 if !ext.attributes.is_empty() {
                     md.push_str("\n\n**Attributes:**\n");
                     for &(attr, desc) in ext.attributes.iter().take(6) {

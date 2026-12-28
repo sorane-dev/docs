@@ -395,6 +395,7 @@ pub fn append_signature_markdown_with_checks(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
     let cert = sorane_xml::x509::parse_x509_base64(b64)?;
     let issuer = cert.issuer_cn.or(cert.issuer);
