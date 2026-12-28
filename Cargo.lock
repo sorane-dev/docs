@@ -3155,9 +3155,9 @@ dependencies = [
 
 [[package]]
 name = "charts-rs"
-version = "2.7.0"
+version = "2.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8912f1029739168c488285355e19915fa0f9eaf1e6268e7158888cdcc6e0bad"
+checksum = "0ef9b5363f3b61e042c94cfc22972cafd14fe87d845c157921e1a33ff4330aad"
 dependencies = [
  "arc-swap",
  "serde",
@@ -4063,8 +4063,10 @@ version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11119743ad110e8c1bdccd930d7f5c30c99e5fc76a7b63ec9807e84eef0c5f59"
 dependencies = [
+ "cssparser-macros",
  "dtoa-short",
  "itoa",
+ "phf 0.14.0",
  "smallvec",
 ]
 
@@ -9221,6 +9223,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "granit-parser"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
+dependencies = [
+ "smallvec",
+]
+
+[[package]]
 name = "grid"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10380,7 +10391,7 @@ dependencies = [
  "mt-mtef",
  "mt-omml",
  "ovba",
- "oxmaid",
+ "oxmaid 0.5.0",
  "percent-encoding",
  "png 0.18.1",
  "pulldown-cmark",
@@ -12069,12 +12080,13 @@ checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "js-sys"
-version = "0.3.105"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce57d20d1ea864ce2ac172ab472d409214f4fd359f0b2a2775abdf522e2af99e"
+checksum = "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849"
 dependencies = [
  "cfg-if",
  "futures-util",
+ "tokio",
  "wasm-bindgen",
 ]
 
@@ -14729,6 +14741,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxmaid"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcf318e0a5494a72727269ef0837f7c94676f1ab61debcb58d0fbbc1211aa9b5"
+
+[[package]]
 name = "oxrdf"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16239,10 +16257,11 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "railroad"
-version = "0.3.12"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0fb88eacf4f7130ffe8197292f695f3b97450db1c31ec11be9f0e539ba084e4"
+checksum = "e83ad753b34219596eac1452bb6a2eab775da6c25d2586e7fb030b34d8177002"
 dependencies = [
+ "smallvec",
  "unicode-width 0.2.2",
 ]
 
@@ -17882,6 +17901,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-saphyr"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34d6267b8456f3b735f8b11b9ac358f269f18fddcc948ec588f0fa64cfc230fe"
+dependencies = [
+ "annotate-snippets",
+ "encoding_rs_io",
+ "granit-parser 3.1.1",
+ "num-traits",
+ "serde_core",
+ "smallvec",
+]
+
+[[package]]
 name = "serde-transcode"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18864,14 +18897,14 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.14.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90b31d99fd230298f3d68315c8cf7010a3752255f039cc3b12674463b2d3aa3c"
+checksum = "727a41c77dbf3d13b1149c811ec5301258b8147ccb57f00179fd0659f95ff453"
 dependencies = [
  "abnf",
  "base64 0.23.1",
  "charts-rs",
- "cssparser 0.37.0",
+ "cssparser 0.38.0",
  "csv",
  "dbml-rs",
  "getrandom 0.4.4",
@@ -18880,7 +18913,7 @@ dependencies = [
  "hayagriva",
  "ical-rs",
  "math-core",
- "oxmaid",
+ "oxmaid 0.7.1",
  "oxrdf",
  "oxttl",
  "pulldown-cmark",
@@ -18889,7 +18922,7 @@ dependencies = [
  "regex",
  "roxmltree 0.21.1",
  "serde",
- "serde-saphyr 2.2.0",
+ "serde-saphyr 3.2.0",
  "serde_json",
  "sqlparser",
  "time",
@@ -18996,9 +19029,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-xml"
-version = "0.14.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfbf22b3ca19e7a0afaf2174bc080270deb9808ea7771ffbb8794461186359f4"
+checksum = "a80276766559bd90a1970b622c05bcc271ba20a890b33f8eede1c7bb7af4fd47"
 dependencies = [
  "base64 0.23.1",
  "bergshamra-c14n",
@@ -19009,7 +19042,7 @@ dependencies = [
  "encoding_rs",
  "hex",
  "js-sys",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "percent-encoding",
  "roxmltree 0.21.1",
  "rsa 0.10.0",
@@ -21881,12 +21914,11 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.128"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aecb87a33d3b0c5e3b7aa46336eaf486cffafbd281b195e4c8b80d50df2351bf"
+checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
 dependencies = [
  "cfg-if",
- "once_cell",
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
@@ -21894,9 +21926,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.78"
+version = "0.4.81"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ef4c5d3d2cdf5c54f4231181768f5510842e350db025faf1f7163b1030ed928"
+checksum = "251b574f4957d9436b8af2536b4a26570593b4d752187881b07d9e231d5e608c"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -21904,9 +21936,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.128"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a690d511e3c1a8b3a55e33511e3c2c00c78415cd23650f32b808627f5696b9ed"
+checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -21914,9 +21946,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.128"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "411e4887f0071ef2d2164a9d5fdf2d20efbef78fccd3a78b0c10a1dc5295e48a"
+checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -21927,9 +21959,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.128"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81941cd78d0c92026c33e5e01312845a4cb1e9af3407f9134b100dd03144103e"
+checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
@@ -22106,9 +22138,9 @@ dependencies = [
 
 [[package]]
 name = "web-sys"
-version = "0.3.105"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fbddc4a036f00ec4f18c83445bd3115cb306a91da554919a099d9222fe4a7f8"
+checksum = "9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

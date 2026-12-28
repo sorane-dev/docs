@@ -19,7 +19,7 @@ pure_jpegls = "2.1"
 sevenz-rust2 = { version = "0.27", default-features = false }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-wasm-bindgen = "=0.2.128"
+wasm-bindgen = "=0.2.131"
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }

@@ -221,6 +221,7 @@ fn map_gov_sig_check(
             };
             XmlSigCheck::Uninspectable(reason)
         }
+        _ => XmlSigCheck::Unsupported("unsupported signature check status".to_owned()),
     }
 }
 

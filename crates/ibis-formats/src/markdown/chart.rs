@@ -2003,6 +2003,7 @@ fn push_fence_inlines(
             FenceInline::LineBreak => {
                 out.push(make_run(FlowRunKind::LineBreak, base_fmt, base_link, base_rev));
             }
+            _ => {}
         }
     }
 }
@@ -2016,6 +2017,7 @@ fn fence_cell_tone_style(tone: sorane_mark_bridge::FenceCellTone) -> (Option<Rgb
         FenceCellTone::Warning => (Some(Rgb(0xFFFBEB)), Some(Rgb(0xB45309))),
         FenceCellTone::Danger => (Some(Rgb(0xFEF2F2)), Some(Rgb(0xB91C1C))),
         FenceCellTone::Muted => (Some(Rgb(0xF8FAFC)), Some(Rgb(0x64748B))),
+        _ => (None, None),
     }
 }
 
@@ -2346,6 +2348,7 @@ fn push_fence_blocks_into(
                     blocks.push(build_styled_code_block(content, fence_info, ctx));
                 }
             }
+            _ => {}
         }
     }
 }

@@ -341,6 +341,28 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     }
 }
 
+/// Render an official XML/XSL ZIP package using `sorane-xml`'s pure-Rust XSLT 1.0 engine
+/// and sandboxed HTML sanitizer.
+pub fn render_official_package_html(data: &[u8]) -> Result<sorane_xml::RenderedPackage, Error> {
+    let engine = sorane_xml::PureRustXslt1Engine::new();
+    let xslt_opts = sorane_xml::XsltOptions::default();
+    let sandbox_opts = sorane_xml::SandboxOptions::default();
+    sorane_xml::render_official_package(data, &engine, &xslt_opts, &sandbox_opts)
+        .map_err(|e| Error::new(e.to_string()))
+}
+
+/// Produce a print-styled standalone HTML representation for an e-Gov XML or ZIP package
+/// (suitable for downstream CSS Paged Media typesetting via `sorane-typeset`).
+pub fn to_printable_html(data: &[u8]) -> Result<String, Error> {
+    let doc = if data.starts_with(b"PK\x03\x04") {
+        sorane_xml::formats::egov::inspect_zip(data)
+    } else {
+        sorane_xml::formats::egov::inspect_xml(data)
+    }
+    .map_err(|e| Error::new(e.to_string()))?;
+    Ok(doc.to_printable_html())
+}
+
 pub fn open(data: &[u8]) -> Result<Opened, Error> {
     let md = to_markdown(data)?;
     crate::markdown::open_markdown(md.into_bytes())
@@ -520,5 +542,38 @@ mod tests {
         assert!(!is_egov_zip(&kenshin_zip));
         let extracted = crate::extract::extract_to_markdown(Some("zip"), &kenshin_zip).unwrap();
         assert_eq!(extracted.format, "myna-zip");
+    }
+
+    #[test]
+    fn renders_official_package_xslt_html_and_printable_html() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<?xml-stylesheet type=\"text/xsl\" href=\"notice.xsl\"?>\
+<公文書><通知書名称>XSLT公式様式テスト</通知書名称><発行機関>デジタル庁</発行機関></公文書>"
+            .as_bytes();
+        let xsl = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="html"/>
+  <xsl:template match="/">
+    <html><body><h1><xsl:value-of select="/公文書/通知書名称"/></h1></body></html>
+  </xsl:template>
+</xsl:stylesheet>"#
+        .as_bytes();
+        let zip = make_zip(&[("notice.xml", xml), ("notice.xsl", xsl)]);
+
+        let pkg = render_official_package_html(&zip).expect("render official package");
+        assert!(!pkg.documents.is_empty(), "expected at least one rendered form");
+        assert!(
+            pkg.documents[0].sanitized_html.html.contains("XSLT公式様式テスト"),
+            "{}",
+            pkg.documents[0].sanitized_html.html
+        );
+
+        let printable_zip = to_printable_html(&zip).expect("printable html from zip");
+        assert!(printable_zip.contains("@page"), "{printable_zip}");
+        assert!(printable_zip.contains("XSLT公式様式テスト"), "{printable_zip}");
+
+        let printable_xml = to_printable_html(xml).expect("printable html from xml");
+        assert!(printable_xml.contains("@page"), "{printable_xml}");
+        assert!(printable_xml.contains("デジタル庁"), "{printable_xml}");
     }
 }

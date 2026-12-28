@@ -44,8 +44,8 @@ jobs:
             ~/.cargo/bin/wasm-bindgen
             ~/.cargo/bin/wasm-bindgen-test-runner
             ~/.cargo/bin/wasm2es6js
-          key: wasm-bindgen-cli-${{ runner.os }}-0.2.128
-      - run: wasm-bindgen --version | grep -qx 'wasm-bindgen 0.2.128' || cargo install wasm-bindgen-cli --version 0.2.128 --locked
+          key: wasm-bindgen-cli-${{ runner.os }}-0.2.131
+      - run: wasm-bindgen --version | grep -qx 'wasm-bindgen 0.2.131' || cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - run: cargo test --locked -p ibis-emf
       - run: 'cargo test --locked -p ibis-jtd --lib'
       - run: cargo test --locked -p ibis-formats --test html_export
@@ -152,8 +152,8 @@ jobs:
             ~/.cargo/bin/wasm-bindgen
             ~/.cargo/bin/wasm-bindgen-test-runner
             ~/.cargo/bin/wasm2es6js
-          key: wasm-bindgen-cli-${{ runner.os }}-0.2.128
-      - run: wasm-bindgen --version | grep -qx 'wasm-bindgen 0.2.128' || cargo install wasm-bindgen-cli --version 0.2.128 --locked
+          key: wasm-bindgen-cli-${{ runner.os }}-0.2.131
+      - run: wasm-bindgen --version | grep -qx 'wasm-bindgen 0.2.131' || cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - run: scripts/build-web.sh
       - name: Verify the HEIC worker notices in the Web build
         run: |
@@ -204,8 +204,8 @@ jobs:
             ~/.cargo/bin/wasm-bindgen
             ~/.cargo/bin/wasm-bindgen-test-runner
             ~/.cargo/bin/wasm2es6js
-          key: wasm-bindgen-cli-${{ runner.os }}-0.2.128
-      - run: wasm-bindgen --version | grep -qx 'wasm-bindgen 0.2.128' || cargo install wasm-bindgen-cli --version 0.2.128 --locked
+          key: wasm-bindgen-cli-${{ runner.os }}-0.2.131
+      - run: wasm-bindgen --version | grep -qx 'wasm-bindgen 0.2.131' || cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - uses: actions/cache@v4
         with:
           path: data/fonts

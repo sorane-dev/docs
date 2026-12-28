@@ -504,6 +504,7 @@ fn format_check_ja(check: &SignatureCheck) -> String {
         SignatureCheck::Mismatch => "不一致（改ざん・破損の可能性）".to_owned(),
         SignatureCheck::Unsupported(why) => format!("未対応 ({why})"),
         SignatureCheck::Unavailable(why) => format!("検証不可 ({why})"),
+        _ => "不明な検証結果".to_owned(),
     }
 }
 
@@ -513,6 +514,7 @@ fn format_trust_ja(trust: SignerTrust, path: Option<&CertificatePathReport>) -> 
         SignerTrust::PathValidated => "検証成功（指定ルートCAまで到達）",
         SignerTrust::Rejected => "拒否（失効・期限外・または方針不適合）",
         SignerTrust::Indeterminate => "判定保留（ルート未到達または失効情報不足）",
+        _ => "不明（未対応の信頼状態）",
     };
     if let Some(p) = path {
         let rev = match p.revocation {
@@ -520,6 +522,7 @@ fn format_trust_ja(trust: SignerTrust, path: Option<&CertificatePathReport>) -> 
             RevocationStatus::Good => "失効確認: 有効 (Good)",
             RevocationStatus::Revoked => "失効確認: 失効済み (Revoked)",
             RevocationStatus::Unknown => "失効確認: 不明 (Unknown)",
+            _ => "失効確認: 不明（未対応状態）",
         };
         if let Some(reason) = p.reason.as_deref() {
             format!("{base} / {rev}（{reason}）")
@@ -577,6 +580,7 @@ fn format_timestamp_line(index: usize, ts: &TimestampEvidence) -> String {
                 CertificatePathStatus::Validated => "TSAパス一致",
                 CertificatePathStatus::Rejected => "TSAパス拒否",
                 CertificatePathStatus::Indeterminate => "TSAパス保留",
+                _ => "TSAパス不明",
             };
             format!(" / {st}")
         })
@@ -695,6 +699,7 @@ fn append_sig_lines(lines: &mut Vec<String>, source_label: &str, idx: usize, sig
             CertificatePathStatus::Validated => "有効（タイムスタンプ時刻基準）",
             CertificatePathStatus::Rejected => "拒否（タイムスタンプ時刻基準）",
             CertificatePathStatus::Indeterminate => "保留（タイムスタンプ時刻基準）",
+            _ => "不明（タイムスタンプ時刻基準）",
         };
         lines.push(format!(
             "　タイムスタンプ時刻での証明書評価：{}（評価時刻: {}）",
