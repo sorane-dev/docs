@@ -395,89 +395,17 @@ pub fn append_signature_markdown_with_checks(
     }
 }
 
-fn read_der_len(der: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let first = *der.get(pos)?;
-    if first < 0x80 {
-        return Some((first as usize, pos + 1));
-    }
-    let count = (first & 0x7f) as usize;
-    let end = pos.checked_add(1)?.checked_add(count)?;
-    if count == 0 || count > 4 || end > der.len() {
-        return None;
-    }
-    let mut len = 0usize;
-    for &b in &der[pos + 1..end] {
-        len = (len << 8) | (b as usize);
-    }
-    Some((len, end))
-}
-
-fn format_asn1_time(tag: u8, s: &str) -> Option<String> {
-    if !s.is_ascii() {
-        return None;
-    }
-    if tag == 0x17 && s.len() >= 13 {
-        let yy: u16 = s[0..2].parse().ok()?;
-        let yyyy = if yy >= 50 { 1900 + yy } else { 2000 + yy };
-        Some(format!("{yyyy}-{}-{}", &s[2..4], &s[4..6]))
-    } else if tag == 0x18 && s.len() >= 15 {
-        Some(format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8]))
-    } else {
-        None
-    }
-}
-
 pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
-    let clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(clean.as_bytes())
-        .ok()?;
-    let mut cns = Vec::new();
-    let mut i = 0usize;
-    while i + 7 < der.len() {
-        if der[i..i + 5] == [0x06, 0x03, 0x55, 0x04, 0x03] {
-            let tag = der[i + 5];
-            if matches!(tag, 0x0c | 0x13 | 0x16 | 0x1e)
-                && let Some((len, start)) = read_der_len(&der, i + 6)
-                && let Some(end) = start.checked_add(len)
-                && end <= der.len()
-            {
-                if let Ok(s) = std::str::from_utf8(&der[start..end]) {
-                    cns.push(s.to_string());
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    let mut times = Vec::new();
-    let mut j = 0usize;
-    while j + 2 < der.len() && times.len() < 2 {
-        let tag = der[j];
-        if (tag == 0x17 || tag == 0x18)
-            && let Some((len, start)) = read_der_len(&der, j + 1)
-            && (10..=20).contains(&len)
-            && let Some(end) = start.checked_add(len)
-            && end <= der.len()
-            && let Ok(s) = std::str::from_utf8(&der[start..end])
-            && s.ends_with('Z')
-            && let Some(fmt) = format_asn1_time(tag, s)
-        {
-            times.push(fmt);
-            j = end;
-            continue;
-        }
-        j += 1;
-    }
-
-    let issuer = cns.first().cloned();
-    let subject = cns.get(1).cloned().or_else(|| cns.first().cloned());
-    let validity = if times.len() >= 2 {
-        Some(format!("{} 〜 {}", times[0], times[1]))
-    } else {
-        None
+    let cert = sorane_xml::x509::parse_x509_base64(b64)?;
+    let issuer = cert.issuer_cn.or(cert.issuer);
+    let subject = cert.subject_cn.or(cert.subject);
+    let validity = match (cert.not_before, cert.not_after) {
+        (Some(nb), Some(na)) => Some(format!(
+            "{} 〜 {}",
+            nb.split('T').next().unwrap_or(&nb),
+            na.split('T').next().unwrap_or(&na)
+        )),
+        _ => None,
     };
     if issuer.is_none() && subject.is_none() && validity.is_none() {
         None
@@ -560,8 +488,29 @@ fn parse_x509_rich(b64: &str) -> Option<RichX509Fields> {
         }
     }
 
-    let (issuer, subject, validity) = parse_x509_summary(b64)?;
-    Some((issuer, subject, validity, None, None, None, None))
+    let cert = sorane_xml::x509::parse_x509_base64(b64)?;
+    let issuer = cert.issuer_cn.or(cert.issuer);
+    let subject = cert.subject_cn.or(cert.subject);
+    let validity = match (cert.not_before, cert.not_after) {
+        (Some(nb), Some(na)) => Some(format!(
+            "{} 〜 {}",
+            nb.split('T').next().unwrap_or(&nb),
+            na.split('T').next().unwrap_or(&na)
+        )),
+        _ => None,
+    };
+    if issuer.is_none() && subject.is_none() && validity.is_none() && cert.serial_number.is_none() {
+        return None;
+    }
+    Some((
+        issuer,
+        subject,
+        validity,
+        cert.serial_number,
+        None,
+        cert.signature_algorithm,
+        None,
+    ))
 }
 
 pub(crate) fn classify_japanese_pki(
@@ -599,7 +548,7 @@ pub(crate) fn classify_japanese_pki(
     if lower.contains("e-tax") || combined.contains("国税庁") {
         return Some("国税庁 / e-Tax 関連証明書".to_string());
     }
-    None
+    sorane_xml::x509::detect_japanese_authority_hint(issuer, subject)
 }
 
 pub(crate) fn check_signing_time_in_validity(signing_time: &str, validity: &str) -> Option<bool> {
@@ -702,9 +651,28 @@ mod tests {
         assert_eq!(wrapped_checks[0].reference_checks.len(), 1);
         assert_eq!(wrapped_checks[0].reference_checks[0].1, XmlSigCheck::Mismatch);
 
-        // Non-ASCII UTF-8 bytes in ASN.1 time must not panic on byte-index slicing
-        assert_eq!(format_asn1_time(0x17, "あいうえおかきくけこZ"), None);
-        assert_eq!(format_asn1_time(0x18, "あいうえおかきくけこZ"), None);
+        // Non-ASCII / malformed Base64 inputs must safely return None
+        assert_eq!(parse_x509_summary("あいうえおかきくけこ"), None);
+        assert_eq!(parse_x509_summary("AAAA"), None);
+    }
+
+    #[test]
+    fn parses_x509_summary_via_sorane_xml_and_classifies_additional_authorities() {
+        let valid = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/rsa-sha256-synthetic.xml");
+        let doc = Document::parse(std::str::from_utf8(valid).unwrap()).unwrap();
+        let b64 = doc
+            .descendants()
+            .find(|n| is_xmldsig_or_local(*n, "X509Certificate"))
+            .and_then(|n| n.text())
+            .unwrap();
+        let (issuer, subject, validity) = parse_x509_summary(b64).unwrap();
+        assert!(issuer.is_some() || subject.is_some());
+        assert!(validity.is_some());
+
+        assert_eq!(
+            classify_japanese_pki(Some("CN=商業登記認証局"), None).as_deref(),
+            Some("法務省 登記官 / 商業登記認証局")
+        );
     }
 
     #[test]
