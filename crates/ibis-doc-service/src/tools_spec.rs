@@ -1027,6 +1027,223 @@ fn export_webpub_manifest_tool(service: &mut Service, args: &Value) -> Result<Va
     }
 }
 
+fn load_typeset_fonts_arg(
+    service: &Service,
+    args: &Value,
+) -> Result<ibis_formats::typeset::FontBundle, ToolError> {
+    if let Some(raw_arr) = args.get("font_paths").and_then(Value::as_array)
+        && !raw_arr.is_empty()
+    {
+        let mut bundle = ibis_formats::typeset::FontBundle::new();
+        let font_exts = ["ttf", "otf", "ttc", "otc", "woff", "woff2"];
+        for (idx, item) in raw_arr.iter().enumerate() {
+            let p = item
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("font_paths entries must be strings"))?;
+            let real = paths::resolve(&service.allow_dirs, p, &font_exts, true)?;
+            let role = if idx == 0 {
+                ibis_formats::typeset::FontRole::Regular
+            } else {
+                ibis_formats::typeset::FontRole::CjkFallback
+            };
+            ibis_formats::typeset::load_font_file(&mut bundle, role, &real, None, None)
+                .map_err(|e| ToolError::invalid(format!("font load failed: {e}")))?;
+        }
+        return Ok(bundle);
+    }
+    let bundle = ibis_formats::typeset::load_auto_fonts();
+    if bundle.is_empty() {
+        return Err(ToolError::invalid(
+            "no system fonts discovered; provide explicit 'font_paths'",
+        ));
+    }
+    Ok(bundle)
+}
+
+fn export_typeset_pdf_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let source_kind = args
+        .opt_str("source_kind")?
+        .unwrap_or("markdown")
+        .to_ascii_lowercase();
+    let out_raw = args.str_arg("output_path")?;
+    let out_path = paths::resolve(&service.allow_dirs, out_raw, &["pdf"], false)?;
+    let standard = match args.opt_str("standard")? {
+        Some(s) => ibis_formats::typeset::parse_pdf_standard(s)
+            .map_err(|e| ToolError::invalid(e.to_string()))?,
+        None => ibis_formats::typeset::PdfStandard::Default,
+    };
+    let prefer_xslt = args
+        .get("prefer_xslt")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let allow_safe_html = args
+        .get("allow_safe_html")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let fonts = load_typeset_fonts_arg(service, args)?;
+
+    let out = match source_kind.as_str() {
+        "markdown" | "md" => {
+            let (markdown, base_dir) = if let Some(path_raw) = args.opt_str("path")? {
+                let real = paths::resolve(&service.allow_dirs, path_raw, MD_EXTS, true)?;
+                let text = fs::read_to_string(&real)
+                    .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?;
+                (text, real.parent().map(std::path::Path::to_path_buf))
+            } else if let Some(raw) = args.opt_str("markdown")? {
+                (raw.to_owned(), None)
+            } else {
+                return Err(ToolError::invalid("either 'path' or 'markdown' must be provided"));
+            };
+            let opts = ibis_formats::typeset::TypesetPdfOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                standard,
+                writing_mode: args.opt_str("writing_mode")?,
+                page_size: args.opt_str("page_size")?,
+                allow_safe_html,
+                base_dir: base_dir.as_deref(),
+                ..ibis_formats::typeset::TypesetPdfOptions::default()
+            };
+            ibis_formats::typeset::render_markdown_to_typeset_pdf(&markdown, &fonts, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset PDF export failed: {e}")))?
+        }
+        "html" => {
+            let html = if let Some(path_raw) = args.opt_str("path")? {
+                let real = paths::resolve(&service.allow_dirs, path_raw, &["html", "htm"], true)?;
+                fs::read_to_string(&real)
+                    .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?
+            } else if let Some(raw) = args.opt_str("html")? {
+                raw.to_owned()
+            } else {
+                return Err(ToolError::invalid("either 'path' or 'html' must be provided"));
+            };
+            let opts = ibis_formats::typeset::TypesetPdfOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                standard,
+                writing_mode: args.opt_str("writing_mode")?,
+                page_size: args.opt_str("page_size")?,
+                allow_safe_html,
+                ..ibis_formats::typeset::TypesetPdfOptions::default()
+            };
+            ibis_formats::typeset::render_html_to_typeset_pdf(&html, &fonts, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset PDF export failed: {e}")))?
+        }
+        "egov" | "xml" => {
+            let path_raw = args.str_arg("path")?;
+            let real = paths::resolve(&service.allow_dirs, path_raw, &["xml", "xtx", "zip"], true)?;
+            let data = fs::read(&real)
+                .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?;
+            let opts = ibis_formats::typeset::TypesetPdfOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                standard,
+                writing_mode: args.opt_str("writing_mode")?,
+                page_size: args.opt_str("page_size")?,
+                allow_safe_html,
+                ..ibis_formats::typeset::TypesetPdfOptions::default()
+            };
+            ibis_formats::typeset::render_egov_to_typeset_pdf(&data, prefer_xslt, &fonts, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset PDF export failed: {e}")))?
+        }
+        "webpub" => {
+            let dir_raw = args.str_arg("path")?;
+            let dir = paths::resolve_output_dir(&service.allow_dirs, dir_raw)?;
+            if !dir.is_dir() {
+                return Err(ToolError::new("file_not_found", dir_raw.to_owned()));
+            }
+            let opts = ibis_formats::typeset::TypesetPdfOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                standard,
+                writing_mode: args.opt_str("writing_mode")?,
+                page_size: args.opt_str("page_size")?,
+                allow_safe_html,
+                ..ibis_formats::typeset::TypesetPdfOptions::default()
+            };
+            ibis_formats::typeset::render_webpub_dir_to_typeset_pdf(&dir, &fonts, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset PDF export failed: {e}")))?
+        }
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported source_kind '{other}' (expected markdown, html, egov, or webpub)"
+            )));
+        }
+    };
+
+    fs::write(&out_path, &out.pdf_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+    Ok(json!({
+        "output_path": out_path.display().to_string(),
+        "bytes": out.pdf_bytes.len(),
+        "page_count": out.page_count,
+        "converged": out.converged,
+        "outline_count": out.outline_count,
+        "diagnostics": out.diagnostics,
+    }))
+}
+
+fn get_typeset_diagnostics_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let source_kind = args
+        .opt_str("source_kind")?
+        .unwrap_or("markdown")
+        .to_ascii_lowercase();
+    let allow_safe_html = args
+        .get("allow_safe_html")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let fonts = load_typeset_fonts_arg(service, args)?;
+
+    let report = match source_kind.as_str() {
+        "markdown" | "md" => {
+            let (markdown, base_dir) = if let Some(path_raw) = args.opt_str("path")? {
+                let real = paths::resolve(&service.allow_dirs, path_raw, MD_EXTS, true)?;
+                let text = fs::read_to_string(&real)
+                    .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?;
+                (text, real.parent().map(std::path::Path::to_path_buf))
+            } else if let Some(raw) = args.opt_str("markdown")? {
+                (raw.to_owned(), None)
+            } else {
+                return Err(ToolError::invalid("either 'path' or 'markdown' must be provided"));
+            };
+            let opts = ibis_formats::typeset::TypesetPdfOptions {
+                writing_mode: args.opt_str("writing_mode")?,
+                page_size: args.opt_str("page_size")?,
+                allow_safe_html,
+                base_dir: base_dir.as_deref(),
+                ..ibis_formats::typeset::TypesetPdfOptions::default()
+            };
+            ibis_formats::typeset::check_markdown_typeset_layout(&markdown, &fonts, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset diagnostics failed: {e}")))?
+        }
+        "html" => {
+            let html = if let Some(path_raw) = args.opt_str("path")? {
+                let real = paths::resolve(&service.allow_dirs, path_raw, &["html", "htm"], true)?;
+                fs::read_to_string(&real)
+                    .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?
+            } else if let Some(raw) = args.opt_str("html")? {
+                raw.to_owned()
+            } else {
+                return Err(ToolError::invalid("either 'path' or 'html' must be provided"));
+            };
+            let opts = ibis_formats::typeset::TypesetPdfOptions {
+                writing_mode: args.opt_str("writing_mode")?,
+                page_size: args.opt_str("page_size")?,
+                allow_safe_html,
+                ..ibis_formats::typeset::TypesetPdfOptions::default()
+            };
+            ibis_formats::typeset::check_html_typeset_layout(&html, &fonts, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset diagnostics failed: {e}")))?
+        }
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported source_kind '{other}' (expected markdown or html)"
+            )));
+        }
+    };
+    serde_json::to_value(report).map_err(|e| ToolError::new("internal", e.to_string()))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -1386,6 +1603,55 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_webpub_manifest_tool,
+        },
+        Tool {
+            name: "app_export_typeset_pdf",
+            description: "Render Markdown, HTML, e-Gov XML/XSLT ZIP, or a WebPub directory directly to a deterministic PDF via sorane-typeset 1.0.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("source_kind", json!({"enum": ["markdown", "html", "egov", "webpub"], "description": "Input source type (default: markdown)."})),
+                        ("path", string("Readable input file path (or WebPub directory for source_kind=webpub).")),
+                        ("markdown", string("Inline Markdown text when path is omitted (source_kind=markdown).")),
+                        ("html", string("Inline HTML text when path is omitted (source_kind=html).")),
+                        ("output_path", string("Destination .pdf file path.")),
+                        ("title", string("Optional PDF metadata title.")),
+                        ("lang", string("Optional BCP 47 language tag (e.g. 'ja', 'en').")),
+                        ("writing_mode", json!({"enum": ["horizontal", "horizontal-tb", "vertical", "vertical-rl", "vertical-lr"], "description": "Optional CSS writing-mode override."})),
+                        ("page_size", string("Optional CSS @page size override (e.g. 'A4', 'A4 landscape', 'JIS-B5').")),
+                        ("standard", json!({"enum": ["default", "pdf-a2b", "pdf-a4", "pdf-x4", "pdf-ua1", "pdf-a2b-ua1"], "description": "Optional PDF conformance standard."})),
+                        ("prefer_xslt", boolean("Apply embedded XSL stylesheets for e-Gov ZIP packages (default: true).")),
+                        ("allow_safe_html", boolean("Allow XSS-safe HTML tags in Markdown sources (default: true).")),
+                        ("font_paths", json!({"type": "array", "items": {"type": "string"}, "description": "Optional explicit font paths (.ttf/.otf/.ttc/.otc/.woff/.woff2); defaults to OS auto-discovery plus Bunsen OTC."})),
+                    ],
+                    &["output_path"],
+                )
+            },
+            run: export_typeset_pdf_tool,
+        },
+        Tool {
+            name: "app_get_typeset_diagnostics",
+            description: "Paginate Markdown or HTML via sorane-typeset 1.0 and return layout diagnostics (missing glyphs, convergence, page count) without writing a PDF.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("source_kind", json!({"enum": ["markdown", "html"], "description": "Input source type (default: markdown)."})),
+                        ("path", string("Readable input file path.")),
+                        ("markdown", string("Inline Markdown text when path is omitted (source_kind=markdown).")),
+                        ("html", string("Inline HTML text when path is omitted (source_kind=html).")),
+                        ("writing_mode", json!({"enum": ["horizontal", "horizontal-tb", "vertical", "vertical-rl", "vertical-lr"], "description": "Optional CSS writing-mode override."})),
+                        ("page_size", string("Optional CSS @page size override.")),
+                        ("allow_safe_html", boolean("Allow XSS-safe HTML tags in Markdown sources (default: true).")),
+                        ("font_paths", json!({"type": "array", "items": {"type": "string"}, "description": "Optional explicit font paths."})),
+                    ],
+                    &[],
+                )
+            },
+            run: get_typeset_diagnostics_tool,
         },
     ]
 }
@@ -2202,5 +2468,86 @@ mod tests {
         let llms_full = fs::read_to_string(&llms_full_path).unwrap();
         assert!(llms_full.contains("api-availability"), "{llms_full}");
         assert!(!llms_full.contains("職員限り情報"), "{llms_full}");
+    }
+
+    #[test]
+    fn sorane_typeset_pdf_and_diagnostics_mcp_tools_end_to_end() {
+        let fonts = ibis_formats::typeset::load_auto_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let md = "# MCP 組版テスト\n\n日本語本文のテストです。\n";
+        let md_pdf = dir.path().join("md-out.pdf");
+        let export_res = svc
+            .call(
+                "app_export_typeset_pdf",
+                &json!({
+                    "source_kind": "markdown",
+                    "markdown": md,
+                    "output_path": md_pdf.display().to_string(),
+                    "page_size": "A4",
+                    "writing_mode": "horizontal",
+                    "lang": "ja",
+                }),
+            )
+            .expect("app_export_typeset_pdf markdown succeeds");
+        assert!(export_res["page_count"].as_u64().unwrap() >= 1);
+        assert_eq!(export_res["converged"], true);
+        let pdf_bytes = fs::read(&md_pdf).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+
+        let diag_res = svc
+            .call(
+                "app_get_typeset_diagnostics",
+                &json!({
+                    "source_kind": "markdown",
+                    "markdown": md,
+                    "page_size": "A4",
+                }),
+            )
+            .expect("app_get_typeset_diagnostics succeeds");
+        assert!(diag_res["page_count"].as_u64().unwrap() >= 1);
+        assert_eq!(diag_res["converged"], true);
+        assert_eq!(diag_res["error_count"], 0);
+
+        // e-Gov ZIP with XML + XSL -> PDF
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<?xml-stylesheet type=\"text/xsl\" href=\"notice.xsl\"?>\
+<公文書><通知書名称>MCP XSLT 通知書</通知書名称></公文書>"
+            .as_bytes();
+        let xsl = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="html"/>
+  <xsl:template match="/"><html><body><h1><xsl:value-of select="/公文書/通知書名称"/></h1></body></html></xsl:template>
+</xsl:stylesheet>"#
+            .as_bytes();
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        writer
+            .add("notice.xml", ibis_ooxml::zip::EntryMeta::new(), xml)
+            .unwrap();
+        writer
+            .add("notice.xsl", ibis_ooxml::zip::EntryMeta::new(), xsl)
+            .unwrap();
+        let zip_bytes = writer.finish().unwrap();
+        let zip_path = dir.path().join("notice.zip");
+        fs::write(&zip_path, zip_bytes).unwrap();
+        let egov_pdf = dir.path().join("egov-out.pdf");
+        let egov_res = svc
+            .call(
+                "app_export_typeset_pdf",
+                &json!({
+                    "source_kind": "egov",
+                    "path": zip_path.display().to_string(),
+                    "output_path": egov_pdf.display().to_string(),
+                    "prefer_xslt": true,
+                    "lang": "ja",
+                }),
+            )
+            .expect("app_export_typeset_pdf egov succeeds");
+        assert!(egov_res["page_count"].as_u64().unwrap() >= 1);
+        assert!(fs::read(&egov_pdf).unwrap().starts_with(b"%PDF-"));
     }
 }

@@ -14,7 +14,7 @@ ibis-doc-model.workspace = true
 sorane-vc.workspace = true
 sorane-egov-filing.workspace = true
 sorane-etax.workspace = true
-ibis-formats.workspace = true
+ibis-formats = { workspace = true, features = ["typeset"] }
 ibis-odf.workspace = true
 ibis-jtd.workspace = true
 ibis-lawtext.workspace = true
