@@ -632,6 +632,11 @@ impl Module {
         self.designer_types = Rc::new(names.map(str::to_lowercase).collect());
         self
     }
+
+    /// Whether the module declared `Option Compare Database` (Microsoft Access locale collation).
+    pub fn compare_database(&self) -> bool {
+        self.code.compare_database
+    }
 }
 
 #[derive(Debug, Default)]
@@ -641,6 +646,7 @@ pub(crate) struct ModuleCode {
     pub(crate) private_module: bool,
     pub(crate) explicit: bool,
     pub(crate) compare_text: bool,
+    pub(crate) compare_database: bool,
     pub(crate) array_base: i32,
     pub(crate) default_types: DefaultTypes,
     pub(crate) enums: BTreeMap<String, BTreeMap<String, Value>>,
@@ -1059,6 +1065,7 @@ struct Parser<'a> {
     array_base: Option<i32>,
     default_types: DefaultTypes,
     compare_text: bool,
+    compare_database: bool,
     constant_locale: OnceCell<(crate::regional::Regional, crate::collation::TextCollator)>,
     module_constants: BTreeMap<String, ConstantValue>,
     project_constants: ProjectConstants,
@@ -1106,6 +1113,7 @@ impl<'a> Parser<'a> {
             array_base: None,
             default_types: DefaultTypes::default(),
             compare_text: false,
+            compare_database: false,
             constant_locale: OnceCell::new(),
             module_constants: BTreeMap::new(),
             project_constants: ProjectConstants::default(),
@@ -1257,6 +1265,7 @@ impl<'a> Parser<'a> {
             private_module: false,
             explicit: false,
             compare_text: false,
+            compare_database: false,
             array_base: 0,
             default_types: DefaultTypes::default(),
             enums: BTreeMap::new(),
@@ -1317,9 +1326,14 @@ impl<'a> Parser<'a> {
                     if compare_seen {
                         return Err(self.error("Duplicate Option Compare"));
                     }
-                    self.compare_text = self.eat_word("Text");
-                    if !self.compare_text {
-                        self.word("Binary")?;
+                    if self.eat_word("Text") {
+                        self.compare_text = true;
+                    } else if self.eat_word("Database") {
+                        // Microsoft Access compares strings using the database's locale collation.
+                        self.compare_text = true;
+                        self.compare_database = true;
+                    } else if !self.eat_word("Binary") {
+                        return Err(self.error("Expected Binary, Text, or Database"));
                     }
                     compare_seen = true;
                 } else if self.eat_word("Base") {
@@ -1519,6 +1533,7 @@ impl<'a> Parser<'a> {
         module.expression_classes = self.expression_classes;
         module.default_types = self.default_types;
         module.compare_text = self.compare_text;
+        module.compare_database = self.compare_database;
         module.enums = self.enums;
         module.public_enums = self.public_enums;
         module.records = self.record_types;

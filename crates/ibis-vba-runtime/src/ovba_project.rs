@@ -184,7 +184,11 @@ pub(crate) fn strip_vba_attributes(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     for line in source.lines() {
         let trimmed = line.trim();
-        if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("attribute ") {
+        if trimmed
+            .as_bytes()
+            .get(..10)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"attribute "))
+        {
             continue;
         }
         out.push_str(line);
@@ -230,3 +234,39 @@ fn has_eligible_zero_arg_sub(source: &str, target_lower: &str, allow_private: bo
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_vba_attributes_handles_multibyte_utf8_at_byte_ten() {
+        // Byte 10 falls inside the fourth Japanese character ('マ': bytes 9..12) and inside
+        // "Private Sub コマンド46_Click()" when prefixed with multibyte comments.
+        let src = concat!(
+            "Attribute VB_Name = \"Form_テスト\"\n",
+            "Attribute VB_PredeclaredId = True\n",
+            "Option Compare Database\n",
+            "'日本語マクロの注釈\n",
+            "Sub コマンド1_Click()\n",
+            "    Dim 漢字 As String\n",
+            "    漢字 = \"テスト\"\n",
+            "End Sub\n",
+        );
+        let stripped = strip_vba_attributes(src);
+        assert!(!stripped.contains("Attribute "));
+        assert!(stripped.contains("'日本語マクロの注釈"));
+        assert!(stripped.contains("Option Compare Database"));
+
+        let specs = vec![ModuleSpec {
+            name: "Form_テスト".to_owned(),
+            kind: "class".to_owned(),
+            source: src.to_owned(),
+        }];
+        let (parsed, summary) = compile_modules(&specs).expect("Access module compiles cleanly");
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].compiled.compare_database());
+        assert_eq!(summary.modules, vec!["Form_テスト".to_owned()]);
+    }
+}
+

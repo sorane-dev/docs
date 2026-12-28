@@ -601,7 +601,47 @@ fn checked_single(value: f64) -> Result<Value, Fault> {
         .ok_or(OVERFLOW)
 }
 
+pub(crate) fn is_radix_text(text: &str) -> bool {
+    matches!(
+        text.trim().as_bytes(),
+        [b'&', b'H' | b'h' | b'O' | b'o', ..]
+    )
+}
+
+fn parse_radix_text(text: &str) -> Option<Result<u64, Fault>> {
+    let trimmed = text.trim();
+    let radix = match trimmed.as_bytes() {
+        [b'&', b'H' | b'h', ..] => 16,
+        [b'&', b'O' | b'o', ..] => 8,
+        _ => return None,
+    };
+    let digits = &trimmed[2..];
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| {
+            if radix == 16 {
+                byte.is_ascii_hexdigit()
+            } else {
+                matches!(byte, b'0'..=b'7')
+            }
+        })
+    {
+        return Some(Err(MISMATCH));
+    }
+    Some(u64::from_str_radix(digits, radix).map_err(|_| OVERFLOW))
+}
+
+fn radix_signed_i64(value: u64) -> i64 {
+    if let Ok(narrow) = u32::try_from(value) {
+        i64::from(narrow as i32)
+    } else {
+        value as i64
+    }
+}
+
 fn parse_single(text: &str) -> Result<Value, Fault> {
+    if let Some(parsed) = parse_radix_text(text) {
+        return checked_single(radix_signed_i64(parsed?) as f64);
+    }
     // Parse at the destination precision to avoid rounding a decimal twice.
     let value = text.trim().parse::<f32>().map_err(|_| MISMATCH)?;
     value
@@ -1003,6 +1043,9 @@ impl Value {
             Self::Date(value) => Ok(*value),
             Self::Boolean(value) => Ok(if *value { -1. } else { 0. }),
             Self::Text(value) => {
+                if let Some(parsed) = parse_radix_text(value) {
+                    return Ok(radix_signed_i64(parsed?) as f64);
+                }
                 let number = value.trim().parse::<f64>().map_err(|_| MISMATCH)?;
                 number.is_finite().then_some(number).ok_or(OVERFLOW)
             }
@@ -1266,12 +1309,30 @@ impl Value {
             Type::Byte if let Self::Boolean(value) = self => {
                 Ok(Self::Byte(if value { 255 } else { 0 }))
             }
-            Type::Byte => u8::try_from(self.as_long()?)
-                .map(Self::Byte)
-                .map_err(|_| OVERFLOW),
-            Type::Integer => i16::try_from(self.as_long()?)
-                .map(Self::Integer)
-                .map_err(|_| OVERFLOW),
+            Type::Byte => {
+                if let Self::Text(text) = &self
+                    && let Some(parsed) = parse_radix_text(text)
+                {
+                    u8::try_from(parsed?).map(Self::Byte).map_err(|_| OVERFLOW)
+                } else {
+                    u8::try_from(self.as_long()?)
+                        .map(Self::Byte)
+                        .map_err(|_| OVERFLOW)
+                }
+            }
+            Type::Integer => {
+                if let Self::Text(text) = &self
+                    && let Some(parsed) = parse_radix_text(text)
+                {
+                    u16::try_from(parsed?)
+                        .map(|value| Self::Integer(value as i16))
+                        .map_err(|_| OVERFLOW)
+                } else {
+                    i16::try_from(self.as_long()?)
+                        .map(Self::Integer)
+                        .map_err(|_| OVERFLOW)
+                }
+            }
             Type::Long if matches!(self, Self::Decimal(_)) => {
                 checked_long(self.number()?).map(Self::Long)
             }
@@ -1307,6 +1368,11 @@ impl Value {
                 self.as_decimal()?.round_dp(0).to_i32().ok_or(OVERFLOW)
             }
             Self::Text(text) => {
+                if let Some(parsed) = parse_radix_text(text) {
+                    return u32::try_from(parsed?)
+                        .map(|value| value as i32)
+                        .map_err(|_| OVERFLOW);
+                }
                 i32::try_from(NumericText::parse(text)?.rounded_i64(0)?).map_err(|_| OVERFLOW)
             }
             _ => checked_long(self.number()?),
@@ -1319,7 +1385,12 @@ impl Value {
             Self::Decimal(_) | Self::Currency(_) => {
                 self.as_decimal()?.round_dp(0).to_i64().ok_or(OVERFLOW)
             }
-            Self::Text(text) => NumericText::parse(text)?.rounded_i64(0),
+            Self::Text(text) => {
+                if let Some(parsed) = parse_radix_text(text) {
+                    return Ok(parsed? as i64);
+                }
+                NumericText::parse(text)?.rounded_i64(0)
+            }
             _ => checked_long_long(self.number()?),
         }
     }
@@ -1390,6 +1461,9 @@ impl Value {
             Self::Double(value) | Self::Date(value) => Decimal::from_f64(*value).ok_or(OVERFLOW)?,
             Self::Decimal(value) => *value,
             Self::Text(text) => {
+                if let Some(parsed) = parse_radix_text(text) {
+                    return Ok(Decimal::from(radix_signed_i64(parsed?)));
+                }
                 let text = text.trim();
                 // Only the VBA numeric parser may round digits beyond Decimal's precision.
                 match Decimal::from_str_exact(text) {
@@ -1480,7 +1554,14 @@ impl Value {
 
     fn as_currency(&self) -> Result<i64, Fault> {
         match self {
-            Self::Text(text) => NumericText::parse(text)?.rounded_i64(4),
+            Self::Text(text) => {
+                if let Some(parsed) = parse_radix_text(text) {
+                    return radix_signed_i64(parsed?)
+                        .checked_mul(10_000)
+                        .ok_or(OVERFLOW);
+                }
+                NumericText::parse(text)?.rounded_i64(4)
+            }
             // Keep the original binary value until the four-place Currency rounding.
             Self::Single(value) => {
                 Self::currency_value(Decimal::from_f32_retain(*value).ok_or(OVERFLOW)?)

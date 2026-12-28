@@ -7288,7 +7288,10 @@ End Sub
         );
         assert!(parse_module("Option Compare Binary\nOption Compare Binary\n").is_err());
         assert!(parse_module("Option Compare Text\n").is_ok());
-        assert!(parse_module("Option Compare Database\n").is_err());
+        let db_module = parse_module("Option Compare Database\n").unwrap();
+        assert!(db_module.compare_database());
+        assert!(parse_module("Option Compare Database\nOption Compare Binary\n").is_err());
+        assert!(parse_module("Option Compare Unknown\n").is_err());
     }
 
     #[test]
@@ -13110,4 +13113,98 @@ End Sub",
         assert_eq!(trace.events.len(), 1024);
         assert!(trace.truncated);
     }
+
+    #[test]
+    fn option_compare_database_uses_locale_text_collation() {
+        let module = parse_module(
+            r#"
+Attribute VB_Name = "AccessCompareProbe"
+Option Compare Database
+
+Sub Run()
+    Dim hit As String
+    Select Case "F040"
+        Case "f040"
+            hit = "matched"
+        Case Else
+            hit = "missed"
+    End Select
+    Debug.Print "F040" = "f040", hit, "AbC" Like "a*c"
+    Debug.Print StrComp("Alpha", "alpha"), StrComp("Alpha", "alpha", vbBinaryCompare)
+    Debug.Print InStr("abcDEF", "de"), Replace("aBcAbC", "ab", "X", 1, 1)
+    Debug.Print Join(Split("oneXtwoxthree", "x"), "|")
+End Sub
+"#,
+        )
+        .unwrap();
+        assert!(module.compare_database());
+        let output = module.load().unwrap().invoke("Run", &[]).unwrap();
+        assert_eq!(
+            output.immediate_output,
+            [
+                "True\tmatched\tTrue",
+                "0\t-1",
+                "4\tXcAbC",
+                "one|two|three",
+            ]
+        );
+    }
+
+    #[test]
+    fn radix_string_coercions_handle_hex_and_octal_prefixes() {
+        let module = parse_module(
+            r#"
+Option Compare Database
+
+Function SurrogateHex(codeHex)
+    Dim dec As Long, hi As Long, lo As Long
+    dec = CLng("&H" & codeHex) - CLng("&H" & "10000")
+    hi = (dec \ CLng("&H" & "400")) + CLng("&H" & "D800")
+    lo = (dec Mod CLng("&H" & "400")) + CLng("&H" & "DC00")
+    SurrogateHex = Hex(hi) & Hex(lo)
+End Function
+
+Function ShiftJef(jisHex)
+    ShiftJef = Hex(CLng("&H" & jisHex) + CLng("&H" & 8080))
+End Function
+
+Sub Run()
+    Debug.Print SurrogateHex("2000B"), SurrogateHex("E0100"), ShiftJef("3021")
+    Debug.Print CByte("&HFF"), CInt("&HD800"), CLng("&HD800"), CLng("&HFFFFFFFF")
+    Debug.Print CInt("&O77"), CLng("&O100000"), CDbl("&H400"), CSng("&H10")
+    Debug.Print CCur("&H100"), CDec("&H2000B"), CBool("&H0"), CBool("&H1")
+    Debug.Print IsNumeric("&H2000B"), IsNumeric("&O77"), IsNumeric("&H"), IsNumeric("&H1G"), IsNumeric("&O8")
+    Debug.Print "&H10" + 5, "  &h2a  " * 2
+    On Error Resume Next
+    Dim x As Variant
+    Err.Clear: x = CByte("&H100"): Debug.Print "byte_ovf=" & Err.Number
+    Err.Clear: x = CInt("&H10000"): Debug.Print "int_ovf=" & Err.Number
+    Err.Clear: x = CLng("&H100000000"): Debug.Print "lng_ovf=" & Err.Number
+    Err.Clear: x = CLng("&H"): Debug.Print "empty_hex=" & Err.Number
+    Err.Clear: x = CLng("&H10&"): Debug.Print "suffix_hex=" & Err.Number
+    Err.Clear: x = CLng("&O8"): Debug.Print "bad_oct=" & Err.Number
+End Sub
+"#,
+        )
+        .unwrap();
+        let output = module.load().unwrap().invoke("Run", &[]).unwrap();
+        assert_eq!(
+            output.immediate_output,
+            [
+                "D840DC0B\tDB40DD00\tB0A1",
+                "255\t-10240\t55296\t-1",
+                "63\t32768\t1024\t16",
+                "256\t131083\tFalse\tTrue",
+                "True\tTrue\tFalse\tFalse\tFalse",
+                "21\t84",
+                "byte_ovf=6",
+                "int_ovf=6",
+                "lng_ovf=6",
+                "empty_hex=13",
+                "suffix_hex=13",
+                "bad_oct=13",
+            ]
+        );
+    }
 }
+

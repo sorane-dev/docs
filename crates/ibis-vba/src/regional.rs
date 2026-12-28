@@ -2096,6 +2096,9 @@ impl Regional {
         text: &'a str,
         currency_first: bool,
     ) -> Result<Cow<'a, str>, Fault> {
+        if crate::value::is_radix_text(text) {
+            return Ok(Cow::Borrowed(text.trim()));
+        }
         self.normalize_number(text, currency_first)
             .or_else(|_| self.normalize_number(text, !currency_first))
     }
