@@ -127,6 +127,10 @@ RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-spell
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_spelling_web.wasm" \
   --out-dir "$PKG/spelling" --target web
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-vba-web --lib \
+  --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
+wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_vba_web.wasm" \
+  --out-dir "$PKG/vba" --target web
 
 # -O2, not -Oz (tasks/doc/reports/2026-12-05-wasm-opt-speed.md): the gzip parts are within 1 % of -Oz's (29.7 MB against 29.5 MB, 32.8 MB without wasm-opt), the app runs
 # no slower in that measure, and wasm-opt takes 118 s where -Oz takes 613 s (-O3 723 s).
@@ -143,6 +147,8 @@ if [[ "$PROFILE" == release && "${NO_WASM_OPT:-0}" != 1 ]]; then
     "$PKG/asr/ibis_asr_web_bg.wasm" -o "$PKG/asr/ibis_asr_web_bg.wasm"
   wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
     "$PKG/spelling/ibis_spelling_web_bg.wasm" -o "$PKG/spelling/ibis_spelling_web_bg.wasm"
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/vba/ibis_vba_web_bg.wasm" -o "$PKG/vba/ibis_vba_web_bg.wasm"
 fi
 
 # Split the optimized module for static hosts with per-file limits.

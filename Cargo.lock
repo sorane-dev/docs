@@ -11095,6 +11095,15 @@ name = "ibis-vba-abi"
 version = "0.8.0"
 
 [[package]]
+name = "ibis-vba-access"
+version = "0.8.0"
+dependencies = [
+ "ibis-vba",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ibis-vba-runtime"
 version = "0.8.0"
 dependencies = [
@@ -11103,10 +11112,24 @@ dependencies = [
  "ibis-calc",
  "ibis-vba",
  "ibis-vba-abi",
+ "ibis-vba-access",
  "ovba",
  "serde",
  "serde_json",
  "turso_core",
+]
+
+[[package]]
+name = "ibis-vba-web"
+version = "0.8.0"
+dependencies = [
+ "chrono",
+ "ibis-vba",
+ "ibis-vba-access",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

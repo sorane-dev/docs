@@ -57,6 +57,28 @@ export function isNullOrEmpty(value) {
   return value === null || value === undefined || value === '';
 }
 
+export function toAccessScalar(value) {
+  if (value === null || value === undefined) return { t: 'Null' };
+  if (typeof value === 'boolean') return { t: 'Bool', v: value };
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return { t: 'Null' };
+    return Number.isSafeInteger(value) ? { t: 'Int', v: value } : { t: 'Float', v: value };
+  }
+  if (value instanceof Uint8Array) {
+    let hex = '';
+    const limit = Math.min(value.length, 1024);
+    for (let i = 0; i < limit; i++) hex += value[i].toString(16).padStart(2, '0');
+    return { t: 'Text', v: hex };
+  }
+  return { t: 'Text', v: String(value) };
+}
+
+export function fromAccessScalar(scalar) {
+  if (!scalar || typeof scalar !== 'object') return scalar ?? null;
+  if (scalar.t === 'Null' || scalar.t === 'Empty') return null;
+  return scalar.v ?? null;
+}
+
 function toNum(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
   if (typeof value === 'boolean') return value ? -1 : 0;
@@ -926,9 +948,10 @@ function matchSingleLineIf(line) {
 // ---------- AccessRuntime ----------
 
 export class AccessRuntime {
-  constructor({ design, dbBridge, uiBridge = {} }) {
+  constructor({ design, dbBridge, uiBridge = {}, vbaReadOnly = false }) {
     this.design = design ?? {};
     this.db = dbBridge;
+    this.vbaReadOnly = Boolean(vbaReadOnly);
     this.ui = {
       onStateChange: uiBridge.onStateChange ?? (() => {}),
       onMessage: uiBridge.onMessage ?? (() => {}),
@@ -941,10 +964,13 @@ export class AccessRuntime {
     this.macrosByName = new Map();
     this.standardProcs = new Map();
     this.formProcs = new Map();
+    this.hasVbaModules = Array.isArray(this.design.vba_modules) && this.design.vba_modules.length > 0;
+    this.lastVbaEngine = null;
 
     this.openForms = [];
     this.activeFormName = null;
     this.activeControlName = null;
+    this.previousControlName = null;
     this.steps = 0;
     this.macroDepth = 0;
     this.callDepth = 0;
@@ -976,6 +1002,167 @@ export class AccessRuntime {
         }
       }
     }
+  }
+
+  setActiveControl(ctrlName) {
+    if (ctrlName && this.activeControlName && looseIdent(this.activeControlName) !== looseIdent(ctrlName)) {
+      this.previousControlName = this.activeControlName;
+    }
+    this.activeControlName = ctrlName ?? null;
+  }
+
+  snapshotFormsForVba() {
+    const initial = new Map();
+    const forms = this.openForms.map(inst => {
+      const controlsObj = {};
+      const initialCtrlMap = new Map();
+      const seen = new Set();
+      const addControl = (displayName, key) => {
+        if (!displayName || seen.has(key)) return;
+        seen.add(key);
+        const def = this.getControlDef(inst, displayName);
+        const style = inst.styles.get(key) ?? {};
+        const layout = def?.layout ?? {};
+        const val = this.getControlValue(inst, displayName);
+        const entry = {
+          name: displayName,
+          value: toAccessScalar(val),
+          caption: style.caption ?? (typeof layout.caption === 'string' ? layout.caption : null),
+          font_name: style.fontName ?? (typeof layout.font_name === 'string' ? layout.font_name : null),
+          font_size: style.fontSize ?? (typeof layout.font_size === 'number' ? layout.font_size : null),
+          picture: style.picture ?? (typeof layout.picture === 'string' ? layout.picture : null),
+          visible: style.visible ?? (layout.visible !== false),
+          enabled: style.enabled ?? (layout.enabled !== false),
+          locked: Boolean(layout.locked),
+          fore_color: style.foreColor ?? (typeof layout.fore_color === 'number' ? layout.fore_color : null),
+          back_color: style.backColor ?? (typeof layout.back_color === 'number' ? layout.back_color : null),
+          tag: null,
+        };
+        controlsObj[displayName] = entry;
+        initialCtrlMap.set(key, entry);
+      };
+      for (const c of inst.formDef.controls ?? []) {
+        if (c?.name) addControl(c.name, looseIdent(c.name));
+      }
+      for (const key of inst.controls.keys()) {
+        addControl(key, key);
+      }
+      for (const key of inst.styles.keys()) {
+        addControl(key, key);
+      }
+      const row = inst.records[inst.recordIndex];
+      if (row) {
+        for (const col of Object.keys(row)) {
+          addControl(col, looseIdent(col));
+        }
+      }
+      initial.set(looseIdent(inst.name), initialCtrlMap);
+      return {
+        name: inst.name,
+        caption: inst.formDef.layout?.caption ?? inst.name,
+        record_source: inst.formDef.layout?.record_source ?? '',
+        filter: inst.whereCondition ?? '',
+        filter_on: Boolean(inst.whereCondition),
+        visible: true,
+        controls: controlsObj,
+      };
+    });
+    return { forms, initial };
+  }
+
+  async applyVbaResult(res, contextForm, initialSnapshot) {
+    for (const fState of res.forms ?? []) {
+      const inst = this.getFormInstance(fState.name);
+      if (!inst) continue;
+      const initCtrls = initialSnapshot.get(looseIdent(inst.name)) ?? new Map();
+      for (const [ctrlKey, ctrlState] of Object.entries(fState.controls ?? {})) {
+        const name = ctrlState?.name || ctrlKey;
+        const low = looseIdent(name);
+        const before = initCtrls.get(low);
+        const nextVal = fromAccessScalar(ctrlState?.value);
+        const prevVal = before ? fromAccessScalar(before.value) : undefined;
+        if (!before || nextVal !== prevVal) {
+          this.setControlValue(inst, name, nextVal);
+        }
+        const stylePairs = [
+          ['font_name', 'fontName'],
+          ['font_size', 'fontSize'],
+          ['picture', 'picture'],
+          ['caption', 'caption'],
+          ['visible', 'visible'],
+          ['enabled', 'enabled'],
+          ['fore_color', 'foreColor'],
+          ['back_color', 'backColor'],
+        ];
+        for (const [jsonProp, jsProp] of stylePairs) {
+          const nextP = ctrlState?.[jsonProp];
+          const prevP = before?.[jsonProp];
+          if (nextP !== prevP && (before || (nextP !== null && nextP !== undefined))) {
+            this.setControlProp(inst, name, jsProp, nextP);
+          }
+        }
+      }
+    }
+
+    if (res.active_control) {
+      this.setActiveControl(res.active_control);
+      this.ui.onFocus(res.active_form ?? contextForm?.name ?? null, res.active_control);
+    }
+    for (const msg of res.messages ?? []) {
+      this.notifyMessage(msg);
+    }
+    if (res.clipboard_text !== null && res.clipboard_text !== undefined) {
+      this.lastCopied = res.clipboard_text;
+      await this.ui.onCopy(res.clipboard_text);
+    }
+    for (const act of res.actions ?? []) {
+      const action = String(act?.action ?? '').toLowerCase();
+      const args = Array.isArray(act?.args) ? act.args : [];
+      if (action === 'runmacro' && args[0]) {
+        await this.runMacro(args[0], this.getActiveForm() ?? contextForm);
+      } else if (action === 'openform' && args[0]) {
+        await this.openForm(args[0], { whereCondition: args[3] || undefined });
+      } else if (action === 'close') {
+        await this.closeForm(args[1] || undefined);
+      } else if (action === 'openquery' && args[0]) {
+        const q = this.queriesByName.get(looseIdent(args[0]));
+        if (q) {
+          const sql = normalizeAccessSql(q.sqlite_parameterized_sql || q.sqlite_sql || q.sql || '');
+          const qRes = await this.db.execSql(sql, []);
+          this.lastQuery = { name: q.name, ...qRes };
+          this.notifyMessage(`クエリ「${q.name}」を実行しました（${qRes.rows?.length ?? qRes.changes ?? 0}件）。`);
+        }
+      } else if (action === 'gotorecord') {
+        await this.gotoRecord(this.getActiveForm() ?? contextForm, args[2] || 'next');
+      } else if (action === 'gotocontrol' && args[0]) {
+        const ctrl = String(args[0]).replace(/^\[|\]$/g, '');
+        this.setActiveControl(ctrl);
+        this.ui.onFocus(this.getActiveForm()?.name ?? null, ctrl);
+      }
+    }
+  }
+
+  async tryRunVbaWasm(procName, args, activeForm) {
+    if (!this.hasVbaModules || typeof this.db?.runVba !== 'function') {
+      return { handled: false, value: null };
+    }
+    const { forms, initial } = this.snapshotFormsForVba();
+    const req = {
+      proc_name: procName,
+      args: (args ?? []).map(toAccessScalar),
+      read_only: this.vbaReadOnly,
+      forms,
+      active_form: activeForm?.name ?? this.activeFormName,
+      active_control: this.activeControlName,
+      previous_control: this.previousControlName,
+    };
+    const res = await this.db.runVba(req);
+    if (!res || res.fallback) {
+      return { handled: false, value: null };
+    }
+    this.lastVbaEngine = 'wasm';
+    await this.applyVbaResult(res, activeForm, initial);
+    return { handled: true, value: fromAccessScalar(res.value) };
   }
 
   getActiveForm() {
@@ -1323,9 +1510,13 @@ export class AccessRuntime {
       ?? inst.formDef.named_properties?.[key];
     if (!propVal) return;
     if (propVal === '[Event Procedure]') {
+      const qualified = `Form_${inst.name}.Form_${eventName}`;
+      const wasm = await this.tryRunVbaWasm(qualified, [], inst);
+      if (wasm.handled) return;
       const procs = this.formProcs.get(looseIdent(inst.name));
       const proc = procs?.get(`form_${eventName.toLowerCase()}`);
       if (proc) {
+        this.lastVbaEngine = 'js';
         await this.execProc(proc, [], inst);
       }
     } else {
@@ -1338,16 +1529,23 @@ export class AccessRuntime {
     const inst = this.getFormInstance(formName) ?? this.getActiveForm();
     if (!inst) return;
     this.activeFormName = inst.name;
-    this.activeControlName = ctrlName;
+    this.setActiveControl(ctrlName);
     const def = this.getControlDef(inst, ctrlName);
     const propVal = def?.layout?.events?.[eventName]
       ?? def?.named_properties?.[eventName];
     if (!propVal) return;
     const suffix = eventName.startsWith('On') ? eventName.slice(2) : eventName;
     if (propVal === '[Event Procedure]') {
+      const qualified = `Form_${inst.name}.${ctrlName}_${suffix}`;
+      const wasm = await this.tryRunVbaWasm(qualified, [], inst);
+      if (wasm.handled) {
+        this.ui.onStateChange();
+        return;
+      }
       const procs = this.formProcs.get(looseIdent(inst.name));
       const proc = procs?.get(`${ctrlName}_${suffix}`.toLowerCase());
       if (proc) {
+        this.lastVbaEngine = 'js';
         await this.execProc(proc, [], inst);
       } else {
         this.notifyMessage(`イベントプロシージャ ${ctrlName}_${suffix} が見つかりません。`);
@@ -1668,8 +1866,14 @@ export class AccessRuntime {
       default: break;
     }
     const formProc = activeForm && this.formProcs.get(looseIdent(activeForm.name))?.get(low);
+    const qualified = formProc ? `Form_${activeForm.name}.${name}` : name;
+    const wasm = await this.tryRunVbaWasm(qualified, args, activeForm);
+    if (wasm.handled) {
+      return wasm.value;
+    }
     const proc = formProc ?? this.standardProcs.get(low);
     if (proc) {
+      this.lastVbaEngine = 'js';
       return this.execProc(proc, args, activeForm);
     }
     return null;

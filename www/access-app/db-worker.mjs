@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import sqlite3InitModule from './generated/index.mjs';
 import { unzipSync, zipSync } from './generated/fflate.mjs';
-import { normalizeAccessSql } from './access-runtime.mjs';
+import { fromAccessScalar, normalizeAccessSql, toAccessScalar } from './access-runtime.mjs';
 
 const SQLITE_PART = 'db/database.sqlite';
 const PACKAGE_LIMIT = 64 * 1024 * 1024;
 const EXPANDED_LIMIT = 160 * 1024 * 1024;
 const DESIGN_LIMIT = 8 * 1024 * 1024;
 let sqlite, capi, wasm, storage;
+let vbaMod = null;
+
+async function initVbaWasm() {
+  for (const relPath of ['../pkg/vba/ibis_vba_web.js', './generated/vba/ibis_vba_web.js']) {
+    try {
+      const mod = await import(new URL(relPath, import.meta.url).href);
+      await mod.default();
+      vbaMod = mod;
+      return;
+    } catch {
+      // Try next path or fall back to JS interpreter when WASM is not built.
+    }
+  }
+  vbaMod = null;
+}
+
 const ready = Promise.all([
   sqlite3InitModule(),
   new Promise((resolve, reject) => {
@@ -16,6 +32,7 @@ const ready = Promise.all([
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   }),
+  initVbaWasm(),
 ]).then(([module, database]) => {
   sqlite = module;
   ({ capi, wasm } = module);
@@ -44,38 +61,47 @@ function snapshot(key, next, expected) {
   });
 }
 
-function surrogateHex(cd) {
-  if (cd == null || cd === '') return '';
-  const n = parseInt(String(cd).trim(), 16);
-  if (!Number.isFinite(n) || n < 0x10000) return '';
-  const dec = n - 0x10000;
-  const hi = (dec >> 10) + 0xd800;
-  const lo = (dec & 0x3ff) + 0xdc00;
-  return hi.toString(16).toUpperCase() + lo.toString(16).toUpperCase();
+function makeSyncQueryBridge(db) {
+  return sql => {
+    try {
+      const columnNames = [];
+      const rows = db.exec({
+        sql,
+        rowMode: 'array',
+        columnNames,
+        returnValue: 'resultRows',
+      }) ?? [];
+      return JSON.stringify({
+        columns: columnNames,
+        rows: rows.map(row => row.map(toAccessScalar)),
+      });
+    } catch (err) {
+      return JSON.stringify({ error: err?.message ?? String(err) });
+    }
+  };
 }
 
-function subHex(ch) {
-  if (ch == null || ch === '') return '';
-  const cp = String(ch).codePointAt(0);
-  if (cp == null) return '';
-  if (cp === 0x3000) return '3000';
-  return cp.toString(16).toUpperCase().padStart(4, '0');
+function makeSyncExecBridge(db) {
+  return sql => {
+    try {
+      db.exec('BEGIN');
+      try {
+        db.exec({ sql });
+        const changes = db.changes();
+        db.exec('COMMIT');
+        return JSON.stringify({ changes });
+      } catch (inner) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw inner;
+      }
+    } catch (err) {
+      return JSON.stringify({ error: err?.message ?? String(err) });
+    }
+  };
 }
 
-function registerUdfs(db) {
+function registerBuiltinUdfs(db) {
   try {
-    db.createFunction({
-      name: 'salogate',
-      xFunc: (_ctx, cd) => surrogateHex(cd),
-    });
-    db.createFunction({
-      name: 'IVS',
-      xFunc: (_ctx, cd) => surrogateHex(cd),
-    });
-    db.createFunction({
-      name: 'SUBHEX',
-      xFunc: (_ctx, ch) => subHex(ch),
-    });
     db.createFunction({
       name: 'Nz',
       arity: -1,
@@ -90,6 +116,38 @@ function registerUdfs(db) {
   }
 }
 
+function initVbaSessionForDb(db, design) {
+  if (!vbaMod || !Array.isArray(design?.vba_modules) || !design.vba_modules.length) {
+    return { vbaSession: null, vbaUdfs: [] };
+  }
+  const vbaSession = new vbaMod.WasmAccessVbaSession();
+  try {
+    const summary = JSON.parse(vbaSession.load_modules(JSON.stringify(design.vba_modules)));
+    const udfs = Array.isArray(summary?.udfs) ? summary.udfs : [];
+    const syncQuery = makeSyncQueryBridge(db);
+    for (const udf of udfs) {
+      if (!udf?.name) continue;
+      try {
+        db.createFunction({
+          name: udf.name,
+          arity: -1,
+          xFunc: (_ctx, ...args) => {
+            const argJson = JSON.stringify(args.map(toAccessScalar));
+            const outJson = vbaSession.call_udf_with_db(udf.name, argJson, syncQuery);
+            return fromAccessScalar(JSON.parse(outJson));
+          },
+        });
+      } catch {
+        // Ignore individual UDF registration conflicts
+      }
+    }
+    return { vbaSession, vbaUdfs: udfs.map(u => u.name) };
+  } catch {
+    vbaSession.free?.();
+    return { vbaSession: null, vbaUdfs: [] };
+  }
+}
+
 function openDatabase(bytes) {
   if (!bytes?.length || bytes.length > EXPANDED_LIMIT) throw new Error('SQLiteのサイズが対応範囲外です。');
   const db = new sqlite.oo1.DB();
@@ -100,7 +158,7 @@ function openDatabase(bytes) {
     const flags = capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE;
     db.checkRc(capi.sqlite3_deserialize(db.pointer, 'main', pointer, bytes.length, bytes.length, flags));
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA journal_mode=MEMORY;');
-    registerUdfs(db);
+    registerBuiltinUdfs(db);
     return db;
   } catch (error) {
     db.close();
@@ -230,31 +288,48 @@ async function persistSnapshot(key, edited, revision) {
   }
 }
 
-async function handle({ op, bytes, table: tableName, search, offset, filter, values, rowKey, sql, params, sourceName, whereSql, limit, expr, domain, criteria, mediaName }) {
+async function handle({ op, bytes, table: tableName, search, offset, filter, values, rowKey, sql, params, sourceName, whereSql, limit, expr, domain, criteria, mediaName, req }) {
   if (op === 'open') {
     const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
     const { parts, manifest, design } = packageParts(bytes);
     const saved = await snapshot(key);
     const db = openDatabase(saved?.bytes ?? parts[SQLITE_PART]);
+    let vbaSession = null;
     try {
+      const init = initVbaSessionForDb(db, design);
+      vbaSession = init.vbaSession;
+      const vbaUdfs = init.vbaUdfs;
       const tables = inspect(db, design);
       const mediaFiles = Object.keys(parts).filter(n => n.startsWith('media/') && !n.endsWith('manifest.json'));
+      current?.vbaSession?.free?.();
       current?.db.close();
-      current = { key, db, parts, tables, design, manifest, revision: saved?.revision ?? 0 };
+      current = { key, db, parts, tables, design, manifest, revision: saved?.revision ?? 0, vbaSession, vbaUdfs };
       return {
         title: typeof manifest.title === 'string' ? manifest.title : null,
         startupForm: typeof manifest.startup_form === 'string' && manifest.startup_form ? manifest.startup_form : null,
         tables,
         design,
         mediaFiles,
+        vbaEngine: vbaSession ? 'wasm' : 'js',
+        vbaUdfs,
       };
     } catch (error) {
+      vbaSession?.free?.();
       db.close();
       throw error;
     }
   }
   if (!current) throw new Error('先にMDBXを開いてください。');
   const { db, key, tables, parts, revision } = current;
+  if (op === 'runVba') {
+    if (!current.vbaSession) return { fallback: true };
+    const outJson = current.vbaSession.run_macro(
+      JSON.stringify(req ?? {}),
+      makeSyncQueryBridge(db),
+      makeSyncExecBridge(db),
+    );
+    return JSON.parse(outJson);
+  }
   if (op === 'export') return zipSync({ ...parts, [SQLITE_PART]: capi.sqlite3_js_db_export(db) });
   if (op === 'getMedia') {
     if (!mediaName || !Object.hasOwn(parts, mediaName)) return null;
@@ -352,6 +427,10 @@ async function handle({ op, bytes, table: tableName, search, offset, filter, val
   } catch (error) {
     db.close();
     current.db = openDatabase(previous);
+    current.vbaSession?.free?.();
+    const { vbaSession, vbaUdfs } = initVbaSessionForDb(current.db, current.design);
+    current.vbaSession = vbaSession;
+    current.vbaUdfs = vbaUdfs;
     throw error;
   }
 }

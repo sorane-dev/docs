@@ -250,7 +250,7 @@ function renderActiveForm() {
         runtime.setControlValue(active, c.name, el.value);
       };
       el.onfocus = () => {
-        runtime.activeControlName = c.name;
+        runtime.setActiveControl(c.name);
       };
       if (layout.events?.AfterUpdate || c.named_properties?.AfterUpdate) {
         el.onchange = () => run(() => runtime.fireControlEvent(active.name, c.name, 'AfterUpdate'));
@@ -334,6 +334,7 @@ function initAccessRuntime(design) {
       execSql: (sql, params) => query('execSql', { sql, params }),
       dlookup: (expr, domain, criteria) => query('dlookup', { expr, domain, criteria }),
       dcount: (expr, domain, criteria) => query('dcount', { expr, domain, criteria }),
+      runVba: req => query('runVba', { req }),
     },
     uiBridge: {
       onStateChange: () => { if (appMode) renderActiveForm(); },

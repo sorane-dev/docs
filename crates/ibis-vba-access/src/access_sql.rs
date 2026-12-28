@@ -11,7 +11,7 @@ const MAX_SQL_BYTES: usize = 256 * 1024;
 const MAX_REWRITE_DEPTH: usize = 16;
 
 /// Quote a SQLite identifier safely, stripping surrounding Access `[...]` brackets if present.
-pub(crate) fn quote_sqlite_ident(raw: &str) -> String {
+pub fn quote_sqlite_ident(raw: &str) -> String {
     let trimmed = raw.trim();
     let inner = trimmed
         .strip_prefix('[')
@@ -29,7 +29,7 @@ pub(crate) fn quote_sqlite_ident(raw: &str) -> String {
 /// - `IIf(c, a, b)` -> `CASE WHEN c THEN a ELSE b END`
 /// - `#YYYY/MM/DD#` / `#YYYY-MM-DD#` / `#MM/DD/YYYY#` -> `'YYYY-MM-DD'`
 /// - Standalone `True` / `False` -> `1` / `0`
-pub(crate) fn normalize_access_sql(sql: &str) -> String {
+pub fn normalize_access_sql(sql: &str) -> String {
     normalize_access_sql_inner(sql, 0)
 }
 
@@ -228,7 +228,7 @@ fn normalize_access_sql_inner(sql: &str, depth: usize) -> String {
 
 /// Fail-closed check that `sql` is a single read-only query statement.
 /// Rejects multi-statement SQL (`;` outside string literals), DDL, DML, `ATTACH`, and `PRAGMA`.
-pub(crate) fn is_read_only_sql(sql: &str) -> bool {
+pub fn is_read_only_sql(sql: &str) -> bool {
     let trimmed = strip_leading_sql_comments(sql).trim();
     if trimmed.is_empty() || trimmed.len() > MAX_SQL_BYTES {
         return false;
@@ -248,7 +248,7 @@ pub(crate) fn is_read_only_sql(sql: &str) -> bool {
 
 /// Fail-closed check for writable SQL statements: forbids `ATTACH` / `DETACH` / `PRAGMA` /
 /// multi-statement batches even when write mode is enabled.
-pub(crate) fn is_safe_writable_sql(sql: &str) -> bool {
+pub fn is_safe_writable_sql(sql: &str) -> bool {
     let trimmed = strip_leading_sql_comments(sql).trim();
     if trimmed.is_empty() || trimmed.len() > MAX_SQL_BYTES {
         return false;

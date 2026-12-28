@@ -10,7 +10,6 @@
 //! panic never unwinds across the FFI boundary (enforced by rule test `RT2`).
 
 mod access_host;
-mod access_sql;
 mod array_list;
 mod cell_text;
 mod excel_calc;

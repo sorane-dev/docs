@@ -55,12 +55,12 @@ CARGO_FLAGS = {"android": ["--no-default-features"], "ios": ["--no-default-featu
 # The Windows zip and msi carry the updater, the MCP server, the Explorer handlers, the VBA runtime and the COM server (scripts/bundle-windows.ps1's
 # cargo build); the AppImage carries the VBA runtime (scripts/bundle-linux.sh).
 EXTRA_PACKAGES = {
-    "web": ["ibis-heic-web", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr-web", "ibis-spelling-web", "ibis-wgpu-viewport"],
+    "web": ["ibis-heic-web", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr-web", "ibis-spelling-web", "ibis-vba-web", "ibis-wgpu-viewport"],
     "macos": ["ibis-office-updater", "ibis-vba-runtime"],
     "linux": ["ibis-appimage", "ibis-office-updater", "ibis-vba-runtime"],
     "windows": ["ibis-office-updater", "ibis-mcp", "ibis-office-shellext", "ibis-vba-runtime", "ibis-office-com"],
 }
-OWN = {"ibis-heic-web", "ibis-ocr", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr", "ibis-asr-web", "ibis-spelling-web", "ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-office-macros", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage", "ibis-ml-models", "ibis-tls"}
+OWN = {"ibis-heic-web", "ibis-ocr", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr", "ibis-asr-web", "ibis-spelling-web", "ibis-vba", "ibis-vba-abi", "ibis-vba-access", "ibis-vba-runtime", "ibis-vba-web", "ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-office-macros", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage", "ibis-ml-models", "ibis-tls"}
 
 
 def run(*args):

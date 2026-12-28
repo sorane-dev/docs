@@ -1,0 +1,12 @@
+[package]
+name = "ibis-vba-access"
+description = "Portable Microsoft Access VBA host, SQL normalizer, and UDF/macro runner backed by ibis-vba."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ibis-vba.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
