@@ -9,6 +9,8 @@
 //! Every exported `extern "C"` entrypoint is wrapped in [`std::panic::catch_unwind`] so a Rust
 //! panic never unwinds across the FFI boundary (enforced by rule test `RT2`).
 
+mod access_host;
+mod access_sql;
 mod array_list;
 mod cell_text;
 mod excel_calc;
@@ -34,12 +36,13 @@ use ibis_vba_abi::{
     IBIS_VBA_ERR_RUNTIME, IBIS_VBA_ERR_SESSION, IBIS_VBA_ERR_UNSUPPORTED_OP, IBIS_VBA_ERR_UTF8,
     IBIS_VBA_OK, IbisVbaBuf, IbisVbaHostVtable, IbisVbaSession, OP_EVAL_EXPR, OP_INVOKE_PROC,
     OP_LOAD_MODULE, OP_LOAD_MODULES, OP_LOAD_VBA_PROJECT, OP_PING, OP_RESET_SESSION,
-    OP_RUN_WORKBOOK_MACRO, OP_SET_SANDBOX_CONFIG, OP_TEST_ECHO_LARGE, OP_TEST_PANIC,
-    OP_VBE_COMPLETE, OP_VBE_DEBUG_EVAL, OP_VBE_DEBUG_START, OP_VBE_DEBUG_STEP,
+    OP_RUN_ACCESS_MACRO, OP_RUN_WORKBOOK_MACRO, OP_SET_SANDBOX_CONFIG, OP_TEST_ECHO_LARGE,
+    OP_TEST_PANIC, OP_VBE_COMPLETE, OP_VBE_DEBUG_EVAL, OP_VBE_DEBUG_START, OP_VBE_DEBUG_STEP,
     OP_VBE_DIAGNOSTICS, OP_VBE_LIST_MODULES, OP_VBE_RECORD_ACTIONS, OP_VBE_USERFORM_RUN,
     OP_VBE_WRITE_PROJECT_BIN, decode_fields, encode_fields,
 };
 
+use crate::access_host::{RunAccessMacroRequest, run_access_macro};
 use crate::excel_host::ExcelHost;
 use crate::ovba_project::{ParsedProjectModule, compile_modules, read_vba_project};
 use crate::protocol::{
@@ -441,6 +444,21 @@ fn dispatch(session: &mut RuntimeSession, op: u32, req: &[u8]) -> (i32, Vec<u8>)
             ),
         },
         OP_RUN_WORKBOOK_MACRO => run_workbook_macro(session, req),
+        OP_RUN_ACCESS_MACRO => {
+            let parsed_req: RunAccessMacroRequest = match serde_json::from_slice(req) {
+                Ok(r) => r,
+                Err(e) => {
+                    return (
+                        IBIS_VBA_ERR_INVALID_ARG,
+                        format!("invalid RunAccessMacroRequest JSON: {e}").into_bytes(),
+                    );
+                }
+            };
+            match run_access_macro(&session.project_modules, &session.sandbox, &parsed_req) {
+                Ok(result) => (IBIS_VBA_OK, serde_json::to_vec(&result).unwrap_or_default()),
+                Err((code, payload)) => (code, payload),
+            }
+        }
         OP_VBE_DIAGNOSTICS => {
             let parsed_req: LoadModulesRequest = match serde_json::from_slice(req) {
                 Ok(r) => r,
@@ -844,3 +862,149 @@ pub unsafe extern "C" fn ibis_vba_free_buf(buf: IbisVbaBuf) {
         }
     }));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn invoke_raw(
+        session: *mut IbisVbaSession,
+        op: u32,
+        req: &[u8],
+    ) -> (i32, Vec<u8>) {
+        let mut resp = IbisVbaBuf::empty();
+        let status = unsafe { ibis_vba_invoke(session, op, req.as_ptr(), req.len(), &mut resp) };
+        let bytes = unsafe { resp.as_slice() }.to_vec();
+        unsafe { ibis_vba_free_buf(resp) };
+        (status, bytes)
+    }
+
+    #[test]
+    fn c_abi_access_macro_roundtrip_and_sandbox() {
+        assert_eq!(ibis_vba_abi_version(), IBIS_VBA_ABI_VERSION);
+        let session = unsafe { ibis_vba_session_new(std::ptr::null()) };
+        assert!(!session.is_null());
+
+        let load_req = serde_json::json!({
+            "modules": [
+                {
+                    "name": "SearchMod",
+                    "kind": "standard",
+                    "source": concat!(
+                        "Option Compare Database\n",
+                        "Public Function RunSearch() As Long\n",
+                        "    Dim rs As New ADODB.Recordset\n",
+                        "    Dim cmd As New ADODB.Command\n",
+                        "    Set cmd.ActiveConnection = CurrentProject.Connection\n",
+                        "    cmd.CommandText = \"SELECT [Title] FROM [Items] WHERE [Tag] LIKE '\" & Forms![SearchForm]![Query] & \"*'\"\n",
+                        "    rs.Open cmd, , adOpenStatic, adLockOptimistic\n",
+                        "    If Not rs.EOF Then\n",
+                        "        Forms![SearchForm]![Out] = rs![Title].Value\n",
+                        "        Forms![SearchForm]![Out].FontName = Nz(DLookup(\"Font\", \"Prefs\"), \"Serif\")\n",
+                        "        RunSearch = 1\n",
+                        "    End If\n",
+                        "    rs.Close\n",
+                        "End Function\n",
+                        "Public Sub AttemptWrite()\n",
+                        "    DoCmd.RunSQL \"DELETE FROM [Items]\"\n",
+                        "End Sub\n",
+                    ),
+                },
+                {
+                    "name": "Form_Card",
+                    "kind": "form",
+                    "source": concat!(
+                        "Option Compare Database\n",
+                        "Private Sub CopyBtn_Click()\n",
+                        "    Screen.PreviousControl.SetFocus\n",
+                        "    DoCmd.DoMenuItem acFormBar, acEditMenu, 10, , acMenuVer70\n",
+                        "End Sub\n",
+                    ),
+                }
+            ]
+        })
+        .to_string();
+
+        let (status, load_bytes) =
+            unsafe { invoke_raw(session, OP_LOAD_MODULES, load_req.as_bytes()) };
+        assert_eq!(
+            status,
+            IBIS_VBA_OK,
+            "OP_LOAD_MODULES failed: {}",
+            String::from_utf8_lossy(&load_bytes)
+        );
+
+        // 1. Run ADODB + DLookup + Forms! binding via OP_RUN_ACCESS_MACRO.
+        let run_req = serde_json::json!({
+            "proc_name": "SearchMod.RunSearch",
+            "seed_sql": [
+                "CREATE TABLE Prefs (Font TEXT)",
+                "INSERT INTO Prefs VALUES ('IPAmjMincho')",
+                "CREATE TABLE Items (Title TEXT, Tag TEXT)",
+                "INSERT INTO Items VALUES ('AlphaGlyph', 'kanji')"
+            ],
+            "read_only": true,
+            "forms": [{
+                "name": "SearchForm",
+                "controls": {
+                    "Query": { "name": "Query", "value": { "t": "Text", "v": "kan" } }
+                }
+            }],
+            "active_form": "SearchForm"
+        })
+        .to_string();
+        let (status, run_bytes) =
+            unsafe { invoke_raw(session, OP_RUN_ACCESS_MACRO, run_req.as_bytes()) };
+        assert_eq!(
+            status,
+            IBIS_VBA_OK,
+            "OP_RUN_ACCESS_MACRO failed: {}",
+            String::from_utf8_lossy(&run_bytes)
+        );
+        let run_json: serde_json::Value = serde_json::from_slice(&run_bytes).expect("valid JSON");
+        assert_eq!(run_json["value_text"], "1");
+        assert_eq!(
+            run_json["forms"][0]["controls"]["Out"]["value"],
+            serde_json::json!({ "t": "Text", "v": "AlphaGlyph" })
+        );
+        assert_eq!(
+            run_json["forms"][0]["controls"]["Out"]["font_name"],
+            "IPAmjMincho"
+        );
+
+        // 2. Run Form_* event handler without explicit active_form, inferring previous_control.
+        let copy_req = serde_json::json!({
+            "proc_name": "Form_Card.CopyBtn_Click",
+            "forms": [{
+                "name": "Card",
+                "controls": {
+                    "CodeBox": { "name": "CodeBox", "value": { "t": "Text", "v": "U+2000B" } }
+                }
+            }],
+            "previous_control": "CodeBox"
+        })
+        .to_string();
+        let (status, copy_bytes) =
+            unsafe { invoke_raw(session, OP_RUN_ACCESS_MACRO, copy_req.as_bytes()) };
+        assert_eq!(status, IBIS_VBA_OK);
+        let copy_json: serde_json::Value = serde_json::from_slice(&copy_bytes).expect("valid JSON");
+        assert_eq!(copy_json["clipboard_text"], "U+2000B");
+
+        // 3. Verify read-only default blocks DoCmd.RunSQL writes across the C ABI.
+        let write_req = serde_json::json!({
+            "proc_name": "SearchMod.AttemptWrite",
+            "seed_sql": ["CREATE TABLE Items (Title TEXT)"],
+            "read_only": true
+        })
+        .to_string();
+        let (status, write_bytes) =
+            unsafe { invoke_raw(session, OP_RUN_ACCESS_MACRO, write_req.as_bytes()) };
+        assert_eq!(status, IBIS_VBA_ERR_RUNTIME);
+        let fields = decode_fields(&write_bytes).expect("runtime error wire frame");
+        assert_eq!(fields[0], "70");
+        assert!(fields[1].contains("read-only"));
+
+        unsafe { ibis_vba_session_free(session) };
+    }
+}
+

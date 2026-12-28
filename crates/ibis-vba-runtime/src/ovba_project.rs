@@ -24,6 +24,10 @@ pub(crate) struct ParsedProjectModule {
 }
 
 /// Read an MS-OVBA `vbaProject.bin` CFB container safely (bounded size, validates CFB first).
+///
+/// Supports both standard root-level Office `vbaProject.bin` (`/VBA/dir`) and Microsoft Access
+/// `MSysAccessObjects` / `MSysAccessStorage` OLE2 containers where the VBA project is nested
+/// under `/VBA/<ProjectName>/VBA/dir`.
 pub(crate) fn read_vba_project(bytes: &[u8]) -> Result<Vec<ModuleSpec>, String> {
     if bytes.is_empty() || bytes.len() > MAX_PROJECT_BYTES {
         return Err("VBA project is empty or exceeds the import size limit".to_owned());
@@ -32,10 +36,18 @@ pub(crate) fn read_vba_project(bytes: &[u8]) -> Result<Vec<ModuleSpec>, String> 
     let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes))
         .map_err(|e| format!("invalid vbaProject.bin compound file: {e}"))?;
 
-    // Check `/PROJECT` stream metadata (if present) for Document/Class/Module classification.
-    let project_meta = read_optional_stream(&mut cfb, "/PROJECT", 2 * 1024 * 1024)?;
+    let (project_meta, owned) = if cfb.exists("/VBA/dir") {
+        let meta = read_optional_stream(&mut cfb, "/PROJECT", 2 * 1024 * 1024)?;
+        (meta, bytes.to_vec())
+    } else if let Some(prefix) = find_nested_vba_project_prefix(&cfb) {
+        let meta = read_optional_stream(&mut cfb, &format!("{prefix}/PROJECT"), 2 * 1024 * 1024)?;
+        let repacked = repack_nested_vba_cfb(&mut cfb, &prefix)?;
+        (meta, repacked)
+    } else {
+        let meta = read_optional_stream(&mut cfb, "/PROJECT", 2 * 1024 * 1024)?;
+        (meta, bytes.to_vec())
+    };
 
-    let owned = bytes.to_vec();
     let project = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         ovba::open_project(owned)
     }))
@@ -69,6 +81,10 @@ pub(crate) fn read_vba_project(bytes: &[u8]) -> Result<Vec<ModuleSpec>, String> 
             "workbook".to_owned()
         } else if let Some(k) = kind_map.get(&lower) {
             k.clone()
+        } else if lower.starts_with("form_") {
+            "form".to_owned()
+        } else if lower.starts_with("report_") {
+            "report".to_owned()
         } else {
             "class".to_owned()
         };
@@ -79,6 +95,74 @@ pub(crate) fn read_vba_project(bytes: &[u8]) -> Result<Vec<ModuleSpec>, String> 
         });
     }
     Ok(out)
+}
+
+fn find_nested_vba_project_prefix(cfb: &cfb::CompoundFile<Cursor<&[u8]>>) -> Option<String> {
+    for entry in cfb.walk() {
+        if !entry.is_stream() {
+            continue;
+        }
+        let path = entry.path().to_string_lossy().replace('\\', "/");
+        if let Some(prefix) = path.strip_suffix("/VBA/dir")
+            && !prefix.is_empty()
+        {
+            return Some(prefix.to_owned());
+        }
+    }
+    None
+}
+
+fn repack_nested_vba_cfb(
+    src: &mut cfb::CompoundFile<Cursor<&[u8]>>,
+    prefix: &str,
+) -> Result<Vec<u8>, String> {
+    use std::io::Write as _;
+
+    let vba_dir_prefix = format!("{prefix}/VBA/");
+    let mut streams_to_copy: Vec<(String, String)> = Vec::new();
+    for entry in src.walk() {
+        if !entry.is_stream() {
+            continue;
+        }
+        let path = entry.path().to_string_lossy().replace('\\', "/");
+        if let Some(name) = path.strip_prefix(&vba_dir_prefix)
+            && !name.is_empty()
+            && !name.contains('/')
+        {
+            let dst_path = format!("/VBA/{name}");
+            streams_to_copy.push((path, dst_path));
+        } else if path == format!("{prefix}/PROJECT") {
+            streams_to_copy.push((path, "/PROJECT".to_owned()));
+        } else if path == format!("{prefix}/PROJECTwm") {
+            streams_to_copy.push((path, "/PROJECTwm".to_owned()));
+        }
+        if streams_to_copy.len() > MAX_MODULES * 2 + 16 {
+            return Err("nested VBA project exceeds stream count limit".to_owned());
+        }
+    }
+
+    let mut dst = cfb::CompoundFile::create(Cursor::new(Vec::new()))
+        .map_err(|e| format!("failed to create repacked VBA CFB: {e}"))?;
+    dst.create_storage("/VBA")
+        .map_err(|e| format!("failed to create /VBA storage: {e}"))?;
+
+    let mut total_copied = 0usize;
+    for (src_path, dst_path) in streams_to_copy {
+        let data = read_optional_stream(src, &src_path, MAX_PROJECT_BYTES)?;
+        total_copied = total_copied.saturating_add(data.len());
+        if total_copied > MAX_PROJECT_BYTES {
+            return Err("nested VBA project exceeds total byte limit".to_owned());
+        }
+        let mut out_stream = dst
+            .create_stream(&dst_path)
+            .map_err(|e| format!("failed to create stream {dst_path}: {e}"))?;
+        out_stream
+            .write_all(&data)
+            .map_err(|e| format!("failed to write stream {dst_path}: {e}"))?;
+    }
+    dst.flush()
+        .map_err(|e| format!("failed to flush repacked VBA CFB: {e}"))?;
+    Ok(dst.into_inner().into_inner())
 }
 
 fn read_optional_stream(
@@ -121,8 +205,23 @@ fn decode_project_kinds(
             let lower = name.to_ascii_lowercase();
             let kind = if lower == "thisworkbook" {
                 "workbook"
+            } else if lower.starts_with("form_") {
+                "form"
+            } else if lower.starts_with("report_") {
+                "report"
             } else {
                 "worksheet"
+            };
+            map.insert(lower, kind.to_owned());
+        } else if let Some(rest) = line.strip_prefix("DocClass=") {
+            let name = rest.split('/').next().unwrap_or(rest).trim();
+            let lower = name.to_ascii_lowercase();
+            let kind = if lower.starts_with("form_") {
+                "form"
+            } else if lower.starts_with("report_") {
+                "report"
+            } else {
+                "class"
             };
             map.insert(lower, kind.to_owned());
         } else if let Some(rest) = line.strip_prefix("Class=") {
@@ -268,5 +367,80 @@ mod tests {
         assert!(parsed[0].compiled.compare_database());
         assert_eq!(summary.modules, vec!["Form_テスト".to_owned()]);
     }
-}
 
+    #[test]
+    fn read_vba_project_unwraps_nested_access_cfb() {
+        use std::io::Write as _;
+
+        // Build a synthetic root vbaProject.bin first, then nest it under `/VBA/VBAProject/`
+        // like Microsoft Access `MSysAccessObjects` / `MSysAccessStorage`.
+        let root_bin = crate::vbe_tools::write_vba_project_bin(&[
+            ModuleSpec {
+                name: "StdMod".to_owned(),
+                kind: "standard".to_owned(),
+                source: "Option Compare Database\nPublic Function Hello() As String\n    Hello = \"ok\"\nEnd Function\n".to_owned(),
+            },
+            ModuleSpec {
+                name: "Form_Main".to_owned(),
+                kind: "class".to_owned(),
+                source: "Option Compare Database\nPrivate Sub Btn_Click()\n    Me!Out = \"clicked\"\nEnd Sub\n".to_owned(),
+            },
+            ModuleSpec {
+                name: "Report_Summary".to_owned(),
+                kind: "class".to_owned(),
+                source: "Option Compare Database\nPrivate Sub Report_Open()\nEnd Sub\n".to_owned(),
+            },
+        ])
+        .expect("synthetic vbaProject.bin");
+
+        let mut src_cfb = cfb::CompoundFile::open(Cursor::new(root_bin.as_slice()))
+            .expect("open synthetic root cfb");
+        let mut nested = cfb::CompoundFile::create(Cursor::new(Vec::new()))
+            .expect("create nested access cfb");
+        nested.create_storage("/VBA").expect("create /VBA");
+        nested
+            .create_storage("/VBA/VBAProject")
+            .expect("create /VBA/VBAProject");
+        nested
+            .create_storage("/VBA/VBAProject/VBA")
+            .expect("create /VBA/VBAProject/VBA");
+
+        let paths: Vec<String> = src_cfb
+            .walk()
+            .filter(|e| e.is_stream())
+            .map(|e| e.path().to_string_lossy().replace('\\', "/"))
+            .collect();
+        for p in paths {
+            let mut buf = Vec::new();
+            src_cfb
+                .open_stream(&p)
+                .expect("open src stream")
+                .read_to_end(&mut buf)
+                .expect("read src stream");
+            if p == "/PROJECT" {
+                let text = String::from_utf8_lossy(&buf)
+                    .replace("Class=Form_", "DocClass=Form_")
+                    .replace("Class=Report_", "DocClass=Report_");
+                buf = text.into_bytes();
+            }
+            let dst_path = format!("/VBA/VBAProject{p}");
+            nested
+                .create_stream(&dst_path)
+                .expect("create nested stream")
+                .write_all(&buf)
+                .expect("write nested stream");
+        }
+        nested.flush().expect("flush nested cfb");
+        let nested_bytes = nested.into_inner().into_inner();
+
+        let modules = read_vba_project(&nested_bytes).expect("nested Access CFB reads cleanly");
+        assert_eq!(modules.len(), 3);
+        let by_name: std::collections::HashMap<&str, &str> = modules
+            .iter()
+            .map(|m| (m.name.as_str(), m.kind.as_str()))
+            .collect();
+        assert_eq!(by_name.get("StdMod"), Some(&"standard"));
+        assert_eq!(by_name.get("Form_Main"), Some(&"form"));
+        assert_eq!(by_name.get("Report_Summary"), Some(&"report"));
+    }
+}

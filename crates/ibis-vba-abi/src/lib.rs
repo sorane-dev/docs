@@ -59,6 +59,10 @@ pub const OP_SET_SANDBOX_CONFIG: u32 = 12;
 /// Execute a VBA procedure or auto-macros (`Workbook_Open`/`Auto_Open`) against a workbook
 /// backed by `IbisVbaHostVtable` callbacks (req: JSON `RunMacroRequest`; resp on OK: JSON `RunMacroResult`).
 pub const OP_RUN_WORKBOOK_MACRO: u32 = 13;
+/// Execute a Microsoft Access VBA procedure (standard module or `Form_*` event handler) against a
+/// SQLite/Turso database and Access form state (req: JSON `RunAccessMacroRequest`; resp on OK:
+/// JSON `RunAccessMacroResult`).
+pub const OP_RUN_ACCESS_MACRO: u32 = 14;
 /// Parse and check syntax/diagnostics of one or more VBA modules (req: JSON `LoadModulesRequest`;
 /// resp on OK: JSON `DiagnosticsResponse` with per-module line/column/message diagnostics).
 pub const OP_VBE_DIAGNOSTICS: u32 = 20;
