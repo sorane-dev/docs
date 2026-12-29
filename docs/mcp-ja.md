@@ -207,16 +207,18 @@ LIMIT 20
 - `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
 - `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
 - `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します（暗号化 PDF は `password` 指定可）。
-- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像（`/CCITTFaxDecode`・`/JBIG2Decode`・`/JPXDecode`・`/LZWDecode`・`/SMask` アルファ破壊含む）のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。暗号化 PDF の `password` 解除による非暗号公開 PDF 出力、法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
+- `app_export_redacted_pdf`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像（`/CCITTFaxDecode`・`/JBIG2Decode`・`/JPXDecode`・`/LZWDecode`・`/SMask` アルファ破壊含む）のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。暗号化 PDF の `password` 解除による非暗号公開 PDF 出力、法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
 - `app_get_foi_readiness`: 開示前の第三者フォレンジック検品を実行し、単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付ファイル/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII の有無をチェックリストで返します（生の個人情報は出力しません）。
 - `app_export_foi_review_pdf`: 原本文字を透かして確認できる決裁確認用の半透明赤枠プレビュー PDF（赤枠＋根拠条項バッジ＋レビュー専用バナー、暗号化 PDF は `password` 指定可）を生成し、任意で編集案（`.sorane-redact.json`）および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を同時出力します。
 - `app_preflight_egov_submission`: e-Gov 電子申請向けの提出前ローカルプリフライト検査を実行します（100 MiB 上限・ファイル名制約・PDF/ZIP/Office のパスワード保護検出・マジックバイト整合・電子署名 / XMLDSig 検証・12 桁番号の注意喚起）。
 - `app_export_foi_batch_redaction`: フォルダ（`input_dir`）またはファイル一覧（`input_paths`）の複数 PDF を一括墨塗り・漏洩ゼロ検証・開示前検品し、墨塗り済み PDF・個別 `*.audit.json`・統合 `batch-summary.json`・統合 `non-disclosure-schedule.{csv,md,xlsx}` を `output_dir` へ一括出力します。
 
-### 提出前リスク検査とサニタイズ（`doc_*`）
+### 提出前リスク検査・サニタイズ・XML セキュリティ CDR（`doc_*`・`app_*`）
 
 - `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、非表示スライド、スライド枠外図形、トリミング外画像ピクセル、ピボットキャッシュ／テーブル、埋め込み OLE／添付パッケージ、サムネイル、プリンタ設定、外部リンク／DB 接続／非表示定義名／外部テンプレート、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
 - `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列/スライド、スライド枠外図形、`<a:srcRect>` に沿った不可逆ピクセルクロップ、ピボットキャッシュ、埋め込み OLE、サムネイル/プリンタ設定、外部リンク/DB 接続/外部テンプレート、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します（デスクトップ・Web 版の `ファイル > 送信前リスク検査とサニタイズ…` からも利用可能）。
+- `app_get_xml_security_audit`: `sorane-xml` 1.2 を用いて `.xml` / `.xtx` / `.svg` / `.zip` に対する XXE・XInclude・XSLT・文字コード・ZIP ボム・XSW の静的セキュリティ監査を実行します。オプションで IVS 解析（`include_ivs: true`）およびオフライン LTV アップグレード要求マニフェスト（`include_ltv_request: true`）を出力できます。
+- `app_export_disarmed_xml`: `sorane-xml` 1.2 の pure-Rust CDR（`profile: "gov-document" | "strict"`）で信頼できない `.xml` / `.xtx` / `.svg` / `.zip` を無害化・再構築して新規ファイルへ書き出し、SHA-256 マニフェストおよび任意の SARIF 2.1.0 レポート（`include_sarif: true`）を返します。
 
 ### データ漏洩対策（DLP）・表データ匿名化（`app_*`）
 
@@ -245,15 +247,17 @@ LIMIT 20
 
 ### VBA マクロ静的解析・移行支援（`vba_inspect`）
 
-- `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
+- `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `.mdbx` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
 
-### ソフトウェア設計書・国際標準化・自治体 FAQ（`app_*`）
+### ソフトウェア設計書・PDF 組版・国際標準化・自治体 FAQ（`app_*`）
 
-- `app_get_spec_diagnostics`: Markdown 仕様書・国際標準文書に対して、`REQ-*` トレーサビリティ、`ui-spec` ↔ `browser html annotate=true` の ID 突合、`state-table` 到達性、ISO/IEC・IETF（RFC 2119/8174）・ITU-T の規範語 linter、未定義 `[[REF]]` 検出を実行します。さらに `mode: "sorane-mark"` と `lint_profile`（`gov-accessible` / `agent-skill` / `madr` / `standards`）を指定するとドメイン Lint、`fix: true` による安全自動修正、`sarif: true` による SARIF 2.1.0 出力を行えます（`sorane-mark` 0.14.0 では `sorane-mark.toml` 自動検出とオプトイン `unresolved-variable` / `unresolved-clause-ref` 警告に対応）。
-- `app_export_ai_markdown`: `sorane-mark` 0.14.0 を用いて Markdown 原稿から AI 向けクリーン Markdown（`:::internal-only` 除外・`[redacted: ...]` マスク・推定トークン数算出）を書き出します。
+- `app_get_spec_diagnostics`: Markdown 仕様書・国際標準文書に対して、`REQ-*` トレーサビリティ、`ui-spec` ↔ `browser html annotate=true` の ID 突合、`state-table` 到達性、ISO/IEC・IETF（RFC 2119/8174）・ITU-T の規範語 linter、未定義 `[[REF]]` 検出を実行します。さらに `mode: "sorane-mark"` と `lint_profile`（`gov-accessible` / `agent-skill` / `madr` / `standards`）を指定するとドメイン Lint、`fix: true` による安全自動修正、`sarif: true` による SARIF 2.1.0 出力を行えます（`sorane-mark` 1.1 では `sorane-mark.toml` 自動検出とオプトイン `unresolved-variable` / `unresolved-clause-ref` 警告に対応）。
+- `app_export_ai_markdown`: `sorane-mark` 1.1 を用いて Markdown 原稿から AI 向けクリーン Markdown（`:::internal-only` 除外・`[redacted: ...]` マスク・推定トークン数算出）を書き出します。
 - `app_export_llms_txt`: 許可された Markdown ディレクトリを走査し、`llms.txt`（および `include_full: true` で `llms-full.txt`）を生成します。
-- `app_export_typst`: `sorane-mark` 0.14.0 で Markdown（`path` またはインライン `markdown`）を Typst 形式へ変換し、任意で `output_path`（`.typ`）に書き出します。
-- `app_export_webpub_manifest`: `sorane-mark` 0.14.0 で Markdown フロントマターから W3C / Vivliostyle Web Publication Manifest（`name`・`author`・`inLanguage`・`readingProgression` を含む `publication.json`）を生成し、任意で `output_path`（`.json`）に書き出します。
+- `app_export_typst`: `sorane-mark` 1.1 で Markdown（`path` またはインライン `markdown`）を Typst 形式へ変換し、任意で `output_path`（`.typ`）に書き出します。
+- `app_export_webpub_manifest`: `sorane-mark` 1.1 で Markdown フロントマターから W3C / Vivliostyle Web Publication Manifest（`name`・`author`・`inLanguage`・`readingProgression` を含む `publication.json`）を生成し、任意で `output_path`（`.json`）に書き出します。
+- `app_export_typeset_pdf`: `sorane-typeset` 1.2 で Markdown・HTML・e-Gov XML/XSLT ZIP・WebPub ディレクトリを決定的な PDF へ直接組版・書き出します（`writing_mode`・`page_size`・`prefer_xslt`・OS＋Bunsen OTC フォント自動検出、および `pdf-a2b` / `pdf-a4` / `pdf-x4` / `pdf-ua1` / `pdf-a2b-ua1` 準拠出力に対応）。
+- `app_get_typeset_diagnostics`: `sorane-typeset` 1.2 で Markdown または HTML をページネーションし、PDF を書き出さずに組版診断（欠落グリフ・収束状況・ページ数）を返します。
 - `app_export_spec_redline_docx`: 改訂前後 2 つの Markdown 仕様書を比較し、Word ネイティブの変更履歴（`<w:ins>` / `<w:del>`）付き `.docx` を書き出します。
 - `app_export_standards_xml2rfc`: IETF Internet-Draft / RFC 向け Markdown から提出用 `xml2rfc v3` XML（`<bcp14>`・72 桁 ASCII `bitfield` `<artwork>`・Normative/Informative `<references>`）を生成します。
 - `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: ISO/IEC Ballot Commenting Template（`.xlsx`）と構造化 `BallotComment` JSON の双方向変換（`ge`/`te`/`ed` 種別フィルタ対応）を行います。
@@ -269,7 +273,7 @@ LIMIT 20
 - `app_export_structured_markdown`（`promote_headings: true` / `upgrade_tables: true` 指定）: 既存の `.docx` 文書を Git 管理向け構造化 Markdown へ逆移行します（太字番号・条文見出しの自動昇格、改版履歴/`raci`/`slo`/`terms` 表の YAML フェンス化、変更履歴の CriticMarkup 統合・承認/却下適用、埋め込み画像の `assets/` 抽出、移行後診断カウント返却）。なお Docusaurus/Zenn コンテナ・`<kbd>`・`manual_profile`・BibTeX/Quarto 相互参照・フォルダ内 `sql source=` 集計は通常の `.md` オープン／保存時にも自動適用されます。
 - `a11y_lint_document`: Markdown・DOCX・PPTX・XLSX 文書を WCAG 2.1 AA・DS-671-2・CUD 色覚多様性・デザインシステム規約で診断します。
 - `a11y_restyle_docx`: 既存の `.docx` 文書を、WCAG 2.1 AA コントラストと表見出し行を備えた組み込み／カスタムデザインシステムへ非破壊変換します。
-- `a11y_inspect_pdfua`: PDF ファイルの PDF/UA（ISO 14289）準拠状況（`/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・`/Outlines`・`/Info /Title`・XMP `pdfuaid`）を検査します。
+- `app_get_pdf_ua_report`: PDF ファイルの PDF/UA（ISO 14289）準拠状況（`/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・`/Outlines`・`/Info /Title`・XMP `pdfuaid`）を検査します。
 - `a11y_stamp_pdfua`: PDF ファイルに PDF/UA カタログメタデータ（`/Lang`・`/ViewerPreferences /DisplayDocTitle`・`/MarkInfo /Marked`・ルート `/StructTreeRoot`・XMP `pdfuaid`・`dc:title`）を付与して増分保存します。
 - `a11y_import_dtcg_tokens`: W3C Design Tokens（`.tokens.json`）を取り込み、WCAG 2.1 AA コントラスト比および CUD グラフパレットを検証します。
 

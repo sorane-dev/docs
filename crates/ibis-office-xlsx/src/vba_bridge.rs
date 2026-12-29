@@ -1237,7 +1237,7 @@ pub fn is_access_vba_editor(editor: &BaseEditor) -> bool {
 /// Prefers the full, untruncated `access/design.json` `vba_modules` list when `editor` is backed by
 /// an `.mdbx` file on disk, falling back to `_VBA` / `VBAソース` workbook sheets.
 pub fn extract_access_vba_modules_from_editor(editor: &BaseEditor) -> Vec<(String, String, String)> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if let Some(path) = editor_path(editor)
         && path
             .extension()
@@ -1338,10 +1338,10 @@ pub fn extract_access_vba_modules_from_editor(editor: &BaseEditor) -> Vec<(Strin
     out
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 struct TempSqliteFile(std::path::PathBuf);
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Drop for TempSqliteFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -1363,11 +1363,12 @@ pub fn run_access_macro_in_editor(
         return Err(VbaRunError::Disabled);
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     let mut _staged_sqlite: Option<TempSqliteFile> = None;
+    #[allow(unused_mut)]
     let mut sqlite_path: Option<String> = None;
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if let Some(path) = editor_path(editor) {
         let ext = path
             .extension()
