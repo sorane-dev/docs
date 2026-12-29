@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { installHostLoader, resolveOptionUrls, waitForEditor, isAllowedUrl, callTimeoutMs, type LoaderWindow, type LoaderHooks } from '../host-loader.js';
-import { attachIframe, HOST_METHODS, IbisOfficeConnectError, IBISOFFICE_HOST_PROTOCOL, type IbisOfficeEvent, type IbisOfficeHost } from '../ibisoffice-host.js';
+import { attachIframe, computeBytesSha384Sri, HOST_METHODS, IbisOfficeConnectError, IBISOFFICE_HOST_PROTOCOL, matchesAttestationPin, type IbisOfficeEvent, type IbisOfficeHost } from '../ibisoffice-host.js';
 
 type Listener = (event: { origin: string; source: unknown; data: unknown; ports: readonly MessagePort[] }) => void;
 
@@ -898,3 +898,155 @@ test('K0295: command bridge methods round-trip in same-origin form, serialize se
   await assert.rejects(handle.runCommand('cmd_a'), /destroyed/);
   await assert.rejects(handle.exportBytes('pdf'), /destroyed/);
 });
+
+test('soraneDocs attestation: inputSha384 fail-closed on load and outputSha384 attached on saveFile', async () => {
+  const { win } = fakeWindow();
+  const loader = installHostLoader(win, '?host=1', {
+    timeoutScale: 0.01,
+    initialAttestation: { product: 'soraneDocs', version: '0.8.14-sorane.1' },
+  })!;
+  const saved: { sha384?: string; len: number }[] = [];
+  const events: IbisOfficeEvent[] = [];
+  const handle = await win.IbisOffice!.connect({
+    host: {
+      saveFile: async (req) => {
+        saved.push({ sha384: req.outputSha384, len: req.bytes.byteLength });
+        return { ok: true, version: 'v2' };
+      },
+    },
+    onEvent: (e) => void events.push(e),
+  });
+  const log: string[] = [];
+  loader.setHooks(hooks(log));
+  const session = await loader.session;
+  const manifestSha384 = `sha384-${'A'.repeat(64)}`;
+  const wasmSha256 = 'a'.repeat(64);
+  loader.setAttestation({ product: 'soraneDocs', version: '0.8.14-sorane.1', manifestSha384, wasmSha256 });
+  session.event({ type: 'ready' });
+  assert.equal(events[0]?.type, 'ready');
+  if (events[0]?.type === 'ready') {
+    assert.deepEqual(events[0].attestation, { product: 'soraneDocs', version: '0.8.14-sorane.1', manifestSha384, wasmSha256 });
+  }
+
+  const goodBytes = new Uint8Array([1, 2, 3, 4]).buffer;
+  const goodSha384 = await computeBytesSha384Sri(goodBytes);
+  await handle.load({ name: 'report.docx', bytes: goodBytes, version: 'v1', inputSha384: goodSha384 });
+  assert.equal(log.length, 1);
+
+  await assert.rejects(
+    handle.load({ name: 'tampered.docx', bytes: new Uint8Array([1, 2, 3, 5]).buffer, version: 'v1', inputSha384: goodSha384 }),
+    /SHA-384 integrity mismatch/,
+  );
+  await assert.rejects(
+    handle.load({ name: 'badfmt.docx', bytes: new Uint8Array([1, 2, 3, 4]).buffer, version: 'v1', inputSha384: 'sha256-invalid' }),
+    /invalid inputSha384/,
+  );
+  assert.equal(log.length, 1, 'tampered or invalid-digest payloads never reach hooks.load');
+
+  const outBytes = new Uint8Array([9, 8, 7, 6, 5]).buffer;
+  const expectedOutSha = await computeBytesSha384Sri(outBytes);
+  await session.call('saveFile', { baseVersion: 'v1', trigger: 'user' }, outBytes);
+  assert.deepEqual(saved, [{ sha384: expectedOutSha, len: 5 }]);
+});
+
+test('soraneDocs attestation: cross-origin attachIframe pins version/manifest/wasm and blocks mismatched viewer', async () => {
+  const manifestSha384 = `sha384-${'B'.repeat(64)}`;
+  const wasmSha256 = 'b'.repeat(64);
+  assert.equal(matchesAttestationPin({ product: 'soraneDocs', version: '0.8.14', manifestSha384, wasmSha256 }, { expectedVersion: '0.8.14', expectedManifestSha384: manifestSha384, expectedWasmSha256: wasmSha256 }).ok, true);
+  assert.equal(matchesAttestationPin({ product: 'soraneDocs', version: '0.8.13', manifestSha384, wasmSha256 }, { expectedVersion: '0.8.14' }).ok, false);
+  assert.equal(matchesAttestationPin(undefined, { expectedManifestSha384: manifestSha384 }).ok, false);
+
+  const runCrossOrigin = async (
+    pin: { expectedVersion?: string; expectedManifestSha384?: string; expectedWasmSha256?: string },
+    actual: { product: string; version: string; manifestSha384?: string; wasmSha256?: string },
+  ) => {
+    const officeOrigin = 'https://docs.sorane.dev';
+    const hostOrigin = 'https://admin.sorane.dev';
+    const hostListeners: ((ev: MessageEvent) => void)[] = [];
+    const { win: iframeWin, posted, listeners: iframeListeners } = fakeWindow();
+    const iframeContentWindow = {
+      postMessage(data: unknown, targetOrigin: string, transfer?: Transferable[]) {
+        if (targetOrigin !== officeOrigin) return;
+        const ports = (transfer ?? []).filter((t): t is MessagePort => t instanceof MessagePort);
+        for (const l of iframeListeners) l({ origin: hostOrigin, source: null, data, ports });
+      },
+    };
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const prevLoc = (globalThis as { location?: unknown }).location;
+    (globalThis as { window?: unknown }).window = {
+      addEventListener: (_t: string, l: (ev: MessageEvent) => void) => void hostListeners.push(l),
+      removeEventListener: (_t: string, l: (ev: MessageEvent) => void) => {
+        const idx = hostListeners.indexOf(l);
+        if (idx >= 0) hostListeners.splice(idx, 1);
+      },
+    };
+    (globalThis as { location?: unknown }).location = { origin: hostOrigin };
+    try {
+      const loader = installHostLoader(iframeWin, `?host=1&origin=${encodeURIComponent(hostOrigin)}`, {
+        timeoutScale: 0.05,
+        initialAttestation: { product: actual.product, version: actual.version },
+      })!;
+      const events: IbisOfficeEvent[] = [];
+      const attachPromise = attachIframe(
+        { contentWindow: iframeContentWindow } as unknown as HTMLIFrameElement,
+        {
+          officeOrigin,
+          connectTimeoutSeconds: 1,
+          attestation: pin,
+          verifyBlobSha384: true,
+          host: { saveFile: async () => ({ ok: true, version: 'v2' }) },
+          onEvent: (e) => void events.push(e),
+        },
+      );
+      // Deliver hello from iframe to host.
+      assert.equal(posted.length, 1);
+      for (const l of [...hostListeners]) {
+        l({ origin: officeOrigin, source: iframeContentWindow, data: posted[0].message } as unknown as MessageEvent);
+      }
+      const handle = await attachPromise;
+      const log: string[] = [];
+      loader.setHooks(hooks(log));
+      const session = await loader.session;
+      loader.setAttestation(actual);
+      session.event({ type: 'ready' });
+      await new Promise((r) => setTimeout(r, 15));
+      return { handle, events, log };
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWin;
+      (globalThis as { location?: unknown }).location = prevLoc;
+    }
+  };
+
+  // 1. Matching version + manifest + wasm succeeds and auto-verifies inputSha384 on load.
+  const ok = await runCrossOrigin(
+    { expectedVersion: '0.8.14-sorane.1', expectedManifestSha384: manifestSha384, expectedWasmSha256: wasmSha256 },
+    { product: 'soraneDocs', version: '0.8.14-sorane.1', manifestSha384, wasmSha256 },
+  );
+  assert.equal(ok.events.some((e) => e.type === 'ready' && e.attestation?.manifestSha384 === manifestSha384), true);
+  await ok.handle.load({ name: 'ok.docx', bytes: new Uint8Array([10, 20, 30]).buffer, version: 'v1' });
+  assert.equal(ok.log.length, 1);
+  ok.handle.destroy();
+
+  // 2. Immediate version mismatch fails closed at connect with attestationMismatch.
+  await assert.rejects(
+    runCrossOrigin(
+      { expectedVersion: '0.8.14-sorane.1' },
+      { product: 'soraneDocs', version: '0.8.13-evil', manifestSha384, wasmSha256 },
+    ),
+    (err: unknown) => err instanceof IbisOfficeConnectError && err.reason === 'attestationMismatch',
+  );
+
+  // 3. Post-connect manifest SHA-384 mismatch blocks load() fail-closed (Pre-handoff Gate).
+  const blocked = await runCrossOrigin(
+    { expectedVersion: '0.8.14-sorane.1', expectedManifestSha384: manifestSha384 },
+    { product: 'soraneDocs', version: '0.8.14-sorane.1', manifestSha384: `sha384-${'C'.repeat(64)}`, wasmSha256 },
+  );
+  assert.equal(blocked.events.some((e) => e.type === 'error' && /attestation mismatch/.test(e.message)), true);
+  await assert.rejects(
+    blocked.handle.load({ name: 'secret.docx', bytes: new Uint8Array([1, 2]).buffer, version: 'v1' }),
+    /attestation mismatch/,
+  );
+  assert.equal(blocked.log.length, 0);
+  blocked.handle.destroy();
+});
+

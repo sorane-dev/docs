@@ -4,9 +4,25 @@ interface BrAsset { size: number; sha256: string }
 interface Chunk { file: string; size: number; sha256: string; br?: BrAsset }
 interface Manifest { size: number; sha256: string; chunks: Chunk[]; single?: BrAsset }
 
+export interface WasmLoadAttestation {
+  manifestSha384?: string;
+  wasmSha256: string;
+  wasmSha384?: string;
+}
+
 async function sha256(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha384Sri(bytes: Uint8Array): Promise<string | undefined> {
+  if (!globalThis.crypto?.subtle) return undefined;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-384', bytes as Uint8Array<ArrayBuffer>));
+  let bin = '';
+  for (let i = 0; i < digest.length; i += 0x8000) {
+    bin += String.fromCharCode(...digest.subarray(i, i + 0x8000));
+  }
+  return `sha384-${btoa(bin)}`;
 }
 
 /** Read the browser-decoded body into its final buffer and report progress. */
@@ -33,10 +49,15 @@ export async function readWasmBytes(response: Response, bytes: Uint8Array<ArrayB
   return bytes;
 }
 
-export async function loadWasm(manifestUrl: URL, progress: (loaded: number, total: number) => void): Promise<Response | WebAssembly.Module> {
+export async function loadWasm(
+  manifestUrl: URL,
+  progress: (loaded: number, total: number) => void,
+  onVerified?: (attestation: WasmLoadAttestation) => void,
+): Promise<Response | WebAssembly.Module> {
   const response = await fetch(manifestUrl);
   if (!response.ok) throw new Error(`Wasm manifest: HTTP ${response.status}`);
-  const manifest: Manifest = await response.json();
+  const manifestBytes = new Uint8Array(await response.arrayBuffer());
+  const manifest: Manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
   if (!Number.isSafeInteger(manifest.size) || manifest.size <= 0 ||
       !/^[a-f0-9]{64}$/.test(manifest.sha256) || !Array.isArray(manifest.chunks) || !manifest.chunks.length ||
       manifest.chunks.some(c => !c || !Number.isSafeInteger(c.size) || c.size <= 0 || c.size > 20 * 1024 * 1024 ||
@@ -44,6 +65,7 @@ export async function loadWasm(manifestUrl: URL, progress: (loaded: number, tota
       manifest.chunks.reduce((sum, c) => sum + c.size, 0) !== manifest.size) {
     throw new Error('Invalid Wasm manifest');
   }
+  const manifestSha384 = await sha384Sri(manifestBytes).catch(() => undefined);
   const single = manifest.single;
   if (single && Number.isSafeInteger(single.size) && single.size > 0 && single.size <= 25 * 1024 * 1024 && /^[a-f0-9]{64}$/.test(single.sha256)) {
     try {
@@ -64,6 +86,11 @@ export async function loadWasm(manifestUrl: URL, progress: (loaded: number, tota
         if (await sha256(bytes) !== manifest.sha256) throw new Error('Invalid Brotli Wasm digest');
         const outcome = await compiled;
         accepted = true;
+        onVerified?.({
+          manifestSha384,
+          wasmSha256: manifest.sha256,
+          wasmSha384: await sha384Sri(bytes).catch(() => undefined),
+        });
         if ('module' in outcome) return outcome.module;
         try {
           return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
@@ -119,6 +146,11 @@ export async function loadWasm(manifestUrl: URL, progress: (loaded: number, tota
   }
   await Promise.all(Array.from({ length: Math.min(parts.length, 4) }, loadParts));
   if (await sha256(combined) !== manifest.sha256) throw new Error('Invalid reconstructed Wasm');
+  onVerified?.({
+    manifestSha384,
+    wasmSha256: manifest.sha256,
+    wasmSha384: await sha384Sri(combined).catch(() => undefined),
+  });
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(combined);

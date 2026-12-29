@@ -903,9 +903,12 @@ async function initialFile(): Promise<PickedFile | null> {
 }
 
 /** Set when the page was started for a host (`?host=1`): `window.IbisOffice` is published here, before anything is awaited. */
-const hostLoader = installHostLoader(window, location.search);
+const hostLoader = installHostLoader(window, location.search, {
+  initialAttestation: { product: BRAND_NAME, version: APP_VERSION },
+});
 let hostSession: HostSession | null = null;
 let editorStarted = false;
+let verifiedWasmAttestation: { manifestSha384?: string; wasmSha256?: string; wasmSha384?: string } = {};
 
 const launchedFile = hostLoader ? Promise.resolve(null) : installLaunchQueue((file) => {
   // A browser permission prompt can deliver a file after the startup deadline
@@ -984,6 +987,14 @@ function subsetStore(): BlockStore {
 }
 
 async function fetchWasm(): Promise<Response | WebAssembly.Module> {
+  const publishWasmAttestation = (info: { manifestSha384?: string; wasmSha256?: string; wasmSha384?: string }): void => {
+    verifiedWasmAttestation = { ...verifiedWasmAttestation, ...info };
+    hostLoader?.setAttestation({
+      product: BRAND_NAME,
+      version: APP_VERSION,
+      ...verifiedWasmAttestation,
+    });
+  };
   const chunkedEnv: ChunkedEnv = {
     fetch: (input, init) => fetch(input, init),
     subtle: globalThis.crypto?.subtle,
@@ -991,6 +1002,7 @@ async function fetchWasm(): Promise<Response | WebAssembly.Module> {
     base: new URL('./', import.meta.url),
     chunkArg: chunkArgument(),
     warn: (message) => console.warn(`ibisOffice: ${message}`),
+    onManifestVerified: publishWasmAttestation,
     onProgress: (loaded, total) => {
       if (progress) {
         progress.style.display = 'block';
@@ -1021,7 +1033,11 @@ async function fetchWasm(): Promise<Response | WebAssembly.Module> {
     return chunked;
   }
   if (!manifest || manifest.files.length === 0) {
-    return loadWasm(new URL('./pkg/ibis_office_app_bg.manifest.json', import.meta.url), chunkedEnv.onProgress!);
+    return loadWasm(
+      new URL('./pkg/ibis_office_app_bg.manifest.json', import.meta.url),
+      chunkedEnv.onProgress!,
+      publishWasmAttestation,
+    );
   }
   const url = new URL('./pkg/ibis_office_app_bg.wasm', import.meta.url);
   const [response, size] = await Promise.all([fetch(url), wasmSize()]);

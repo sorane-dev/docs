@@ -61,6 +61,8 @@ export interface ChunkedEnv {
   backoffMs?: number;
   /** `DecompressionStream` (absent in the tests of other kinds). */
   decompress?: (source: ReadableStream<Uint8Array>) => ReadableStream<Uint8Array>;
+  /** Optional callback receiving the verified manifest SHA-384 SRI and listed WASM SHA-256 hex digest. */
+  onManifestVerified?: (info: { manifestSha384?: string; wasmSha256?: string }) => void;
 }
 
 export const MANIFEST_NAME = 'loader-manifest.json';
@@ -78,6 +80,15 @@ export class ChunkError extends Error {
 
 function hex(buffer: ArrayBuffer): string {
   return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function base64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
 }
 
 /** The optional manifest, or null when the host does not return JSON. A parsed manifest must still validate. */
@@ -102,8 +113,14 @@ export async function readManifest(env: ChunkedEnv): Promise<Manifest | null> {
     return null;
   }
   let manifest: Manifest;
+  let rawBytes: Uint8Array | undefined;
   try {
-    manifest = (await response.json()) as Manifest;
+    if (typeof response.arrayBuffer === 'function') {
+      rawBytes = new Uint8Array(await response.arrayBuffer());
+      manifest = JSON.parse(new TextDecoder().decode(rawBytes)) as Manifest;
+    } else {
+      manifest = (await response.json()) as Manifest;
+    }
   } catch {
     // SPA hosts can serve their HTML entry point with status 200 for missing files.
     env.warn(`${MANIFEST_NAME}: response is not JSON; the wasm is fetched as one file`);
@@ -114,6 +131,16 @@ export async function readManifest(env: ChunkedEnv): Promise<Manifest | null> {
   }
   if (manifest.app !== env.appVersion) {
     throw new Error(`${MANIFEST_NAME} is of version ${String(manifest.app)}, this page is ${env.appVersion}: the files are of two builds`);
+  }
+  if (env.onManifestVerified) {
+    const wasmFile = manifest.files.find((f) => f.role === 'wasm');
+    const manifestSha384 = rawBytes && env.subtle
+      ? `sha384-${base64(await env.subtle.digest('SHA-384', rawBytes as Uint8Array<ArrayBuffer>))}`
+      : undefined;
+    env.onManifestVerified({
+      manifestSha384,
+      wasmSha256: typeof wasmFile?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(wasmFile.sha256) ? wasmFile.sha256.toLowerCase() : undefined,
+    });
   }
   return manifest;
 }
