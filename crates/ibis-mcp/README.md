@@ -43,9 +43,11 @@ Open a file with `app_open_document` (the `document_id` it returns goes into the
 
 In **soraneDocs**, `ibis-mcp` also exposes the extended `ibis-doc-service` toolsets:
 - **Unified Extraction & Conversion**: `app_get_document_markdown`, `app_get_document_structure`, `app_export_office_file` (PDF, JTD, OASYS, CAD/BIM/GIS, HWP/WPD/UOT/EPUB, etc.)
-- **SQLite / BI & Reconcile**: `app_get_sqlite_query_result`, `xlsx_insert_sqlite_query_table`, `xlsx_refresh_query_reports`, PivotTable & chart tools, and reconcile/prefill tools
-- **Building Confirmation**: `app_validate_building_confirmation`, `app_convert_icba_building_xml`, `app_inspect_building_ifc`, `app_prefill_building_xlsx`
-- **Binding IR, Delivery & Wallet**: `binding_*`, `delivery_*`, and SD-JWT / OID4VP wallet tools
+- **Markdown Specs, Typesetting & XML Security CDR**: `app_get_spec_diagnostics`, `app_export_ai_markdown`, `app_export_llms_txt`, `app_export_typst`, `app_export_webpub_manifest`, `app_export_typeset_pdf`, `app_get_typeset_diagnostics` (`sorane-mark` 1.0 / `sorane-typeset` 1.0), plus `app_get_xml_security_audit` and `app_export_disarmed_xml` (`sorane-xml` 1.1)
+- **Vault Ontology & Live Base (10 tools)**: `app_get_vault_ontology_summary`, `app_query_vault_base`, `app_get_vault_entity_clusters`, `app_get_vault_data_health`, `app_get_vault_lineage`, `app_export_vault_base_xlsx`, etc.
+- **SQLite / BI, Legacy DBs & Reconcile**: `app_get_sqlite_query_result`, `xlsx_insert_sqlite_query_table`, `xlsx_refresh_query_reports`, Access/MDBX/ESE/Outlook/dBase/BSON tools, `vba_inspect` (including `.mdbx`), PivotTable & chart tools, and reconcile/prefill tools
+- **FOI Redaction, Anonymization & Accessibility**: `app_export_redacted_pdf`, `app_get_foi_readiness`, `app_export_anonymized_table`, `app_get_pdf_ua_report`, `a11y_lint_document`
+- **Building Confirmation, Binding IR & Wallet**: `app_validate_building_confirmation`, `app_convert_icba_building_xml`, `app_inspect_building_ifc`, `app_prefill_building_xlsx`, `app_*_binding_*`, and SD-JWT / OID4VP wallet tools (`app_get_wallet_presentation_diagnostics`, etc.)
 
 See [docs/mcp.md](../../docs/mcp.md) ([日本語](../../docs/mcp-ja.md)) for the full tool reference.
 

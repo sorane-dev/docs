@@ -14,9 +14,9 @@ title: "Docs Markdown Reference Manual"
 
 改正前後の法令から文書を生成する手順は [法令XML・Lawtextから法案五点セットを起案する](lawtext-five-set-ja.md) を参照してください。
 
-ibisOffice は、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）のファイルを開き、編集して保存できるオフィススイートです。製品全体については [ibisOffice の日本語 README](../README-ja.md) を参照してください。
+ibisOffice は、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）のファイルを開き、編集して保存できるオフィススイートです。製品全体については [soraneDocs の日本語 README](README-ja.md) を参照してください。
 
-**Docs** は、ibisOffice の `masanork` フォークのビルドをパッケージ化して提供する際の配布名です。ソースコードのライセンスには ibisOffice の商標の使用許諾が含まれず、派生版の製品名に「ibisOffice」を使うには株式会社アイビスの許可が必要です。このフォークは Docs の名前で配布しています。詳しくは [ibisOffice の商標ガイド](TRADEMARK.md) を参照してください。
+**soraneDocs**（旧称 Docs）は、ibisOffice の `sorane-dev/docs` フォークのビルドをパッケージ化して提供する際の配布名です。ソースコードのライセンスには ibisOffice の商標の使用許諾が含まれず、派生版の製品名に「ibisOffice」を使うには株式会社アイビスの許可が必要です。このフォークは soraneDocs の名前で配布しています。詳しくは [ibisOffice の商標ガイド](TRADEMARK.md) を参照してください。
 
 このリファレンスでは、Markdown で文書を作り、Office 形式に変換し、ふたたび Markdown に戻したときにどの情報が残るかを確認できます。たとえば、文章に加えて、見出しや表、数式、図のソースを、テキストとして読み直したり編集したりできます。
 
@@ -955,15 +955,15 @@ DOCX・PPTX では図を選んで「Mermaid ソースを編集…」から修正
 
 Docs は UTF-8 の法令標準XMLや、法令名・法令番号と条見出しを持つ Lawtext を認識し、条文を Markdown に変換して開きます。文書全体を法令として扱う挙動は、同梱の Lawtext と XML をそれぞれ開いて試せます。
 
-Lawtext 本家が掲載している行政手続法の第一条を、法令名と法令番号が別行の原文のまま同梱しています。次の例では、章見出し、条の見出し、第二項を確認できます。[Lawtext 本家の掲載例](https://github.com/yamachig/Lawtext/blob/60567c6ca7de6b14c8c1d895338c4614b49969d1/README.md#lawtextの例--example-of-lawtext)・[同梱した入力](../crates/ibis-formats/tests/lawtext/administrative-procedure-act.lawtext)。
+Lawtext 本家が掲載している行政手続法の第一条を、法令名と法令番号が別行の原文のまま同梱しています。次の例では、章見出し、条の見出し、第二項を確認できます。[Lawtext 本家の掲載例](https://github.com/yamachig/Lawtext/blob/60567c6ca7de6b14c8c1d895338c4614b49969d1/README.md#lawtextの例--example-of-lawtext)・[同梱した入力](../crates/ibis-lawtext/tests/lawtext/administrative-procedure-act.lawtext)。
 
 ```sh
-ibisOffice --export md --out-dir /tmp/docs-reference/law crates/ibis-formats/tests/lawtext/administrative-procedure-act.lawtext
-ibisOffice --export lawxml --out-dir /tmp/docs-reference/law crates/ibis-formats/tests/lawtext/administrative-procedure-act.lawtext
-ibisOffice --export md --out-dir /tmp/docs-reference/law crates/ibis-formats/tests/lawtext/321CONSTITUTION.xml
+ibisOffice --export md --out-dir /tmp/docs-reference/law crates/ibis-lawtext/tests/lawtext/administrative-procedure-act.lawtext
+ibisOffice --export lawxml --out-dir /tmp/docs-reference/law crates/ibis-lawtext/tests/lawtext/administrative-procedure-act.lawtext
+ibisOffice --export md --out-dir /tmp/docs-reference/law crates/ibis-lawtext/tests/lawtext/321CONSTITUTION.xml
 ```
 
-日本国憲法の XML では、Markdown に前文が出ることと、ibisOffice が生成した Lawtext を読み直すと本則の構造が一致することを CI で確認します。改正履歴や全 XML 要素の可逆性、他の Lawtext 構文との互換性は個別に確認が必要です。[CI の入力と出典](../crates/ibis-formats/tests/lawtext/README.md)。
+日本国憲法の XML では、Markdown に前文が出ることと、ibisOffice が生成した Lawtext を読み直すと本則の構造が一致することを CI で確認します。改正履歴や全 XML 要素の可逆性、他の Lawtext 構文との互換性は個別に確認が必要です。[CI の入力と出典](../crates/ibis-lawtext/tests/lawtext/README.md)。
 
 ### Lawtext の構文と法令標準 XML の対応範囲
 
@@ -1277,9 +1277,9 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
 - **IOC / DFIR タイムライン**: `:::ioc` は Defanged 表記（`hxxps://...`, `192.0.2[.]1`）のリンク化を防いで一覧表化し、`:::timeline` は ISO 8601 時刻を時系列ソートして表に展開します。
 - **内部版 / 社外版の出し分け（`audience`）**: Frontmatter の `audience: external` 指定時、`:::internal-only` は除去され、`:::redacted` とインライン `[redacted: ...]` は `[REDACTED]` にマスクされます（`internal` または未指定時は展開）。
 
-### 7. soraneMark 0.5.0〜0.14.0 / sorane-xml 0.13.0 の新機能（機械可読仕様・公文書 XML 署名検証・インシデント/STIX・組版・統合ルーティング）
+### 7. soraneMark 1.0 / sorane-xml 1.1 / sorane-typeset 1.0 の機能（機械可読仕様・公文書 XML 署名検証＆CDR・インシデント/STIX・決定的 PDF 組版・統合ルーティング）
 
-`sorane-mark` 0.5.0〜0.14.0 および `sorane-xml` 0.13.0 により、コンプライアンス・行政・クラウド・AI エージェント・セキュリティインシデント・日本の公文書 XML（登記所備付地図・EDINET XBRL・iXBRL・PMDA 電子添文・基盤地図 GML/DEM・PLATEAU/CityGML・LandXML・XMLDSig/XAdES/RFC 3161 タイムスタンプ・e-Gov ZIP 分離参照検証含む）向けの機械可読仕様ブロック、AI 配信向け出力、日本語組版プロファイル、ドメイン Lint プロファイル、および Docs との統合ルーティングが利用できます。
+`sorane-mark` 1.0、`sorane-xml` 1.1、および `sorane-typeset` 1.0 により、コンプライアンス・行政・クラウド・AI エージェント・セキュリティインシデント・日本の公文書 XML（登記所備付地図・EDINET XBRL・iXBRL・PMDA 電子添文・基盤地図 GML/DEM・PLATEAU/CityGML・LandXML・XSLT 描画・XMLDSig/XAdES/RFC 3161 タイムスタンプ・e-Gov ZIP 分離参照検証・XML 静的セキュリティ監査＆CDR 無害化・IVS 解析含む）向けの機械可読仕様ブロック、AI 配信向け出力、日本語組版プロファイル＆決定的 PDF 組版、ドメイン Lint プロファイル、および Docs との統合ルーティングが利用できます。
 
 - **新規 12 種の機械可読仕様ブロック（`preview` 付き、0.5.0〜）**:
   - セキュリティ・ガバナンス・法令・オープンデータ: `oscal preview`（Catalog/Profile/SSP/SAP/SAR/POA&M）、`csaf preview`（`csaf-vex`、VEX/CVSS/CWE/ProductTree 検証）、`slsa preview`（`in-toto` / `intoto`、SLSA v1.0/v0.2・DSSE・VSA）、`akoma-ntoso preview`（`akn`、FRBR・条項ツリー/`layout=table`）、`csvw preview`（TableGroup/Schema 整合）、`json-ld preview`（`jsonld`、DCAT/Schema.org）。
@@ -1291,14 +1291,14 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
   - ディレクトリ単位で `llms.txt` / `llms-full.txt`（`llms_summary`・`llms_optional` 対応）を生成できます（CLI `--export llms-txt` / `llms-full-txt`、MCP `app_export_llms_txt`）。
 - **ドメイン Lint プロファイル（WCAG / Agent Skill / MADR / Standards）・自動修正・SARIF 2.1.0・フェンス補完**:
   - フロントマターの `lint_profile: gov-accessible | agent-skill | madr | standards` またはファイル名・パス規約（`SKILL.md` → `agent-skill`、`adr/*.md` → `madr`）に応じて静的検査を実行し、安全な自動修正（`fix`）や SARIF 2.1.0 ログ出力に対応します（CLI `--lint-profile` / `--export md-lint` / `--export md-lint-sarif`、MCP `app_get_spec_diagnostics` の `mode: "sorane-mark"`）。
-  - Split エディタで ```` ``` ```` を入力すると全 `sorane-mark` フェンス名と `sorane-xml` 拡張フェンス名・属性候補を補完し、フェンス行のホバーで仕様要約を表示します。実例は [soraneMark 0.5.0 総合ショーケース](../www/samples/soranemark-v05-showcase.md) を参照してください。
-- **`sorane-mark` 0.14.0 / `sorane-xml` 0.14.0 統合と宣言的フェンスルーティング**:
-  - **全 13 オプション機能 + 拡張 `FenceRenderer` を有効化**: `diagrams`、`maps`、`canvases`、`grammars`、`specifications`、`terminals`、`legacy-word-bibliography`、`lsp`、`references`（CSL-JSON / BibTeX）、`rdf`（Turtle / JSON-LD）、`calendars`（`icalendar preview`）、`plantuml`（pure-Rust PlantUML、`@startsalt` の SVG 描画対応。未対応構文は `mermaid::plantuml*` へフォールバック）、`browser-mockups`（`turbo-dom-raster` による PNG レンダリング・ネイティブ CSS `annotate=true` 仕様ピンオーバーレイ）に加え、`sorane-xml` 0.14.0 の `GovXmlFenceRenderer`（`gov-xml`・`egov-xml`・`etax`・`eltax`・`tax-deduction`・`moj-touki`・`moj-map`／`chizu-xml`・`edinet-xbrl`／`xbrl-xml`／`ixbrl`・`myna-xml`・`fhir-xml`・`pmda-xml`・`jp-pint`・`peppol-ubl`・`jma-xml`・`cap-xml`・`egov-law-xml`・`jpo-xml`・`iso20022`・`cals-xml`・`boring-xml`・`landxml`・`gsi-gml`・`citygml`・`kml`・`cyclonedx-xml`・`spdx-xml`・`jvn-xml`・`scap-xml`・`jats-xml`・`epub-opf`・`tei-xml`・`ifc-xml`・`dcat-xml`・`saml-xml`・`xacml-xml`・`rss-xml`・`atom-xml` 等）を HTML 書き出し・DOCX 表／SVG 埋め込み変換・Split エディタ LSP 補完／ホバーへ統合しています。
-  - **公文書 XML / e-Gov ZIP 電子署名・RFC 3161 タイムスタンプ・XAdES-LTV・オフライン信頼検証（0.5.0〜0.14.0）**: `sorane-xml` 0.14.0 の `signature-verification` を有効化し、公文書 XML・`.xtx`・e-Gov 申請／公文書 ZIP（入れ子 ZIP 内の分離参照ファイル被覆を含む）の XMLDSig / XAdES 署名、RFC 3161 タイムスタンプ、および XAdES-LTV（`XAdES-B/T/C/XL/A`・埋込証明書/CRL/OCSP/保管タイムスタンプ）をオフライン検証します。トラストアンカーは `sorane_xml::trust_anchors` から直接再エクスポート（GPKI / LGPKI ルート CA 5 件＋中間証明書 2 件、さらに MOJ CRCA・JPKI プリセット対応）し、PDF と共通のオフライン検証 UI から切替とローカル証明書・CRL・OCSP 追加検証を行えます。
-  - **STIX 2.1・インシデント時系列・日本語組版プロファイル（0.9.0〜0.14.0）**: `stix preview`（STIX 2.1 脅威情報バンドル）を HTML・DOCX 表・LSP で利用でき、`incident` / `postmortem` は従来の Docs ポストモーテムカード（無属性）を保ちつつ、`format=events|csv|jsonl` や `layout=diagram`（`table=true` 併用時は SVG 図＋表の両方を DOCX に出力）を `sorane-mark` へ属性ベースで自動委譲します。フロントマターの `typesetting: { profile: jp-government | jp-diet-bill | ... }` や `cover_page`・`font_family`・`hanging_indent` もスタンドアロン HTML に反映されます。
+  - Split エディタで ```` ``` ```` を入力すると全 `sorane-mark` フェンス名と `sorane-xml` 拡張フェンス名・属性候補を補完し、フェンス行のホバーで仕様要約を表示します。実例は [soraneMark 総合ショーケース](../www/samples/soranemark-v05-showcase.md) を参照してください。
+- **`sorane-mark` 1.0 / `sorane-xml` 1.1 / `sorane-typeset` 1.0 統合と宣言的フェンスルーティング**:
+  - **全 13 オプション機能 + 拡張 `FenceRenderer` を有効化**: `diagrams`、`maps`、`canvases`、`grammars`、`specifications`、`terminals`、`legacy-word-bibliography`、`lsp`、`references`（CSL-JSON / BibTeX）、`rdf`（Turtle / JSON-LD）、`calendars`（`icalendar preview`）、`plantuml`（pure-Rust PlantUML、`@startsalt` の SVG 描画対応。未対応構文は `mermaid::plantuml*` へフォールバック）、`browser-mockups`（`turbo-dom-raster` による PNG レンダリング・ネイティブ CSS `annotate=true` 仕様ピンオーバーレイ）に加え、`sorane-xml` 1.1 の `GovXmlFenceRenderer`（動的フェンスメタデータ対応：`gov-xml`・`egov-xml`・`etax`・`eltax`・`tax-deduction`・`moj-touki`・`moj-map`／`chizu-xml`・`edinet-xbrl`／`xbrl-xml`／`ixbrl`・`myna-xml`・`fhir-xml`・`pmda-xml`・`jp-pint`・`peppol-ubl`・`jma-xml`・`cap-xml`・`egov-law-xml`・`jpo-xml`・`iso20022`・`cals-xml`・`boring-xml`・`landxml`・`gsi-gml`・`citygml`・`kml`・`cyclonedx-xml`・`spdx-xml`・`jvn-xml`・`scap-xml`・`jats-xml`・`epub-opf`・`tei-xml`・`ifc-xml`・`dcat-xml`・`saml-xml`・`xacml-xml`・`rss-xml`・`atom-xml` 等）を HTML 書き出し・DOCX 表／SVG 埋め込み変換・Split エディタ LSP 補完／ホバーへ統合しています。
+  - **公文書 XML / e-Gov ZIP 電子署名・XSLT・静的監査・CDR 無害化・IVS 解析（`sorane-xml` 1.1）**: `sorane-xml` 1.1 の `xslt`・`signature-verification` を有効化し、e-Gov ZIP 同梱 XSL による表示、公文書 XML・`.xtx`・e-Gov 申請／公文書 ZIP（入れ子 ZIP 内の分離参照ファイル被覆を含む）の XMLDSig / XAdES 署名、RFC 3161 タイムスタンプ、XAdES-LTV（`XAdES-B/T/C/XL/A`・オフライン LTV アップグレード要求）、XXE/XInclude/XSLT/ZIP-bomb/XSW の静的セキュリティ監査（MCP `app_get_xml_security_audit`）、pure-Rust CDR 無害化（MCP `app_export_disarmed_xml`）、および IVS 解析に対応します。トラストアンカーは `sorane_xml::trust_anchors` から直接再エクスポート（GPKI / LGPKI ルート CA 5 件＋中間証明書 2 件、さらに MOJ CRCA・JPKI プリセット対応）し、PDF と共通のオフライン検証 UI から切替とローカル証明書・CRL・OCSP 追加検証を行えます。
+  - **STIX 2.1・インシデント時系列・日本語組版プロファイル**: `stix preview`（STIX 2.1 脅威情報バンドル）を HTML・DOCX 表・LSP で利用でき、`incident` / `postmortem` は従来の Docs ポストモーテムカード（無属性）を保ちつつ、`format=events|csv|jsonl` や `layout=diagram`（`table=true` 併用時は SVG 図＋表の両方を DOCX に出力）を `sorane-mark` へ属性ベースで自動委譲します。フロントマターの `typesetting: { profile: jp-government | jp-diet-bill | ... }` や `cover_page`・`font_family`・`hanging_indent` もスタンドアロン HTML に反映されます。
   - **単一ソースの宣言的フェンスルーティング（`fence_routing.rs`）と構造化 IR（`FenceBlockDocument`）**: OOXML ネイティブ描画・`sorane-mark` 組み込みフェンス・`sorane-xml` 拡張フェンスの振り分け、CommonMark ガード（`guard.rs`）、および `layout=table` 自動選択を `RenderExtensions::fence_capabilities` / `FenceDocumentMode` / `RenderExtensions::render_fence_blocks` に基づく単一経路へ集約し、今後の `sorane-mark` ブロックや `sorane-xml` 形式追加時に Docs 側の個別分岐更新を不要にしています。
   - **`sorane-mark.toml` プロジェクト設定自動検出とオプトイン Lint**: ワークスペースルートの `sorane-mark.toml` を自動検出し、`unresolved-variable` / `unresolved-clause-ref` を Warning レベルで検査します。Split エディタにはワンクリックの **「自動修正」** ボタン、エンティティ／引用／フェンス能力ホバー、`source_map` バッジを備えています。
-  - **CriticMarkup・CSS Paged Media・Typst・W3C WebPub Manifest・Wasm API**: `{~~author: old~>new~~}` の作成者指定と `{==highlight==}` 強調に対応。フロントマターの `paper` / `orientation` / `margin` / `writing_mode`（`tategaki` / `vertical-rl` 等）をスタンドアロン HTML の `@page` および組版へ反映し、Typst 出力（CLI `--export typst`、MCP `app_export_typst`）と W3C / Vivliostyle Web Publication Manifest（CLI `--export webpub`、MCP `app_export_webpub_manifest`、`name` / `author` / `inLanguage` / `readingProgression`）に対応。WebAssembly でも `sorane_mark_fence_capabilities_json`・`sorane_mark_render_fence_blocks_json`・`sorane_mark_detect_lint_profile`・`sorane_mark_extract_critic_markup_json`・`sorane_mark_source_map_json`・`sorane_mark_export_typst`・`sorane_mark_webpub_manifest_json`・`sorane_mark_json_schema_json` を公開しています。
+  - **CriticMarkup・CSS Paged Media・Typst・W3C WebPub Manifest・`sorane-typeset` 1.0 PDF 組版・Wasm API**: `{~~author: old~>new~~}` の作成者指定と `{==highlight==}` 強調に対応。フロントマターの `paper` / `orientation` / `margin` / `writing_mode`（`tategaki` / `vertical-rl` 等）をスタンドアロン HTML の `@page` および組版へ反映し、Typst 出力（CLI `--export typst`、MCP `app_export_typst`）、W3C / Vivliostyle Web Publication Manifest（CLI `--export webpub`、MCP `app_export_webpub_manifest`、`name` / `author` / `inLanguage` / `readingProgression`）、および **`sorane-typeset` 1.0** による決定的 PDF 組版（MCP `app_export_typeset_pdf` / `app_get_typeset_diagnostics`：Markdown・HTML・WebPub・e-Gov XML/XSLT ZIP、PDF/A-2b・PDF/A-4・PDF/X-4・PDF/UA-1、OS＋Bunsen OTC フォント自動検出対応）を利用できます。WebAssembly でも `sorane_mark_fence_capabilities_json`・`sorane_mark_render_fence_blocks_json`・`sorane_mark_detect_lint_profile`・`sorane_mark_extract_critic_markup_json`・`sorane_mark_source_map_json`・`sorane_mark_export_typst`・`sorane_mark_webpub_manifest_json`・`sorane_mark_json_schema_json` を公開しています。
 
 ## ステージング文書としての更新
 

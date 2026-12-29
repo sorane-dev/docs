@@ -15,10 +15,10 @@ For branch policy, upstream syncing, Git identity, and release/CI provenance rul
 | `crates/` | Rust workspace members (core Office engine, extended formats, MCP, Knowledge Workspace, mobile GPUI backends, Pocket edition) |
 | `forks/` | Git submodules for forked/pinned GPUI (`gpui-base`, `gpui-component`, `gpui-kit`, `gpui-pre*`) and `hayro-jpeg2000` |
 | `apps/` | Native mobile app wrappers (`apps/android/`, `apps/ios/`) |
-| `www/` | Web/PWA frontend (`index.html`, `editor.html`, `main.ts`, `boot.ts`, `local-file.ts`, `pwa-*`, `sorane-*-vault.js`, `www/spot/` for Spot form collection) |
+| `www/` | Web/PWA frontend (`index.html`, `editor.html`, `main.ts`, `boot.ts`, `local-file.ts`, `pwa-*`, `sorane-*-vault.js`, `www/spot/` for Spot form collection, `www/access-app/` for MDBX/Access WASM runtime) |
 | `worker/` | Cloudflare Worker backend (`index.ts`, `spot-relay.ts`, `github-vault.ts`, `google-vault.ts`, `oidc-provider.ts`, `wasm-delivery.ts`, etc.) |
-| `tools/` | Developer & build utilities (`ibis-bench`, `ibis-font-subsetter`, `ibis-image-provenance-check`) |
-| `scripts/` | Build, bundle, SBOM/CBOM, Artifact Attestation, font-subsetting, and Playwright/Node browser test scripts |
+| `tools/` | Developer & build utilities (`ibis-bench`, `ibis-font-subsetter`, `ibis-image-provenance-check`, `ibis-xml-discovery`) |
+| `scripts/` | Build, bundle, SBOM/CBOM, Artifact Attestations, font-subsetting, and Playwright/Node browser test scripts |
 | `deploy/` | Portable deployment targets (`deploy/container/`, `deploy/firebase/`) |
 | `packaging/` | Packaging definitions (`packaging/nix/`) |
 | `docs/` | User guides, protocol specs, design docs (`docs/design/`), samples (`docs/samples/`), schemas (`docs/schemas/`) |
@@ -45,8 +45,8 @@ flowchart TB
     subgraph Engine["Document Engine & Services"]
         DS["ibis-doc-service (Headless Tool Catalog)"]
         RENDER["ibis-office-render / docx / xlsx / pptx / pdf / wgpu-viewport"]
-        FMT["ibis-formats (Formats, Binding IR, Building, CAD/GIS, Extract)"]
-        MODEL["ibis-doc-model / ibis-calc / ibis-m-lang"]
+        FMT["ibis-formats (Formats, Binding IR, Building, CAD/GIS, Extract, Typeset)"]
+        MODEL["ibis-doc-model / ibis-calc / ibis-m-lang / ibis-vba*"]
         SPEC["ibis-ooxml / ibis-odf / ibis-pdf / ibis-jtd / ibis-vsdx / ibis-xdw / ibis-ofd / ibis-xps / ibis-lawtext"]
     end
 
@@ -68,17 +68,18 @@ flowchart TB
 
 ### Key Crates
 
-- **Core Office & Rendering**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-office-vsdx`, `ibis-office-shellext`, `ibis-quicklook`, `ibis-pixels`, `ibis-secret-store`, `ibis-vc`, `ibis-wgpu-viewport` (WebGL 2 / WebGPU 3D viewer), `ibis-office-shell` (unified AI panel, pure-Rust Bedrock SSO, DLP guard, FOI redaction & anonymization modals, AccessKit UIA, `sorane_mark_lsp.rs` Quick Fix/hover/source map), `ibis-office-app`.
+- **Core Office & Rendering**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render` (including `.otc` / Bunsen composite font families via `composite_fonts.rs` and `forks/gpui-pre-{wgpu,macos,windows}`), `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-office-vsdx`, `ibis-office-com` (experimental Windows COM `IDispatch`), `ibis-office-shellext`, `ibis-office-updater`, `ibis-quicklook`, `ibis-pixels`, `ibis-secret-store`, `ibis-tls`, `ibis-vc`, `ibis-wgpu-viewport` (WebGL 2 / WebGPU 3D viewer), `ibis-office-shell` (unified AI panel, pure-Rust Bedrock SSO, DLP guard, FOI redaction & anonymization modals, AccessKit UIA, `sorane_mark_lsp.rs` Quick Fix/hover/source map), `ibis-office-app`.
+- **VBA & Access Runtime**: `ibis-vba` (VBA parser & interpreter), `ibis-vba-abi` (stable C-ABI v1 including `OP_RUN_ACCESS_MACRO`), `ibis-vba-access` (portable zero-native-dep `AccessHost`, Access SQL normalizer, UDF discovery), `ibis-vba-runtime` (dynamically loaded desktop DLL with Turso SQLite backend & nested Access CFB loader), and `ibis-vba-web` (WASM bridge powering `www/access-app/`).
 - **Extended Formats & Domain Engines**:
-  - `ibis-formats`: Central format hub — Markdown/Mermaid/PlantUML/Marp, **`sorane-mark` 0.14.0 + `sorane-xml` 0.14.0 bridge** (`crates/ibis-formats/src/markdown/sorane_mark_bridge.rs`, `fence_routing.rs`, `xml_signature.rs`, `gov_trust_anchors.rs`: all 13 fence features + `GovXmlFenceRenderer` + `FenceBlockDocument` IR + XMLDSig/XAdES/e-Gov ZIP detached-file & RFC 3161 timestamp + bundled GPKI/LGPKI offline trust verification + Typst/WebPub exports + `sorane-mark.toml` discovery), design-system templates (`styles.yaml`/`layouts.yaml`/DADS), IETF RFC import, OASYS, WordPerfect (`.wpd` + WPG 2), HWP/HWPX, UOF (`.uot`), EPUB 3, production images & GeoTIFF, CAD (DXF/SXF/JWW), BIM/GIS (IFC/CityGML/FGD GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS), Access/MDB, DICOM, FHIR/UKE/DPC, Building Confirmation & ICBA XML, Unified `binding_ir`, and `extract` (Markdown/SVG).
+  - `ibis-formats`: Central format hub — Markdown/Mermaid/PlantUML/Marp, **`sorane-mark` 1.0 + `sorane-xml` 1.1 + `sorane-typeset` 1.0 bridge** (`crates/ibis-formats/src/markdown/sorane_mark_bridge.rs`, `fence_routing.rs`, `xml_signature.rs`, `gov_trust_anchors.rs`, `sanitize.rs`, `static_triage.rs`, `typeset.rs`: all 13 fence features + `GovXmlFenceRenderer` + dynamic fence metadata & `FenceBlockDocument` IR + XSLT rendering for e-Gov ZIPs + static XXE/XInclude/XSLT/ZIP-bomb/XSW audit + pure-Rust CDR disarm + XMLDSig/XAdES/e-Gov ZIP detached-file & RFC 3161 timestamp + XAdES-LTV & IVS analysis + bundled GPKI/LGPKI offline trust verification + Typst/WebPub/Typeset PDF exports + `sorane-mark.toml` discovery), design-system templates (`styles.yaml`/`layouts.yaml`/DADS), IETF RFC import, OASYS, WordPerfect (`.wpd` + WPG 2), HWP/HWPX, UOF (`.uot`), EPUB 3, production images & GeoTIFF, CAD (DXF/SXF/JWW), BIM/GIS (IFC/CityGML/FGD GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS), Access/MDB/MDBX (`access.rs`, `mdbx.rs`, `vba_inspect.rs`), DICOM, FHIR/UKE/DPC, Building Confirmation & ICBA XML, Unified `binding_ir`, and `extract` (Markdown/SVG).
   - `ibis-jtd`: Ichitaro (`.jtd`/`.jtt`/`.jttc`) reader/preview.
   - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf` (including surgical FOI redaction & PDF/UA-1 tagging), `ibis-emf`, `ibis-eot`, `j2k-rs`.
-  - `ibis-ocr` / `ibis-asr`: Pure-Rust NDL OCR-Lite (`tract-onnx` / `burn-wgpu`) and Whisper ONNX speech-to-text engines.
-  - **Web Worker Crates**: `ibis-c2pa-web`, `ibis-codec-web`, `ibis-heic-web`, `ibis-ocr-web`, `ibis-asr-web`, `ibis-spelling-web`.
+  - `ibis-ocr` / `ibis-asr` / `ibis-ml-models`: Pure-Rust NDL OCR-Lite (`tract-onnx` / `burn-wgpu`) and Whisper ONNX speech-to-text engines.
+  - **Web Worker / WASM Crates**: `ibis-c2pa-web`, `ibis-codec-web`, `ibis-heic-web`, `ibis-ocr-web`, `ibis-asr-web`, `ibis-spelling-web`, `ibis-vba-web`.
   - `ibis-lawtext` / `ibis-law-viewer`: e-Gov Law XML / Lawtext bidirectional conversion and comparison.
   - `ibis-m-lang`: Zero-dependency Power Query M lexer, parser, and lazy evaluator.
 - **Headless Service & AI/MCP**:
-  - `ibis-doc-service`: Shared headless document/data/VC/building/binding/FOI/anonymization/a11y/spec tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
+  - `ibis-doc-service`: Shared headless document/data/VC/building/binding/FOI/anonymization/a11y/spec/typeset/XML-CDR/VBA tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
   - `ibis-mcp`: MCP server (stdio & `--http`) exposing the `ibis-doc-service` catalog plus the live Desktop Assistant bridge.
 - **Sorane Workspace, Trust, Civic, Mobile & Pocket**:
   - `sorane-workspace`: Obsidian-style multi-pane knowledge shell, Live Base View, Wiki links, OKF v0.3, Local Graph, Proofread, Binary Inspector, AI sidecar extraction, and `form_assist` (Binding IR + VC).
@@ -115,11 +116,11 @@ When adding a new format, tool, or web module, verify every integration point so
 2. Add unit tests in `ibis-doc-service` (`cargo test -p ibis-doc-service --lib`).
 3. Document the tool in `docs/mcp.md` and `docs/mcp-ja.md` (and `crates/ibis-mcp/README.md` if it introduces a new category or CLI flag).
 
-### Modifying Web, Spot, or Worker Code
-1. Build Spot modules explicitly if testing locally: `npm run build:spot`.
+### Modifying Web, Spot, MDBX, or Worker Code
+1. Build Spot or MDBX modules explicitly if testing locally: `npm run build:spot` / `npm run build:mdbx`.
 2. Run the full Web + Worker TypeScript & unit test suite: `npm run test:web`.
 3. Type-check the Cloudflare Worker: `npm run check:worker`.
-4. Before releasing Web assets, run `scripts/build-web.sh --release` (which now runs `tsc -p www`, `npm run build:spot`, and `npm run build:mdbx`) followed by `python3 scripts/check-web-assets.py`.
+4. Before releasing Web assets, run `scripts/build-web.sh --release` (which builds the main Wasm bundle, `ibis-vba-web` into `$PKG/vba`, `tsc -p www`, `npm run build:spot`, and `npm run build:mdbx`) followed by `python3 scripts/check-web-assets.py`.
 
 ---
 
