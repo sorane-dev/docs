@@ -276,7 +276,6 @@ pub mod cals_xml;
 pub mod cad;
 pub mod access;
 pub mod legacy_db;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod mdbx;
 pub mod fgd;
 pub mod gsi_dem;

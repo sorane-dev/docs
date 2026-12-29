@@ -7,17 +7,8 @@
 //! metadata (`db/manifest.json`) and optional Access reverse-engineered
 //! design assets (`access/design.json`).
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ibis_doc_model::{CellValue, Presentation, ShapeKind, Sheet};
-use ibis_doc_model::query::{
-    DbWorkbookBinding, JetBundleMode, append_access_design_sheets, db_export_web_app,
-    db_to_workbook, is_jet_extension, is_sqlite_extension, jet_export_attachments,
-    jet_export_bundle_with_password, jet_export_sqlite_with_password, sqlite_tables,
-    sync_workbook_to_sqlite, workbook_to_sqlite_file,
-};
 use ibis_ooxml::zip::{Archive as ZipArchive, EntryMeta, Writer as ZipWriter};
 use serde_json::{Value, json};
 
@@ -59,14 +50,6 @@ fn root_rels_xml(has_access_design: bool) -> String {
     }
     xml.push_str("</Relationships>\n");
     xml
-}
-
-fn temp_sqlite_path(stem: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("sorane_mdbx_{stem}_{nanos}.sqlite"))
 }
 
 pub fn build_mdbx_bytes(
@@ -157,7 +140,66 @@ pub fn build_mdbx_bytes_with_media(
     writer.finish().map_err(|e| e.to_string())
 }
 
-pub fn write_mdbx_from_sqlite(
+fn read_entry(archive: &ZipArchive, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(entry) = archive.entries().iter().find(|e| e.name == name) else {
+        return Ok(None);
+    };
+    if entry.size as usize > MAX_ENTRY_BYTES {
+        return Err(format!("Entry '{name}' in .mdbx exceeds size limit"));
+    }
+    let bytes = archive.read(entry).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_ENTRY_BYTES {
+        return Err(format!("Entry '{name}' in .mdbx exceeds size limit"));
+    }
+    Ok(Some(bytes))
+}
+
+/// Read the embedded `db/database.sqlite` bytes and optional `access/design.json` from an `.mdbx` package.
+pub fn read_mdbx_parts(mdbx_bytes: &[u8]) -> Result<(Vec<u8>, Option<Value>), String> {
+    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
+    let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
+        .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
+    let design_json: Option<Value> = read_entry(&archive, PART_ACCESS_DESIGN)?
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    Ok((sqlite_bytes, design_json))
+}
+
+/// Read only `access/design.json` from an `.mdbx` package without extracting the SQLite payload.
+pub fn read_mdbx_design_json(mdbx_bytes: &[u8]) -> Result<Option<Value>, String> {
+    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
+    Ok(read_entry(&archive, PART_ACCESS_DESIGN)?.and_then(|b| serde_json::from_slice(&b).ok()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod desktop {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use ibis_doc_model::query::{
+        DbWorkbookBinding, JetBundleMode, append_access_design_sheets, db_export_web_app,
+        db_to_workbook, is_jet_extension, is_sqlite_extension, jet_export_attachments,
+        jet_export_bundle_with_password, jet_export_sqlite_with_password, sqlite_tables,
+        sync_workbook_to_sqlite, workbook_to_sqlite_file,
+    };
+    use ibis_doc_model::{CellValue, Presentation, ShapeKind, Sheet};
+    use ibis_ooxml::zip::Archive as ZipArchive;
+    use serde_json::{Value, json};
+
+    use super::{
+        MAX_ENTRY_BYTES, PART_ACCESS_DESIGN, PART_MANIFEST, PART_SQLITE,
+        build_mdbx_bytes_with_media, read_entry,
+    };
+
+    fn temp_sqlite_path(stem: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("sorane_mdbx_{stem}_{nanos}.sqlite"))
+    }
+
+    pub fn write_mdbx_from_sqlite(
     sqlite_path: &Path,
     mdbx_path: &Path,
     design_json: Option<&Value>,
@@ -281,36 +323,6 @@ pub fn export_to_mdbx(
     Err(format!(
         "Unsupported source format '.{ext}' for .mdbx export (expected .sqlite/.sqlite3/.db or .mdb/.accdb)"
     ))
-}
-
-fn read_entry(archive: &ZipArchive, name: &str) -> Result<Option<Vec<u8>>, String> {
-    let Some(entry) = archive.entries().iter().find(|e| e.name == name) else {
-        return Ok(None);
-    };
-    if entry.size as usize > MAX_ENTRY_BYTES {
-        return Err(format!("Entry '{name}' in .mdbx exceeds size limit"));
-    }
-    let bytes = archive.read(entry).map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_ENTRY_BYTES {
-        return Err(format!("Entry '{name}' in .mdbx exceeds size limit"));
-    }
-    Ok(Some(bytes))
-}
-
-/// Read the embedded `db/database.sqlite` bytes and optional `access/design.json` from an `.mdbx` package.
-pub fn read_mdbx_parts(mdbx_bytes: &[u8]) -> Result<(Vec<u8>, Option<Value>), String> {
-    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
-    let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
-        .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
-    let design_json: Option<Value> = read_entry(&archive, PART_ACCESS_DESIGN)?
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    Ok((sqlite_bytes, design_json))
-}
-
-/// Read only `access/design.json` from an `.mdbx` package without extracting the SQLite payload.
-pub fn read_mdbx_design_json(mdbx_bytes: &[u8]) -> Result<Option<Value>, String> {
-    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
-    Ok(read_entry(&archive, PART_ACCESS_DESIGN)?.and_then(|b| serde_json::from_slice(&b).ok()))
 }
 
 /// Open `.mdbx` OPC bytes into a multi-sheet `Presentation` (`Kind::Workbook`).
@@ -671,12 +683,64 @@ pub fn save_workbook_to_mdbx(
     }
     report
 }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use desktop::*;
 
 #[cfg(test)]
+mod opc_tests {
+    use super::*;
+
+    #[test]
+    fn mdbx_propagates_database_properties_to_manifest() {
+        let design = json!({
+            "database_properties": {
+                "app_title": "Sample App",
+                "title": "Fallback Title",
+                "startup_form": "メインメニュー",
+            },
+            "queries": [],
+        });
+        let bytes = build_mdbx_bytes_with_media(b"SQLite format 3\0", Some(&design), "jet", &[], &[]).unwrap();
+        let archive = ZipArchive::new(Arc::from(bytes)).unwrap();
+        let manifest_bytes = read_entry(&archive, PART_MANIFEST).unwrap().unwrap();
+        let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest["title"], json!("Sample App"));
+        assert_eq!(manifest["startup_form"], json!("メインメニュー"));
+    }
+
+    #[test]
+    fn mdbx_opc_read_parts_and_design_json() {
+        let sqlite_payload = b"SQLite format 3\0synthetic";
+        let design = json!({
+            "vba_modules": [{
+                "name": "ModTest",
+                "module_type": "Standard",
+                "source": "Sub Ping()\nEnd Sub\n",
+            }]
+        });
+        let bytes = build_mdbx_bytes(
+            sqlite_payload,
+            Some(&design),
+            "access",
+            &["items".to_string()],
+        )
+        .unwrap();
+        let (read_sqlite, read_design) = read_mdbx_parts(&bytes).unwrap();
+        assert_eq!(read_sqlite, sqlite_payload);
+        assert_eq!(read_design.as_ref(), Some(&design));
+        assert_eq!(read_mdbx_design_json(&bytes).unwrap().as_ref(), Some(&design));
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use ibis_doc_model::ShapeKind;
-    use ibis_doc_model::query::sqlite_execute;
+    use ibis_doc_model::query::{sqlite_execute, sqlite_tables};
     use ibis_doc_model::sheet::{CellKind, CellValue, SheetCell};
 
     fn temp_file(stem: &str, ext: &str) -> PathBuf {
@@ -954,23 +1018,5 @@ mod tests {
 
         let _ = std::fs::remove_file(&src_sqlite);
         let _ = std::fs::remove_file(&mdbx_path);
-    }
-
-    #[test]
-    fn mdbx_propagates_database_properties_to_manifest() {
-        let design = json!({
-            "database_properties": {
-                "app_title": "Sample App",
-                "title": "Fallback Title",
-                "startup_form": "メインメニュー",
-            },
-            "queries": [],
-        });
-        let bytes = build_mdbx_bytes_with_media(b"SQLite format 3\0", Some(&design), "jet", &[], &[]).unwrap();
-        let archive = ZipArchive::new(Arc::from(bytes)).unwrap();
-        let manifest_bytes = read_entry(&archive, PART_MANIFEST).unwrap().unwrap();
-        let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
-        assert_eq!(manifest["title"], json!("Sample App"));
-        assert_eq!(manifest["startup_form"], json!("メインメニュー"));
     }
 }
