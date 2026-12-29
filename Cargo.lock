@@ -18271,6 +18271,16 @@ dependencies = [
 
 [[package]]
 name = "sha3"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be176f1a57ce4e3d31c1a166222d9768de5954f811601fb7ca06fc8203905ce1"
+dependencies = [
+ "digest 0.11.3",
+ "keccak 0.2.2",
+]
+
+[[package]]
+name = "sha3"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
@@ -18949,9 +18959,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "1.0.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "727a41c77dbf3d13b1149c811ec5301258b8147ccb57f00179fd0659f95ff453"
+checksum = "40a1755be84d4eef5ca0f9957fae52eb2fa5335ca2a03e9df755ea89adf2f89e"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -19050,10 +19060,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "sorane-typeset"
-version = "1.0.0"
+name = "sorane-trust"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7d6c494a391334bc3f94f94343cb36dcfbb214321c2d49551301650cc189bfb"
+checksum = "1766a62d0cfa5001ac44585dbd5c2d44b3ee6355fa240e7f5ddb369ddce1358a"
+dependencies = [
+ "certval",
+ "cms 0.3.0-rc.2",
+ "der 0.8.3",
+ "hex",
+ "rsa 0.10.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "sha3 0.11.0",
+ "x509-cert 0.3.2",
+]
+
+[[package]]
+name = "sorane-typeset"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5ee766bd6c803766271c9eb76f22bcb16b0a05182728e9e28703d4b247ee31b"
 dependencies = [
  "base64 0.23.1",
  "cssparser 0.38.0",
@@ -19104,15 +19132,14 @@ dependencies = [
 
 [[package]]
 name = "sorane-xml"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a80276766559bd90a1970b622c05bcc271ba20a890b33f8eede1c7bb7af4fd47"
+checksum = "d56c929deb54d7e82292e607f11025b1745c3f8b0d00832594fa3409b2853722"
 dependencies = [
  "base64 0.23.1",
  "bergshamra-c14n",
  "bergshamra-xml",
  "certval",
- "cms 0.3.0-rc.2",
  "der 0.8.3",
  "encoding_rs",
  "hex",
@@ -19124,7 +19151,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "sha3 0.11.0",
  "sorane-mark",
+ "sorane-trust",
  "x509-cert 0.3.2",
 ]
 
