@@ -3,16 +3,31 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 //! Unified offline signature, RFC 3161 timestamp, and certificate-path
-//! verification adapter for Japanese official XML documents and e-Gov ZIP
-//! packages, backed by `sorane-xml` 0.14.0.
+//! verification adapter for Japanese official XML documents, e-Gov ZIP
+//! packages, and ETSI ASiC-E/ASiC-S containers, backed by `sorane-xml` 1.3.0
+//! and `sorane-trust` 0.2.1.
 //!
-//! Also provides [`OfflineTrustPolicy`], shared across official XML/e-Gov ZIP
-//! and PDF verification UI so users can toggle bundled GPKI/LGPKI root anchors
-//! and attach local certificates, CRLs, and OCSP responses in one place.
+//! Also provides [`OfflineTrustPolicy`], shared across official XML/e-Gov ZIP,
+//! ASiC, and PDF verification UI so users can toggle bundled GPKI/LGPKI root
+//! anchors, attach local certificates/CRLs/OCSP responses, and load verified
+//! ETSI TSL/LOTL, JSON LoTE, or C2PA trust lists in one place.
 
 use std::fmt::Write as _;
 
 use base64::Engine as _;
+use sorane_trust::{
+    TrustListPool, TrustListVerificationMeta, VerifiedTrustList,
+    c2pa::load_c2pa_trust_lists_into_pool,
+    cms_sign::{
+        CadesLtvAttachments, CmsSignOptions, PreparedCmsSignature, prepare_detached_cms,
+        prepare_detached_cms_slices, upgrade_cms_to_cades_lt_lta,
+    },
+    lote::parse_lote_json,
+    preflight::{
+        SigningPreflightInput, SigningPreflightReport, SigningTargetProfile,
+        check_signing_preflight,
+    },
+};
 use sorane_xml::signature::{
     SignatureCheck, SignatureValidation, SignerTrust,
     egov::{EgovSignatureSource, EgovZipVerification, verify_egov_zip_with_policy},
@@ -23,6 +38,21 @@ use sorane_xml::signature::{
     timestamp::TimestampEvidence,
     xml::{XadesLtvInfo, XmlSignatureVerification, verify_xml_signatures_with_policy},
 };
+
+pub use sorane_trust::cms_sign::{
+    CadesLtvAttachments as DetachedCadesLtvAttachments,
+    CadesSignaturePolicy as DetachedCadesSignaturePolicy,
+    CmsSignOptions as DetachedCmsSignOptions,
+    DigestAlgorithm as DetachedDigestAlgorithm,
+    PreparedCmsSignature as DetachedPreparedCmsSignature,
+    SignatureAlgorithm as DetachedSignatureAlgorithm,
+};
+pub use sorane_trust::preflight::{
+    SigningPreflightInput as CertificatePreflightInput,
+    SigningPreflightReport as CertificatePreflightReport,
+    SigningTargetProfile as CertificatePreflightTarget,
+};
+pub use sorane_xml::AsicZipVerification;
 
 use crate::format_util::{
     DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell,
@@ -71,20 +101,25 @@ pub struct OfflineTrustPolicy {
     pub require_revocation: bool,
     /// Optional explicit evaluation time in Unix seconds (falls back to caller's clock).
     pub verification_time_unix_seconds: Option<u64>,
+    /// Verified or loaded ETSI TSL/LOTL, JSON LoTE, or C2PA trust lists aggregated into a [`TrustListPool`].
+    pub verified_trust_lists: Vec<VerifiedTrustList>,
 }
 
 impl OfflineTrustPolicy {
-    /// Returns `true` when at least one explicit CA trust anchor is configured.
+    /// Returns `true` when at least one explicit CA trust anchor or trust list is configured.
     pub fn has_trust_anchors(&self) -> bool {
-        self.use_jp_public_anchors || !self.custom_trust_anchors.is_empty()
+        self.use_jp_public_anchors
+            || !self.custom_trust_anchors.is_empty()
+            || !self.verified_trust_lists.is_empty()
     }
 
-    /// Returns `true` when any custom certificate, CRL, or OCSP response has been attached.
+    /// Returns `true` when any custom certificate, CRL, OCSP response, or trust list has been attached.
     pub fn has_custom_inputs(&self) -> bool {
         !self.custom_trust_anchors.is_empty()
             || !self.custom_intermediates.is_empty()
             || !self.crls.is_empty()
             || !self.ocsp_responses.is_empty()
+            || !self.verified_trust_lists.is_empty()
     }
 
     /// Collect all effective DER trust anchor certificates (bundled GPKI/LGPKI + custom).
@@ -101,12 +136,130 @@ impl OfflineTrustPolicy {
         out
     }
 
-    /// Clear all user-attached certificates, CRLs, and OCSP responses (leaving the GPKI/LGPKI toggle unchanged).
+    /// Clear all user-attached certificates, CRLs, OCSP responses, and trust lists
+    /// (leaving the GPKI/LGPKI toggle unchanged).
     pub fn clear_custom(&mut self) {
         self.custom_trust_anchors.clear();
         self.custom_intermediates.clear();
         self.crls.clear();
         self.ocsp_responses.clear();
+        self.verified_trust_lists.clear();
+    }
+
+    /// Verify an ETSI Trusted List XML document against explicit LOTL trust anchors and
+    /// register its [`VerifiedTrustList`] when trusted.
+    pub fn add_verified_tsl_xml(
+        &mut self,
+        xml_bytes: &[u8],
+        lotl_anchors: &[Vec<u8>],
+        now_unix_seconds: u64,
+    ) -> Result<sorane_xml::VerifiedTslTrust, String> {
+        let eval_time = self
+            .verification_time_unix_seconds
+            .unwrap_or(now_unix_seconds)
+            .max(1);
+        let opts = sorane_xml::TslVerificationOptions::new(eval_time, lotl_anchors.to_vec());
+        let verified = sorane_xml::verify_tsl_and_extract_trust(xml_bytes, &opts)
+            .map_err(|e| format!("TSL 検証に失敗しました: {e}"))?;
+        if let Some(vtl) = verified
+            .to_verified_trust_list(None)
+            .map_err(|e| format!("TSL トラストリスト変換に失敗しました: {e}"))?
+        {
+            self.verified_trust_lists.push(vtl);
+        }
+        Ok(verified)
+    }
+
+    /// Verify a 2-stage LOTL → child/national TSL pair against explicit LOTL anchors and
+    /// register all verified trust lists into this policy.
+    pub fn add_verified_lotl_and_tsl(
+        &mut self,
+        lotl_xml: &[u8],
+        child_tsl_xml: &[u8],
+        lotl_anchors: &[Vec<u8>],
+        territory_filter: Option<&str>,
+        now_unix_seconds: u64,
+    ) -> Result<sorane_xml::VerifiedLotlAndTsl, String> {
+        let eval_time = self
+            .verification_time_unix_seconds
+            .unwrap_or(now_unix_seconds)
+            .max(1);
+        let opts = sorane_xml::TslVerificationOptions::new(eval_time, lotl_anchors.to_vec());
+        let verified =
+            sorane_xml::verify_lotl_and_child_tsl(lotl_xml, child_tsl_xml, &opts, territory_filter)
+                .map_err(|e| format!("LOTL/TSL 検証に失敗しました: {e}"))?;
+        if let Some(pool) = verified
+            .to_trust_list_pool()
+            .map_err(|e| format!("LOTL/TSL プール構築に失敗しました: {e}"))?
+        {
+            self.verified_trust_lists.extend(pool.lists().iter().cloned());
+        }
+        Ok(verified)
+    }
+
+    /// Parse an ETSI TS 119 602 JSON LoTE snapshot and add it to this policy's trust list pool.
+    ///
+    /// Returns the number of trust service entries loaded.
+    pub fn add_lote_json(
+        &mut self,
+        json_bytes: &[u8],
+        now_unix_seconds: u64,
+        source_label: Option<String>,
+    ) -> Result<usize, String> {
+        let eval_time = self
+            .verification_time_unix_seconds
+            .unwrap_or(now_unix_seconds)
+            .max(1);
+        let snapshot =
+            parse_lote_json(json_bytes).map_err(|e| format!("JSON LoTE の解析に失敗しました: {e}"))?;
+        let count = snapshot.services.len();
+        let vtl = VerifiedTrustList::from_verified_signature(
+            snapshot,
+            TrustListVerificationMeta {
+                signature_format: "json-lote-local".to_owned(),
+                signer_cert_sha256: None,
+                verified_at_unix: eval_time,
+                source_url: source_label,
+            },
+        )
+        .map_err(|e| format!("JSON LoTE の登録に失敗しました: {e}"))?;
+        self.verified_trust_lists.push(vtl);
+        Ok(count)
+    }
+
+    /// Load C2PA Claim Signing (and optional TSA) trust lists (PEM or JSON) into this policy.
+    pub fn add_c2pa_trust_lists(
+        &mut self,
+        claim_list: &[u8],
+        tsa_list: Option<&[u8]>,
+        now_unix_seconds: u64,
+    ) -> Result<(), String> {
+        let eval_time = self
+            .verification_time_unix_seconds
+            .unwrap_or(now_unix_seconds)
+            .max(1);
+        let mut pool = TrustListPool::new();
+        load_c2pa_trust_lists_into_pool(&mut pool, claim_list, tsa_list, eval_time, None)
+            .map_err(|e| format!("C2PA トラストリストの読み込みに失敗しました: {e}"))?;
+        self.verified_trust_lists.extend(pool.lists().iter().cloned());
+        Ok(())
+    }
+
+    /// Build a [`TrustListPool`] containing bundled JP public CA presets (when enabled)
+    /// plus all verified/loaded TSL, LOTL, LoTE, and C2PA trust lists.
+    pub fn to_trust_list_pool(&self, now_unix_seconds: u64) -> TrustListPool {
+        let eval_time = self
+            .verification_time_unix_seconds
+            .unwrap_or(now_unix_seconds)
+            .max(1);
+        let mut pool = TrustListPool::new();
+        if self.use_jp_public_anchors {
+            let _ = pool.insert_or_update(VerifiedTrustList::from_jp_bundled_presets(eval_time));
+        }
+        for list in &self.verified_trust_lists {
+            let _ = pool.insert_or_update(list.clone());
+        }
+        pool
     }
 
     /// Parse and add a user-selected certificate, CRL, or OCSP response file.
@@ -178,16 +331,24 @@ impl OfflineTrustPolicy {
         Ok(summary)
     }
 
-    /// Build `sorane-xml` [`CertificateValidationOptions`] if at least one trust anchor is active.
+    /// Build `sorane-xml` [`CertificateValidationOptions`] if at least one trust anchor or trust list is active.
     pub fn to_gov_xml_options(&self, now_unix_seconds: u64) -> Option<CertificateValidationOptions> {
-        let anchors = self.effective_trust_anchors();
-        if anchors.is_empty() {
-            return None;
-        }
         let eval_time = self
             .verification_time_unix_seconds
             .unwrap_or(now_unix_seconds)
             .max(1);
+        let mut anchors = self.effective_trust_anchors();
+        if !self.verified_trust_lists.is_empty() {
+            let pool = self.to_trust_list_pool(eval_time);
+            for der in pool.active_ca_ders_at(eval_time) {
+                if !anchors.iter().any(|existing| existing == &der) {
+                    anchors.push(der);
+                }
+            }
+        }
+        if anchors.is_empty() {
+            return None;
+        }
         let mut opts = CertificateValidationOptions::new(eval_time, anchors);
         if self.use_jp_public_anchors {
             opts.intermediates.extend(jp_public_document_intermediate_ders());
@@ -211,6 +372,9 @@ impl OfflineTrustPolicy {
                 "公文書ルート (GPKI/LGPKI {}件)",
                 jp_public_document_anchors().len()
             ));
+        }
+        if !self.verified_trust_lists.is_empty() {
+            parts.push(format!("トラストリスト {}件", self.verified_trust_lists.len()));
         }
         if !self.custom_trust_anchors.is_empty() {
             parts.push(format!("追加ルート証明書 {}件", self.custom_trust_anchors.len()));
@@ -237,7 +401,7 @@ fn is_valid_ca_anchor(der: &[u8]) -> bool {
     CertificateValidator::new(&opts).is_ok()
 }
 
-/// Unified verification outcome for a standalone XML or e-Gov ZIP document.
+/// Unified verification outcome for a standalone XML, e-Gov ZIP, or ETSI ASiC-E/S document.
 #[derive(Clone, Debug)]
 pub enum OfficialSignatureReport {
     /// Standalone XML / `.xtx` document.
@@ -246,14 +410,20 @@ pub enum OfficialSignatureReport {
     },
     /// e-Gov application or issued-document ZIP (including nested ZIPs & detached references).
     EgovZip(EgovZipVerification),
+    /// ETSI ASiC-E / ASiC-S signed container (`.asice`, `.asics`, `.zip`).
+    AsicZip(sorane_xml::AsicZipVerification),
 }
 
 impl OfficialSignatureReport {
-    /// Total number of `<Signature>` elements found across the document or archive.
+    /// Total number of cryptographic signatures (XML + detached CMS `.p7s`) discovered.
     pub fn signature_count(&self) -> usize {
         match self {
             Self::StandaloneXml { signatures } => signatures.len(),
             Self::EgovZip(zip) => zip.sources.iter().map(|s| s.signatures.len()).sum(),
+            Self::AsicZip(asic) => {
+                asic.sources.iter().map(|s| s.signatures.len()).sum::<usize>()
+                    + asic.cms_sources.len()
+            }
         }
     }
 
@@ -264,10 +434,11 @@ impl OfficialSignatureReport {
                 !signatures.is_empty() && signatures.iter().all(XmlSignatureVerification::integrity_matches)
             }
             Self::EgovZip(zip) => zip.integrity_matches(),
+            Self::AsicZip(asic) => asic.integrity_matches(),
         }
     }
 
-    /// Whether any signature or reference reported a cryptographic mismatch.
+    /// Whether any signature, reference, manifest entry, or timestamp reported a mismatch.
     pub fn any_mismatch(&self) -> bool {
         let check_sig = |sig: &XmlSignatureVerification| {
             matches!(sig.signature_value, SignatureCheck::Mismatch)
@@ -287,10 +458,29 @@ impl OfficialSignatureReport {
                 .iter()
                 .flat_map(|s| &s.signatures)
                 .any(check_sig),
+            Self::AsicZip(asic) => {
+                asic.sources
+                    .iter()
+                    .flat_map(|s| &s.signatures)
+                    .any(check_sig)
+                    || asic
+                        .cms_sources
+                        .iter()
+                        .any(|c| matches!(c.check, SignatureCheck::Mismatch))
+                    || asic
+                        .timestamp_sources
+                        .iter()
+                        .any(|t| matches!(t.evidence.check, SignatureCheck::Mismatch))
+                    || asic.manifests.iter().any(|m| {
+                        m.entries
+                            .iter()
+                            .any(|e| matches!(e.digest, SignatureCheck::Mismatch))
+                    })
+            }
         }
     }
 
-    /// Total number of verified RFC 3161 XAdES timestamps across all signatures.
+    /// Total number of verified RFC 3161 timestamps across all signatures and detached `.tst` entries.
     pub fn timestamp_count(&self) -> usize {
         match self {
             Self::StandaloneXml { signatures } => {
@@ -302,11 +492,25 @@ impl OfficialSignatureReport {
                 .flat_map(|s| &s.signatures)
                 .map(|s| s.timestamps.len())
                 .sum(),
+            Self::AsicZip(asic) => {
+                asic.sources
+                    .iter()
+                    .flat_map(|s| &s.signatures)
+                    .map(|s| s.timestamps.len())
+                    .sum::<usize>()
+                    + asic
+                        .cms_sources
+                        .iter()
+                        .filter(|c| c.timestamp.is_some())
+                        .count()
+                    + asic.timestamp_sources.len()
+            }
         }
     }
 }
 
-/// Fast bounded check for whether `bytes` is an XML document or e-Gov ZIP carrying XMLDSig signatures.
+/// Fast bounded check for whether `bytes` is an XML document, e-Gov ZIP, or ETSI ASiC container
+/// carrying XMLDSig / CAdES / timestamp signatures.
 pub fn has_xml_or_egov_signatures(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         return false;
@@ -314,6 +518,10 @@ pub fn has_xml_or_egov_signatures(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"PK\x03\x04") {
         if bytes.len() > MAX_SNIFF_ZIP_BYTES {
             return false;
+        }
+        // Check ETSI ASiC-E / ASiC-S containers BEFORE the generic `mimetype` exclusion.
+        if sorane_xml::is_asic_zip(bytes) {
+            return true;
         }
         // Exclude OOXML / ODF / EPUB / KML packages which have their own signature or container layers.
         let Ok(archive) = Archive::new(bytes) else {
@@ -399,6 +607,16 @@ pub fn verify_official_document_signatures(
     };
 
     if bytes.starts_with(b"PK\x03\x04") {
+        if sorane_xml::is_asic_zip(bytes) {
+            let asic = if !policy.verified_trust_lists.is_empty() {
+                let pool = policy.to_trust_list_pool(now_unix_seconds);
+                sorane_xml::verify_asic_zip_with_trust_pool(bytes, validation, &pool, None)
+            } else {
+                sorane_xml::verify_asic_zip_with_policy(bytes, validation)
+            }
+            .map_err(|e| format!("ASiC コンテナの電子署名検証に失敗しました: {e}"))?;
+            return Ok(OfficialSignatureReport::AsicZip(asic));
+        }
         let zip = verify_egov_zip_with_policy(bytes, validation)
             .map_err(|e| format!("e-Gov ZIP の電子署名検証に失敗しました: {e}"))?;
         Ok(OfficialSignatureReport::EgovZip(zip))
@@ -407,6 +625,205 @@ pub fn verify_official_document_signatures(
             .map_err(|e| format!("XML の電子署名検証に失敗しました: {e}"))?;
         Ok(OfficialSignatureReport::StandaloneXml { signatures })
     }
+}
+
+/// Render a normative ETSI TS 119 102-2 `<vr:ValidationReport>` XML string for a standalone XML,
+/// e-Gov ZIP, or ETSI ASiC-E/S container, propagating real embedded signer certificate DER bytes
+/// into eIDAS qualification checks.
+pub fn render_official_etsi_validation_report_xml(
+    bytes: &[u8],
+    policy: &OfflineTrustPolicy,
+    now_unix_seconds: u64,
+    document_name: Option<&str>,
+) -> Result<String, String> {
+    let eval_time = policy
+        .verification_time_unix_seconds
+        .unwrap_or(now_unix_seconds)
+        .max(1);
+    let (signer_validator, tsa_validator) =
+        if let Some(opts) = policy.to_gov_xml_options(eval_time) {
+            let signer = CertificateValidator::new(&opts)
+                .map_err(|e| format!("署名者証明書検証の初期化に失敗しました: {e}"))?;
+            let tsa = TimestampValidator::new(&opts).ok();
+            (Some(signer), tsa)
+        } else {
+            (None, None)
+        };
+    let validation = SignatureValidation {
+        signer: signer_validator.as_ref(),
+        tsa: tsa_validator.as_ref(),
+    };
+    let pool = policy.to_trust_list_pool(eval_time);
+    let doc_sha256 = sorane_trust::sha256_hex(bytes);
+
+    let mut owned_reports: Vec<(
+        Option<String>,
+        Option<String>,
+        &'static str,
+        sorane_trust::EidasValidationReport,
+    )> = Vec::new();
+
+    if bytes.starts_with(b"PK\x03\x04") && sorane_xml::is_asic_zip(bytes) {
+        let asic = sorane_xml::verify_asic_zip_with_trust_pool(bytes, validation, &pool, None)
+            .map_err(|e| format!("ASiC コンテナの電子署名検証に失敗しました: {e}"))?;
+        for src in &asic.sources {
+            for (idx, eidas) in src.eidas_reports.iter().enumerate() {
+                let sig = src.signatures.get(idx);
+                owned_reports.push((
+                    sig.and_then(|s| s.id.clone()),
+                    sig.and_then(|s| {
+                        s.embedded_certificates
+                            .iter()
+                            .find(|c| c.matching_key)
+                            .map(|c| c.sha256.clone())
+                    }),
+                    "ASiC-XAdES",
+                    eidas.clone(),
+                ));
+            }
+        }
+        for cms_src in &asic.cms_sources {
+            if let Some(eidas) = &cms_src.eidas {
+                owned_reports.push((
+                    Some(cms_src.name.clone()),
+                    cms_src.matching_certificate_sha256.clone(),
+                    "ASiC-CAdES",
+                    eidas.clone(),
+                ));
+            }
+        }
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        let zip = verify_egov_zip_with_policy(bytes, validation)
+            .map_err(|e| format!("e-Gov ZIP の電子署名検証に失敗しました: {e}"))?;
+        let cert_map: std::collections::HashMap<String, Vec<u8>> =
+            extract_embedded_xml_certificates(bytes)
+                .into_iter()
+                .map(|art| {
+                    let sha = sorane_trust::sha256_hex(&art.bytes);
+                    (sha, art.bytes)
+                })
+                .collect();
+        for src in &zip.sources {
+            for sig in &src.signatures {
+                let cert_sha = sig
+                    .embedded_certificates
+                    .iter()
+                    .find(|c| c.matching_key)
+                    .or_else(|| sig.embedded_certificates.first())
+                    .map(|c| c.sha256.clone());
+                let cert_der = cert_sha
+                    .as_deref()
+                    .and_then(|sha| cert_map.get(&sha.to_ascii_lowercase()))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let eidas = sorane_xml::evaluate_xml_signature_eidas(sig, cert_der, &pool, None);
+                owned_reports.push((sig.id.clone(), cert_sha, "XAdES", eidas));
+            }
+        }
+    } else {
+        let assessments =
+            sorane_xml::verify_xml_signatures_with_trust_pool(bytes, validation, &pool, None)
+                .map_err(|e| format!("XML の電子署名検証に失敗しました: {e}"))?;
+        for assessment in assessments {
+            let cert_sha = assessment
+                .verification
+                .embedded_certificates
+                .iter()
+                .find(|c| c.matching_key)
+                .or_else(|| assessment.verification.embedded_certificates.first())
+                .map(|c| c.sha256.clone());
+            owned_reports.push((
+                assessment.verification.id,
+                cert_sha,
+                "XAdES",
+                assessment.eidas,
+            ));
+        }
+    }
+
+    let entries: Vec<sorane_xml::EtsiSignatureReportEntry<'_>> = owned_reports
+        .iter()
+        .map(|(sig_id, cert_sha, fmt, eidas)| {
+            let mut entry = sorane_xml::EtsiSignatureReportEntry::new(eidas)
+                .with_document_sha256_hex(&doc_sha256)
+                .with_signature_format(fmt)
+                .with_validation_time_unix(eval_time);
+            if let Some(id) = sig_id.as_deref() {
+                entry = entry.with_signature_id(id);
+            }
+            if let Some(name) = document_name {
+                entry = entry.with_document_name(name);
+            }
+            if let Some(sha) = cert_sha.as_deref() {
+                entry = entry.with_signer_cert_sha256_hex(sha);
+            }
+            entry
+        })
+        .collect();
+
+    Ok(sorane_xml::render_etsi_validation_report_xml(&entries))
+}
+
+/// Evaluate whether a candidate signing certificate is eligible under `target` using
+/// `sorane_trust::preflight::check_signing_preflight` and this [`OfflineTrustPolicy`].
+pub fn check_certificate_signing_preflight(
+    cert_der: &[u8],
+    chain_certs_der: &[Vec<u8>],
+    target: SigningTargetProfile,
+    signing_time_unix: u64,
+    signature_algorithm: Option<&str>,
+    digest_algorithm: Option<&str>,
+    policy: Option<&OfflineTrustPolicy>,
+) -> Result<SigningPreflightReport, crate::Error> {
+    let pool_holder = policy.map(|p| p.to_trust_list_pool(signing_time_unix));
+    let crls: Vec<Vec<u8>> = policy
+        .map(|p| p.crls.iter().map(|c| c.der.clone()).collect())
+        .unwrap_or_default();
+    let ocsps: Vec<Vec<u8>> = policy
+        .map(|p| p.ocsp_responses.iter().map(|o| o.der.clone()).collect())
+        .unwrap_or_default();
+
+    let mut input = SigningPreflightInput::new(cert_der, target, signing_time_unix);
+    input.chain_certs_der = chain_certs_der;
+    input.signature_algorithm = signature_algorithm;
+    input.digest_algorithm = digest_algorithm;
+    input.trust_pool = pool_holder.as_ref();
+    input.crls_der = &crls;
+    input.ocsp_responses_der = &ocsps;
+    check_signing_preflight(&input).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Prepare a detached CAdES-B-B CMS signature (2-phase Sans-IO signing) via `sorane-trust` 0.2.1.
+pub fn prepare_detached_cades_cms(
+    content: &[u8],
+    signer_cert_der: &[u8],
+    chain_certs_der: &[Vec<u8>],
+    options: &CmsSignOptions,
+) -> Result<PreparedCmsSignature, crate::Error> {
+    prepare_detached_cms(content, signer_cert_der, chain_certs_der, options)
+        .map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Prepare a detached CAdES-B-B CMS signature across disjoint byte slices (e.g. PDF `/ByteRange`).
+pub fn prepare_detached_cades_cms_slices(
+    content_slices: &[&[u8]],
+    signer_cert_der: &[u8],
+    chain_certs_der: &[Vec<u8>],
+    options: &CmsSignOptions,
+) -> Result<PreparedCmsSignature, crate::Error> {
+    prepare_detached_cms_slices(content_slices, signer_cert_der, chain_certs_der, options)
+        .map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Upgrade an existing detached CMS / CAdES-B-B signature to CAdES-B-T / B-LT / B-LTA offline.
+/// Archive timestamp tokens (`archive-time-stamp-v3`) are supplied inside `ltv_attachments`.
+pub fn upgrade_detached_cms_to_lt_lta(
+    cms_der: &[u8],
+    signature_timestamp_token: Option<&[u8]>,
+    ltv_attachments: &CadesLtvAttachments,
+) -> Result<Vec<u8>, crate::Error> {
+    upgrade_cms_to_cades_lt_lta(cms_der, signature_timestamp_token, ltv_attachments)
+        .map_err(|e| crate::Error::new(e.to_string()))
 }
 
 /// Extract embedded `<X509Certificate>` DER artifacts from a standalone XML or e-Gov ZIP
@@ -780,6 +1197,67 @@ pub fn format_official_signature_report_text(
                 lines.push("この ZIP 内の構成 XML に電子署名はありません。".to_owned());
             }
         }
+        OfficialSignatureReport::AsicZip(asic) => {
+            let xml_sigs: usize = asic.sources.iter().map(|s| s.signatures.len()).sum();
+            let cms_sigs = asic.cms_sources.len();
+            let tst_cnt = asic.timestamp_sources.len();
+            lines.push(format!(
+                "ETSI ASiC コンテナ ({:?})：署名対象 {} 件 / 未カバー {} 件（XAdES {}件 / CAdES {}件 / タイムスタンプ {}件）",
+                asic.container_kind,
+                asic.covered_entries.len(),
+                asic.uncovered_entries.len(),
+                xml_sigs,
+                cms_sigs,
+                tst_cnt
+            ));
+            for manifest in &asic.manifests {
+                let matched = manifest
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e.digest, SignatureCheck::Match))
+                    .count();
+                lines.push(format!(
+                    "　マニフェスト {}：参照 {} 件中 {} 件が一致（署名保護: {}）",
+                    manifest.name,
+                    manifest.entries.len(),
+                    matched,
+                    if manifest.covered_by_signature { "あり" } else { "なし" }
+                ));
+            }
+            let mut global_idx = 0usize;
+            for src in &asic.sources {
+                for sig in &src.signatures {
+                    append_sig_lines(&mut lines, &src.name, global_idx, sig);
+                    global_idx += 1;
+                }
+            }
+            for cms_src in &asic.cms_sources {
+                let target = cms_src.target_entry.as_deref().unwrap_or("(未特定)");
+                let level = cms_src
+                    .cades_level
+                    .map(|l| format!(" / {:?}", l))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "CAdES 署名 {}（対象: {target}{level}）：{}",
+                    cms_src.name,
+                    format_check_ja(&cms_src.check)
+                ));
+                lines.push(format!(
+                    "　証明書パス検証：{}",
+                    format_trust_ja(cms_src.signer_trust, cms_src.certificate_path.as_ref())
+                ));
+                if let Some(ts) = &cms_src.timestamp {
+                    lines.push(format_timestamp_line(1, ts));
+                }
+            }
+            for tst_src in &asic.timestamp_sources {
+                lines.push(format!(
+                    "分離タイムスタンプ {}：{}",
+                    tst_src.name,
+                    format_check_ja(&tst_src.evidence.check)
+                ));
+            }
+        }
     }
 
     lines.push(String::new());
@@ -892,6 +1370,33 @@ pub fn append_official_signature_markdown(md: &mut String, report: &OfficialSign
                     escape_md_cell(&bind),
                     escape_md_cell(&ts_desc),
                     escape_md_cell(&ltv_desc)
+                );
+            }
+        }
+        OfficialSignatureReport::AsicZip(asic) => {
+            md.push_str("\n## ETSI ASiC コンテナ電子署名検証 (sorane-xml)\n\n");
+            md.push_str("| 項目 | 結果 |\n| --- | --- |\n");
+            let overall = if asic.integrity_matches() {
+                "**整合性一致**"
+            } else {
+                "**要確認 / 不一致あり**"
+            };
+            let _ = writeln!(md, "| コンテナ種別 | `{:?}` |", asic.container_kind);
+            let _ = writeln!(md, "| 署名整合性 | {overall} |");
+            let _ = writeln!(
+                md,
+                "| XAdES / CAdES / 分離TST | {} / {} / {} |",
+                asic.sources.iter().map(|s| s.signatures.len()).sum::<usize>(),
+                asic.cms_sources.len(),
+                asic.timestamp_sources.len()
+            );
+            let _ = writeln!(md, "| 署名対象エントリ数 | {} 件 |", asic.covered_entries.len());
+            for cms_src in &asic.cms_sources {
+                let _ = writeln!(
+                    md,
+                    "| `{}` (CAdES) | {} |",
+                    escape_md_cell(&cms_src.name),
+                    format_check_ja(&cms_src.check)
                 );
             }
         }
@@ -1022,5 +1527,125 @@ mod tests {
 
         let ivs = analyze_official_xml_ivs(xml).expect("ivs analysis");
         assert!(ivs.total_occurrences >= 1, "{ivs:?}");
+    }
+
+    #[test]
+    fn renders_etsi_validation_report_xml_and_loads_lote_pool() {
+        let signed_stub = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Root xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+  <Body>hello</Body>
+  <ds:Signature Id="SigEtsi">
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI=""><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAA</ds:DigestValue></ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>BBBB</ds:SignatureValue>
+  </ds:Signature>
+</Root>"#;
+        let mut policy = OfflineTrustPolicy::default();
+        policy.use_jp_public_anchors = true;
+        let pool = policy.to_trust_list_pool(1_766_361_600);
+        assert!(!pool.lists().is_empty());
+
+        let report_xml = render_official_etsi_validation_report_xml(
+            signed_stub,
+            &policy,
+            1_766_361_600,
+            Some("stub.xml"),
+        )
+        .expect("etsi report xml");
+        assert!(report_xml.contains("ValidationReport"), "{report_xml}");
+
+        let lote_json = br#"{
+          "LoTEVersion": "1",
+          "ListAndSchemeInformation": {
+            "LoTESequenceNumber": 1,
+            "SchemeTerritory": "EU",
+            "ListIssueDateTime": "2026-01-01T00:00:00Z",
+            "NextUpdate": "2027-01-01T00:00:00Z"
+          },
+          "TrustedEntitiesList": []
+        }"#;
+        let loaded = policy
+            .add_lote_json(lote_json, 1_766_361_600, Some("test.lote.json".to_owned()))
+            .expect("add lote json");
+        assert_eq!(loaded, 0);
+        assert_eq!(policy.verified_trust_lists.len(), 1);
+        assert!(policy.describe_ja().contains("トラストリスト 1件"));
+    }
+
+    #[test]
+    fn signing_preflight_runs_on_synthetic_certificate() {
+        let cert_der =
+            include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der");
+        let report = check_certificate_signing_preflight(
+            cert_der,
+            &[],
+            SigningTargetProfile::DocumentSigning,
+            1_766_361_600,
+            Some("RS256"),
+            Some("SHA-256"),
+            None,
+        )
+        .expect("preflight executes");
+        assert_eq!(report.target, SigningTargetProfile::DocumentSigning);
+        assert!(report.not_before_unix.is_some());
+        assert!(report.not_after_unix.is_some());
+    }
+
+    #[test]
+    fn detects_and_verifies_synthetic_asic_e_container() {
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        writer
+            .add(
+                "mimetype",
+                ibis_ooxml::zip::EntryMeta::new(),
+                b"application/vnd.etsi.asic-e+zip",
+            )
+            .unwrap();
+        writer
+            .add(
+                "payload.txt",
+                ibis_ooxml::zip::EntryMeta::new(),
+                b"hello asic",
+            )
+            .unwrap();
+        writer
+            .add(
+                "META-INF/signatures.xml",
+                ibis_ooxml::zip::EntryMeta::new(),
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<asic:XAdESSignatures xmlns:asic="http://uri.etsi.org/02918/v1.2.1#" xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+  <ds:Signature Id="AsicSig1">
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI="../payload.txt"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAA</ds:DigestValue></ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>BBBB</ds:SignatureValue>
+  </ds:Signature>
+</asic:XAdESSignatures>"#,
+            )
+            .unwrap();
+        let asic_bytes = writer.finish().unwrap();
+
+        assert!(has_xml_or_egov_signatures(&asic_bytes));
+        let policy = OfflineTrustPolicy::default();
+        let report = verify_official_document_signatures(&asic_bytes, &policy, 1_766_361_600)
+            .expect("asic verification executes");
+        assert!(matches!(report, OfficialSignatureReport::AsicZip(_)));
+        assert_eq!(report.signature_count(), 1);
+        let text = format_official_signature_report_text(&report, &policy);
+        assert!(text.contains("ETSI ASiC"), "{text}");
+
+        let etsi_xml = render_official_etsi_validation_report_xml(
+            &asic_bytes,
+            &policy,
+            1_766_361_600,
+            Some("test.asice"),
+        )
+        .expect("asic etsi report xml");
+        assert!(etsi_xml.contains("ValidationReport"), "{etsi_xml}");
     }
 }

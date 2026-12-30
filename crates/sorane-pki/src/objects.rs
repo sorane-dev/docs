@@ -236,6 +236,7 @@ pub(super) fn certificate(value: &Certificate, data: &[u8], source: &str) -> Obj
         tbs.extensions.as_ref(),
         crypto_profile::OID_CT_PRECERT_SCTS,
     );
+    append_trust_profile_details(&mut object, data, tbs.extensions.as_ref());
     mtc::append_mtc_details(&mut object, value);
     extensions(
         &mut object,
@@ -243,6 +244,138 @@ pub(super) fn certificate(value: &Certificate, data: &[u8], source: &str) -> Obj
         "Certificate extensions",
     );
     object
+}
+
+fn append_trust_profile_details(
+    object: &mut Object,
+    der: &[u8],
+    exts: Option<&Extensions>,
+) {
+    if let Some(qc) = sorane_trust::parse_qc_statements_from_der(der) {
+        let mut flags = Vec::new();
+        if qc.qc_compliance {
+            flags.push("QcCompliance".to_owned());
+        }
+        if qc.qc_sscd {
+            flags.push("QcQSCD/QcSSCD".to_owned());
+        }
+        for qtype in &qc.qc_types {
+            flags.push(format!("{qtype:?}"));
+        }
+        if !flags.is_empty() {
+            object.field("eIDAS QCStatements", flags.join(", "));
+        }
+        if let Some(years) = qc.qc_retention_period {
+            object.field("QC retention period (years)", years);
+        }
+        if let Some(limit) = &qc.qc_limit_value {
+            object.field(
+                "QC limit value",
+                format!("{} {}×10^{}", limit.currency, limit.amount, limit.exponent),
+            );
+        }
+        if !qc.qc_pds_locations.is_empty() {
+            let pds = qc
+                .qc_pds_locations
+                .iter()
+                .map(|p| format!("{} ({})", p.url, p.language))
+                .collect::<Vec<_>>()
+                .join(", ");
+            object.field("QC PDS locations", pds);
+        }
+    }
+
+    let sem_ids = sorane_trust::extract_subject_semantic_identifiers_from_der(der);
+    if !sem_ids.is_empty() {
+        let summary = sem_ids
+            .iter()
+            .map(|id| format!("{}: {}", id.attribute, id.raw))
+            .collect::<Vec<_>>()
+            .join(", ");
+        object.field("ETSI semantic identifier", summary);
+    }
+
+    if let Some(aia) = sorane_trust::parse_authority_access_from_der(der) {
+        if !aia.ocsp_urls.is_empty() {
+            object.field("AIA OCSP URLs", aia.ocsp_urls.join(", "));
+        }
+        if !aia.ca_issuers_urls.is_empty() {
+            object.field("AIA CA Issuers URLs", aia.ca_issuers_urls.join(", "));
+        }
+        if !aia.crl_distribution_points.is_empty() {
+            object.field("CDP CRL URLs", aia.crl_distribution_points.join(", "));
+        }
+    }
+
+    // Conditionally evaluate C2PA certificate profile only when C2PA EKU/policy OID is present.
+    let has_c2pa_marker = exts.into_iter().flatten().any(|ext| {
+        let oid = ext.extn_id.to_string();
+        if oid == sorane_trust::C2PA_OID_ASSURANCE_LEVEL_EXT {
+            return true;
+        }
+        if oid == "2.5.29.37"
+            && let Ok(eku) = ExtendedKeyUsage::from_der(ext.extn_value.as_bytes())
+        {
+            return eku
+                .0
+                .iter()
+                .any(|k| k.to_string() == sorane_trust::C2PA_OID_EKU_CLAIM_SIGNING);
+        }
+        if oid == "2.5.29.32"
+            && let Ok(policies) = CertificatePolicies::from_der(ext.extn_value.as_bytes())
+        {
+            return policies
+                .0
+                .iter()
+                .any(|p| p.policy_identifier.to_string() == sorane_trust::C2PA_OID_CERT_POLICY);
+        }
+        false
+    });
+    if has_c2pa_marker
+        && let Ok(report) =
+            sorane_trust::inspect_c2pa_cert_profile(der, sorane_trust::C2paCertRole::ClaimSigner)
+    {
+        object.field(
+            "C2PA certificate profile",
+            if report.compliant {
+                "Compliant (ClaimSigner)"
+            } else {
+                "Non-compliant (ClaimSigner)"
+            },
+        );
+        for f in report.findings {
+            object.warnings.push(format!("C2PA profile: {f}"));
+        }
+    }
+
+    // Conditionally evaluate EUDI Wallet profile when eIDAS/ETSI TS 119 412-6 markers appear.
+    let has_eudi_marker = exts.into_iter().flatten().any(|ext| {
+        ext.extn_id.to_string() == "2.5.29.32"
+            && CertificatePolicies::from_der(ext.extn_value.as_bytes()).is_ok_and(|policies| {
+                policies
+                    .0
+                    .iter()
+                    .any(|p| p.policy_identifier.to_string().starts_with("0.4.0.194126."))
+            })
+    });
+    if has_eudi_marker
+        && let Ok(report) = sorane_trust::inspect_eudi_wallet_cert_profile(
+            der,
+            sorane_trust::EudiCertRole::QeaaProvider,
+        )
+    {
+        object.field(
+            "EUDI Wallet profile (TS 119 412-6)",
+            if report.compliant {
+                "Compliant"
+            } else {
+                "Findings present"
+            },
+        );
+        for f in report.findings {
+            object.warnings.push(format!("EUDI profile: {f}"));
+        }
+    }
 }
 
 fn find_extension<'a>(values: Option<&'a Extensions>, oid: &str) -> Option<&'a Extension> {
