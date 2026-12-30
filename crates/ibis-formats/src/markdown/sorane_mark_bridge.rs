@@ -3499,8 +3499,17 @@ typesetting:
             "{v04_text}"
         );
 
-        // 5. sorane-xml 1.1: newly added public/institutional XML fences auto-discovered with registry labels
-        for lang in ["icba-xml", "nta-houjin", "myna-record", "sdmx-xml"] {
+        // 5. sorane-xml 1.1 / 1.3: newly added public/institutional XML fences auto-discovered with registry labels
+        for lang in [
+            "icba-xml",
+            "nta-houjin",
+            "myna-record",
+            "sdmx-xml",
+            "etsi-tsl",
+            "eforms-xml",
+            "cdisc-define",
+            "asic-xml",
+        ] {
             let spec = lookup_extension_fence_spec(lang)
                 .unwrap_or_else(|| panic!("expected extension_fence_specs() to auto-discover {lang}"));
             assert!(!spec.summary.trim().is_empty(), "empty summary for {lang}");

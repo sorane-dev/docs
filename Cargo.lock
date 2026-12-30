@@ -10408,6 +10408,7 @@ dependencies = [
  "sorane-format-kit",
  "sorane-mark",
  "sorane-pki",
+ "sorane-trust",
  "sorane-typeset",
  "sorane-vc",
  "sorane-xml",
@@ -19025,6 +19026,7 @@ dependencies = [
  "sha3 0.12.0",
  "slh-dsa",
  "sorane-format-kit",
+ "sorane-trust",
  "subtle",
  "tempfile",
  "x509-cert 0.2.5",
@@ -19061,9 +19063,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-trust"
-version = "0.1.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1766a62d0cfa5001ac44585dbd5c2d44b3ee6355fa240e7f5ddb369ddce1358a"
+checksum = "fad56ae902f8976de5a6806af34cfe8821736c09cbc62c410da2321e8081c52f"
 dependencies = [
  "certval",
  "cms 0.3.0-rc.2",
@@ -19079,9 +19081,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-typeset"
-version = "1.2.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5ee766bd6c803766271c9eb76f22bcb16b0a05182728e9e28703d4b247ee31b"
+checksum = "857a2a402ddf7672708d5b434090eac250ff3a47d5da4b9830126da88d3c4b4e"
 dependencies = [
  "base64 0.23.1",
  "cssparser 0.38.0",
@@ -19090,6 +19092,7 @@ dependencies = [
  "krilla",
  "krilla-svg",
  "markup5ever 0.40.0",
+ "miniz_oxide 0.9.1",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -19132,9 +19135,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-xml"
-version = "1.2.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56c929deb54d7e82292e607f11025b1745c3f8b0d00832594fa3409b2853722"
+checksum = "0ba0e2694c2a568b56df0664478d07ef017a51865cba3368c285faf5a66ca2d2"
 dependencies = [
  "base64 0.23.1",
  "bergshamra-c14n",
