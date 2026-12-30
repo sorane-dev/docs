@@ -1554,7 +1554,122 @@ pub(crate) fn tools() -> Vec<Tool> {
             },
             run: build_etax_xtx_tool,
         },
+        Tool {
+            name: "app_get_signing_preflight",
+            description: "Check whether an X.509 signing certificate (DER/PEM) and optional chain/algorithm satisfy DocumentSigning, eIDAS QES/QESeal, C2PA, or CAWG pre-flight eligibility via sorane-trust 0.2.1 before invoking a signing key or smart card.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable X.509 certificate path (.cer, .crt, .der, or .pem).")),
+                        ("chain_paths", json!({ "type": "array", "items": { "type": "string" }, "description": "Optional intermediate CA certificate paths." })),
+                        ("target_profile", json!({ "enum": ["document", "eidas-qes", "eidas-qeseal", "c2pa", "cawg"], "description": "Target signing profile (default: document)." })),
+                        ("signature_algorithm", string("Optional planned signature algorithm (e.g. 'RS256', 'ES256', 'PS256').")),
+                        ("digest_algorithm", string("Optional planned digest algorithm (e.g. 'SHA-256', 'SHA-384').")),
+                        ("use_jp_public_anchors", boolean("Evaluate chain qualification against bundled GPKI/LGPKI anchors (default: false).")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: check_signing_preflight_tool,
+        },
     ]
+}
+
+fn check_signing_preflight_tool(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    use ibis_formats::xml_signature::{
+        CertificatePreflightTarget, OfflineTrustPolicy, check_certificate_signing_preflight,
+    };
+
+    let cert_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["cer", "crt", "der", "pem"],
+        true,
+    )?;
+    let cert_bytes =
+        fs::read(&cert_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cert_path.display())))?;
+    let cert_name = cert_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("signer.cer");
+    let cert_der = match ibis_formats::gov_trust_anchors::parse_trust_material_file(cert_name, &cert_bytes)
+        .map_err(ToolError::invalid)?
+    {
+        ibis_formats::gov_trust_anchors::ParsedTrustMaterial::Certificates(mut certs)
+            if !certs.is_empty() =>
+        {
+            certs.remove(0)
+        }
+        _ => {
+            return Err(ToolError::invalid(
+                "path must contain an X.509 certificate (DER or PEM)",
+            ));
+        }
+    };
+
+    let mut chain_ders = Vec::new();
+    if let Some(arr) = args.get("chain_paths").and_then(Value::as_array) {
+        for item in arr {
+            let p = item
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("chain_paths entries must be strings"))?;
+            let real = paths::resolve(&service.allow_dirs, p, &["cer", "crt", "der", "pem"], true)?;
+            let data =
+                fs::read(&real).map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
+            let name = real
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("chain.cer");
+            if let ibis_formats::gov_trust_anchors::ParsedTrustMaterial::Certificates(certs) =
+                ibis_formats::gov_trust_anchors::parse_trust_material_file(name, &data)
+                    .map_err(ToolError::invalid)?
+            {
+                chain_ders.extend(certs);
+            }
+        }
+    }
+
+    let target = match args.opt_str("target_profile")?.unwrap_or("document") {
+        "document" | "document-signing" => CertificatePreflightTarget::DocumentSigning,
+        "eidas-qes" | "qes" => CertificatePreflightTarget::EidasQualifiedSignature,
+        "eidas-qeseal" | "qeseal" => CertificatePreflightTarget::EidasQualifiedSeal,
+        "c2pa" | "c2pa-claim" => CertificatePreflightTarget::C2paClaimSigning,
+        "cawg" | "cawg-identity" => CertificatePreflightTarget::CawgIdentitySigning,
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported target_profile '{other}' (expected document, eidas-qes, eidas-qeseal, c2pa, or cawg)"
+            )));
+        }
+    };
+
+    let now_secs = crate::clock::unix_seconds().max(1) as u64;
+    let policy = args
+        .get("use_jp_public_anchors")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        .then(|| {
+            let mut p = OfflineTrustPolicy::default();
+            p.use_jp_public_anchors = true;
+            p
+        });
+
+    let report = check_certificate_signing_preflight(
+        &cert_der,
+        &chain_ders,
+        target,
+        now_secs,
+        args.opt_str("signature_algorithm")?,
+        args.opt_str("digest_algorithm")?,
+        policy.as_ref(),
+    )
+    .map_err(|e| ToolError::invalid(format!("signing preflight failed: {e}")))?;
+
+    serde_json::to_value(report).map_err(|e| ToolError::new("internal", e.to_string()))
 }
 
 #[cfg(test)]
@@ -2558,5 +2673,32 @@ tags:
             .unwrap();
         assert_eq!(over_limit["all_passed"], false);
         assert_eq!(over_limit["checklist"][2]["passed"], false);
+    }
+
+    #[test]
+    fn signing_preflight_mcp_tool_evaluates_synthetic_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert_path = dir.path().join("signer.cer");
+        std::fs::write(
+            &cert_path,
+            include_bytes!("../../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der"),
+        )
+        .unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let res = svc
+            .call(
+                "app_get_signing_preflight",
+                &json!({
+                    "path": cert_path.to_string_lossy(),
+                    "target_profile": "document",
+                    "signature_algorithm": "RS256",
+                    "digest_algorithm": "SHA-256",
+                }),
+            )
+            .expect("app_get_signing_preflight succeeds");
+        assert_eq!(res["target"], "document-signing");
+        assert!(res["not_before_unix"].is_u64());
+        assert!(res["not_after_unix"].is_u64());
     }
 }

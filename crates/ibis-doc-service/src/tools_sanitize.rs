@@ -177,7 +177,7 @@ fn xml_security_audit(service: &mut Service, args: &Value) -> Result<Value, Tool
     let path = paths::resolve(
         &service.allow_dirs,
         args.str_arg("path")?,
-        &["xml", "xtx", "svg", "zip"],
+        &["xml", "xtx", "svg", "zip", "asice", "asics"],
         true,
     )?;
     let bytes = read_embedded_source(&path)?;
@@ -208,7 +208,6 @@ fn xml_security_audit(service: &mut Service, args: &Value) -> Result<Value, Tool
         .get("include_ltv_request")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        && !is_zip
     {
         let ltv = ibis_formats::xml_signature::build_official_ltv_upgrade_request(&bytes)
             .map_err(|e| ToolError::invalid(format!("LTV upgrade request failed: {e}")))?;
@@ -278,6 +277,134 @@ fn export_disarmed_xml(service: &mut Service, args: &Value) -> Result<Value, Too
     Ok(res)
 }
 
+fn verify_official_signature_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["xml", "xtx", "zip", "asice", "asics"],
+        true,
+    )?;
+    let bytes = read_embedded_source(&path)?;
+    let mut policy = ibis_formats::xml_signature::OfflineTrustPolicy::default();
+    policy.use_jp_public_anchors = args
+        .get("use_jp_public_anchors")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let now_secs = crate::clock::unix_seconds().max(1) as u64;
+
+    if let Some(arr) = args.get("trust_anchor_paths").and_then(Value::as_array) {
+        for item in arr {
+            let p = item
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("trust_anchor_paths entries must be strings"))?;
+            let real = paths::resolve(
+                &service.allow_dirs,
+                p,
+                &["cer", "crt", "der", "pem", "crl", "ocsp", "ors"],
+                true,
+            )?;
+            let data = fs::read(&real)
+                .map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
+            let name = real
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("trust.der");
+            policy.add_file(name, &data).map_err(ToolError::invalid)?;
+        }
+    }
+
+    let lotl_anchors = policy.effective_trust_anchors();
+    if let Some(lotl_raw) = args.opt_str("lotl_path")? {
+        let lotl_real = paths::resolve(&service.allow_dirs, lotl_raw, &["xml"], true)?;
+        let lotl_bytes = fs::read(&lotl_real)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", lotl_real.display())))?;
+        if let Some(tsl_arr) = args.get("tsl_paths").and_then(Value::as_array) {
+            for item in tsl_arr {
+                let p = item
+                    .as_str()
+                    .ok_or_else(|| ToolError::invalid("tsl_paths entries must be strings"))?;
+                let tsl_real = paths::resolve(&service.allow_dirs, p, &["xml"], true)?;
+                let tsl_bytes = fs::read(&tsl_real)
+                    .map_err(|e| ToolError::invalid(format!("{}: {e}", tsl_real.display())))?;
+                policy
+                    .add_verified_lotl_and_tsl(&lotl_bytes, &tsl_bytes, &lotl_anchors, None, now_secs)
+                    .map_err(ToolError::invalid)?;
+            }
+        } else {
+            policy
+                .add_verified_tsl_xml(&lotl_bytes, &lotl_anchors, now_secs)
+                .map_err(ToolError::invalid)?;
+        }
+    } else if let Some(tsl_arr) = args.get("tsl_paths").and_then(Value::as_array) {
+        for item in tsl_arr {
+            let p = item
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("tsl_paths entries must be strings"))?;
+            let tsl_real = paths::resolve(&service.allow_dirs, p, &["xml"], true)?;
+            let tsl_bytes = fs::read(&tsl_real)
+                .map_err(|e| ToolError::invalid(format!("{}: {e}", tsl_real.display())))?;
+            policy
+                .add_verified_tsl_xml(&tsl_bytes, &lotl_anchors, now_secs)
+                .map_err(ToolError::invalid)?;
+        }
+    }
+
+    if let Some(lote_arr) = args.get("lote_paths").and_then(Value::as_array) {
+        for item in lote_arr {
+            let p = item
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("lote_paths entries must be strings"))?;
+            let lote_real = paths::resolve(&service.allow_dirs, p, &["json", "lote"], true)?;
+            let lote_bytes = fs::read(&lote_real)
+                .map_err(|e| ToolError::invalid(format!("{}: {e}", lote_real.display())))?;
+            policy
+                .add_lote_json(
+                    &lote_bytes,
+                    now_secs,
+                    Some(lote_real.display().to_string()),
+                )
+                .map_err(ToolError::invalid)?;
+        }
+    }
+
+    let report = ibis_formats::xml_signature::verify_official_document_signatures(
+        &bytes, &policy, now_secs,
+    )
+    .map_err(ToolError::invalid)?;
+    let kind = match &report {
+        ibis_formats::xml_signature::OfficialSignatureReport::StandaloneXml { .. } => {
+            "standalone_xml"
+        }
+        ibis_formats::xml_signature::OfficialSignatureReport::EgovZip(_) => "egov_zip",
+        ibis_formats::xml_signature::OfficialSignatureReport::AsicZip(_) => "asic_zip",
+    };
+    let summary_text =
+        ibis_formats::xml_signature::format_official_signature_report_text(&report, &policy);
+    let mut out = json!({
+        "path": path.display().to_string(),
+        "kind": kind,
+        "signature_count": report.signature_count(),
+        "timestamp_count": report.timestamp_count(),
+        "all_integrity_match": report.all_integrity_match(),
+        "any_mismatch": report.any_mismatch(),
+        "trust_policy": policy.describe_ja(),
+        "summary": summary_text,
+    });
+    if args
+        .get("include_etsi_report_xml")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let doc_name = path.file_name().and_then(|n| n.to_str());
+        let xml = ibis_formats::xml_signature::render_official_etsi_validation_report_xml(
+            &bytes, &policy, now_secs, doc_name,
+        )
+        .map_err(ToolError::invalid)?;
+        out["etsi_validation_report_xml"] = Value::String(xml);
+    }
+    Ok(out)
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -341,15 +468,15 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_get_xml_security_audit",
-            description: "Run static XXE, XInclude, XSLT, encoding, ZIP-bomb, and XSW security auditing on XML, XTX, SVG, or ZIP files via sorane-xml 1.1, with optional IVS analysis and LTV upgrade request output.",
+            description: "Run static XXE, XInclude, XSLT, encoding, ZIP-bomb, and XSW security auditing on XML, XTX, SVG, or ZIP/ASiC files via sorane-xml 1.3, with optional IVS analysis and LTV upgrade request output.",
             access: Access::Read,
             returns_content: true,
             schema: &|| {
                 object(
                     &[
-                        ("path", string("Readable .xml, .xtx, .svg, or .zip file path.")),
+                        ("path", string("Readable .xml, .xtx, .svg, .zip, .asice, or .asics file path.")),
                         ("include_ivs", boolean("Include Ideographic Variation Sequence (IVS) analysis for XML/SVG inputs (default: false).")),
-                        ("include_ltv_request", boolean("Include offline LTV upgrade request manifest for XML inputs (default: false).")),
+                        ("include_ltv_request", boolean("Include offline LTV upgrade request manifest for XML, ZIP/ASiC, or signed PDF inputs (default: false).")),
                     ],
                     &["path"],
                 )
@@ -373,6 +500,27 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_disarmed_xml,
+        },
+        Tool {
+            name: "app_get_official_signature_verification",
+            description: "Verify XMLDSig/XAdES, e-Gov ZIP, or ETSI ASiC-E/S (.asice/.asics) signatures offline via sorane-xml 1.3 and sorane-trust 0.2.1, supporting GPKI/LGPKI anchors, custom certs/CRL/OCSP, verified TSL/LOTL, JSON LoTE, and optional ETSI TS 119 102-2 <ValidationReport> XML output.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .xml, .xtx, .zip, .asice, or .asics file path.")),
+                        ("use_jp_public_anchors", boolean("Include bundled Japanese public-document CA roots (GPKI/LGPKI, default: true).")),
+                        ("trust_anchor_paths", json!({"type": "array", "items": {"type": "string"}, "description": "Optional local CA certificate, CRL, or OCSP response paths."})),
+                        ("lotl_path", string("Optional ETSI LOTL XML path for 2-stage LOTL->TSL verification.")),
+                        ("tsl_paths", json!({"type": "array", "items": {"type": "string"}, "description": "Optional ETSI Trusted List XML paths."})),
+                        ("lote_paths", json!({"type": "array", "items": {"type": "string"}, "description": "Optional ETSI TS 119 602 JSON LoTE paths."})),
+                        ("include_etsi_report_xml", boolean("Include normative ETSI TS 119 102-2 <ValidationReport> XML in output (default: false).")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: verify_official_signature_tool,
         },
     ]
 }
@@ -618,6 +766,42 @@ mod tests {
         assert!(!disarmed_text.contains("<script"));
         assert!(!disarmed_text.contains("onclick"));
         assert!(disarmed_text.contains("<rect"));
+
+        // Verify app_get_official_signature_verification with ETSI TS 119 102-2 XML report
+        let signed_path = dir.path().join("signed-stub.xml");
+        fs::write(
+            &signed_path,
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Root xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+  <Body>hello</Body>
+  <ds:Signature Id="SigMcp">
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI=""><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAA</ds:DigestValue></ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>BBBB</ds:SignatureValue>
+  </ds:Signature>
+</Root>"#,
+        )
+        .unwrap();
+        let verify_res = svc
+            .call(
+                "app_get_official_signature_verification",
+                &json!({
+                    "path": signed_path,
+                    "include_etsi_report_xml": true,
+                }),
+            )
+            .expect("verify official signature");
+        assert_eq!(verify_res["kind"], "standalone_xml");
+        assert_eq!(verify_res["signature_count"], 1);
+        assert!(
+            verify_res["etsi_validation_report_xml"]
+                .as_str()
+                .unwrap()
+                .contains("ValidationReport")
+        );
     }
 }
 

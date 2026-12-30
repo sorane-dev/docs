@@ -29,6 +29,7 @@ sha2 = { version = "0.10", features = ["oid"] }
 sha3 = { version = "0.12", default-features = false }
 slh-dsa = { version = "0.2", default-features = false }
 sorane-format-kit.workspace = true
+sorane-trust = { version = "0.2.1", default-features = false, features = ["jp-trust-anchors", "verification", "signing"] }
 subtle = "2"
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 x509-ocsp = { version = "0.2.1", default-features = false }

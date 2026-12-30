@@ -1497,7 +1497,12 @@ impl SoraneWorkspace {
 
                             if let Some(report) = &view.pki {
                                 for (object_index, object) in report.objects.iter().enumerate() {
-                                    if matches!(object.kind, ibis_formats::pki::Kind::TrustedList | ibis_formats::pki::Kind::AdobeTrustList) {
+                                    if matches!(
+                                        object.kind,
+                                        ibis_formats::pki::Kind::TrustedList
+                                            | ibis_formats::pki::Kind::AdobeTrustList
+                                            | ibis_formats::pki::Kind::LoteTrustList
+                                    ) {
                                         content = content.child(div().text_size(px(10.)).child(
                                             ibis_office_shell::i18n::text("structured-preview.trust-search"),
                                         ));

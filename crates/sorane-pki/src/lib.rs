@@ -50,6 +50,10 @@ pub const EXTENSIONS: &[&str] = &[
     "pgp",
     "gpg",
     "sig",
+    "jades",
+    "jws",
+    "jose",
+    "lote",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -79,6 +83,8 @@ pub enum Kind {
     OpenPgpPublicKey,
     OpenPgpSignature,
     OpenPgpMessage,
+    JadesSignature,
+    LoteTrustList,
     Asn1,
 }
 
@@ -106,6 +112,8 @@ impl Kind {
             Self::OpenPgpPublicKey => "OpenPGP public key",
             Self::OpenPgpSignature => "OpenPGP signature",
             Self::OpenPgpMessage => "OpenPGP encrypted message",
+            Self::JadesSignature => "Compact JAdES signature",
+            Self::LoteTrustList => "ETSI LoTE trust list (JSON)",
             Self::Asn1 => "ASN.1 (BER / DER)",
         }
     }
@@ -133,6 +141,8 @@ impl Kind {
             Self::OpenPgpPublicKey => &["asc", "pgp", "gpg"],
             Self::OpenPgpSignature => &["asc", "sig", "pgp"],
             Self::OpenPgpMessage => &["gpg", "pgp", "asc"],
+            Self::JadesSignature => &["jades", "jws", "jose"],
+            Self::LoteTrustList => &["lote", "json"],
             Self::Asn1 => &[],
         }
     }
@@ -237,6 +247,17 @@ pub fn inspect_trust_list(
     if is_adobe_package(data, filename) {
         return inspect_adobe_attachment(data, query, start).map(Some);
     }
+    let trimmed = trim_ascii(data);
+    if lote_candidate(trimmed) {
+        return inspect_lote(trimmed, query, start).map(|opt| {
+            opt.map(|object| Inspection {
+                byte_size: data.len(),
+                file_offsets: false,
+                warnings: Vec::new(),
+                objects: vec![object],
+            })
+        });
+    }
     if !looks_like_trust_list(data) {
         return Ok(None);
     }
@@ -251,7 +272,8 @@ pub fn inspect_trust_list(
 }
 
 pub fn looks_like_trust_list(data: &[u8]) -> bool {
-    trusted_list::candidate(trim_ascii(data))
+    let trimmed = trim_ascii(data);
+    trusted_list::candidate(trimmed) || lote_candidate(trimmed)
 }
 
 pub fn is_trust_list_file(data: &[u8], filename: Option<&str>) -> bool {
@@ -300,15 +322,17 @@ pub fn inspect_page(
     let hinted = recognizes_extension(extension);
     let trimmed = trim_ascii(data);
     let xml = trusted_list::candidate(trimmed);
+    let lote = !xml && lote_candidate(trimmed);
+    let jades = !xml && !lote && jades_candidate(trimmed, extension);
     let pgp_or_sshsig = openpgp_or_sshsig_candidate(trimmed, extension);
     let pem = !pgp_or_sshsig && pem_label(trimmed).is_some();
     let att = attestation::candidate(trimmed);
     let key_doc = keys::candidate(trimmed);
-    if !(xml || pgp_or_sshsig || pem || att || key_doc || hinted || data.first() == Some(&0x30)) {
+    if !(xml || lote || jades || pgp_or_sshsig || pem || att || key_doc || hinted || data.first() == Some(&0x30)) {
         return Ok(None);
     }
     if data.len() > MAX_INPUT_BYTES {
-        return if hinted || xml || pgp_or_sshsig || pem || att || key_doc {
+        return if hinted || xml || lote || jades || pgp_or_sshsig || pem || att || key_doc {
             Err("PKI inspection accepts files up to 32 MiB".into())
         } else {
             Ok(None)
@@ -323,6 +347,16 @@ pub fn inspect_page(
     let serial = serial.as_deref();
     let objects = if xml {
         let Some(object) = trusted_list::inspect(data, "", 0)? else {
+            return Ok(None);
+        };
+        vec![object]
+    } else if lote {
+        let Some(object) = inspect_lote(trimmed, "", 0)? else {
+            return Ok(None);
+        };
+        vec![object]
+    } else if jades {
+        let Some(object) = inspect_jades(trimmed)? else {
             return Ok(None);
         };
         vec![object]
@@ -370,10 +404,207 @@ pub fn inspect_page(
     };
     Ok(Some(Inspection {
         byte_size: data.len(),
-        file_offsets: !xml && !pgp_or_sshsig && !pem && !att && !key_doc,
+        file_offsets: !(xml || lote || jades || pgp_or_sshsig || pem || att || key_doc),
         warnings: Vec::new(),
         objects,
     }))
+}
+
+fn lote_candidate(trimmed: &[u8]) -> bool {
+    if !trimmed.starts_with(b"{") || trimmed.len() > sorane_trust::MAX_LOTE_JSON_BYTES {
+        return false;
+    }
+    let head = &trimmed[..trimmed.len().min(4096)];
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    text.contains("\"ListAndSchemeInformation\"")
+        || text.contains("\"LoTEVersion\"")
+        || (text.contains("\"SchemeInformation\"") && text.contains("\"TrustedEntitiesList\""))
+}
+
+fn inspect_lote(data: &[u8], query: &str, start: usize) -> Result<Option<Object>, String> {
+    let snapshot = match sorane_trust::parse_lote_json(data) {
+        Ok(s) => s,
+        Err(_) => return Ok(None),
+    };
+    let mut obj = Object::new(
+        Kind::LoteTrustList,
+        "ETSI TS 119 602 JSON LoTE",
+        data.len(),
+    );
+    if let Some(v) = snapshot.tsl_version.as_deref() {
+        obj.field("LoTE version", v);
+    }
+    if let Some(t) = snapshot.tsl_type.as_deref() {
+        obj.field("List type", t);
+    }
+    if let Some(op) = snapshot.scheme_operator.as_deref() {
+        obj.field("Scheme operator", op);
+    }
+    if let Some(ter) = snapshot.territory.as_deref() {
+        obj.field("Territory", ter);
+    }
+    if let Some(seq) = snapshot.sequence_number {
+        obj.field("Sequence number", seq);
+    }
+    if let Some(issue) = snapshot.issue_date.as_deref() {
+        obj.field("List issue date", issue);
+    }
+    if let Some(next) = snapshot.next_update.as_deref() {
+        obj.field("Next update", next);
+    }
+
+    let q = query.trim().to_ascii_lowercase();
+    if !snapshot.pointers.is_empty() {
+        let filtered: Vec<_> = snapshot
+            .pointers
+            .iter()
+            .filter(|p| {
+                q.is_empty()
+                    || p.tsl_location.to_ascii_lowercase().contains(&q)
+                    || p.territory
+                        .as_deref()
+                        .is_some_and(|t| t.to_ascii_lowercase().contains(&q))
+            })
+            .collect();
+        let tbl = obj.table(
+            "Pointers to other trusted lists",
+            &["Location", "Territory", "Type"],
+            filtered.len(),
+        );
+        tbl.start = start.min(filtered.len());
+        for p in filtered.iter().skip(tbl.start).take(MAX_ROWS) {
+            tbl.rows.push(vec![
+                short(&p.tsl_location),
+                short(p.territory.as_deref().unwrap_or("")),
+                short(p.tsl_type.as_deref().unwrap_or("")),
+            ]);
+        }
+    }
+
+    let filtered_services: Vec<_> = snapshot
+        .services
+        .iter()
+        .filter(|s| {
+            q.is_empty()
+                || s.tsp_name.to_ascii_lowercase().contains(&q)
+                || s.service_name.to_ascii_lowercase().contains(&q)
+                || s.service_type_uri.to_ascii_lowercase().contains(&q)
+                || s.status_uri.to_ascii_lowercase().contains(&q)
+                || s.cert_summaries.iter().any(|c| {
+                    c.subject
+                        .as_deref()
+                        .is_some_and(|v| v.to_ascii_lowercase().contains(&q))
+                        || c.subject_cn
+                            .as_deref()
+                            .is_some_and(|v| v.to_ascii_lowercase().contains(&q))
+                        || c.subject_org
+                            .as_deref()
+                            .is_some_and(|v| v.to_ascii_lowercase().contains(&q))
+                        || c.serial_number
+                            .as_deref()
+                            .is_some_and(|v| v.to_ascii_lowercase().contains(&q))
+                })
+        })
+        .collect();
+    let tbl = obj.table(
+        "Trust services",
+        &["Provider", "Service", "Type", "Status", "Status since"],
+        filtered_services.len(),
+    );
+    tbl.start = start.min(filtered_services.len());
+    for s in filtered_services.iter().skip(tbl.start).take(MAX_ROWS) {
+        tbl.rows.push(vec![
+            short(&s.tsp_name),
+            short(&s.service_name),
+            short(&s.service_type_uri),
+            short(&s.status_uri),
+            short(s.status_starting_time.as_deref().unwrap_or("")),
+        ]);
+    }
+    Ok(Some(obj))
+}
+
+fn jades_candidate(trimmed: &[u8], extension: &str) -> bool {
+    if trimmed.is_empty() || trimmed.len() > sorane_trust::MAX_JADES_BYTES {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(trimmed) else {
+        return false;
+    };
+    let s = text.trim();
+    if s.split('.').count() != 3 {
+        return false;
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'='))
+    {
+        return false;
+    }
+    if matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "jades" | "jws" | "jose"
+    ) {
+        return true;
+    }
+    // Without an explicit extension hint, require JAdES-specific header claims to avoid matching random JWTs.
+    sorane_trust::parse_compact_jades(s).is_ok_and(|parsed| {
+        parsed.header.sig_t.is_some()
+            || parsed.header.sig_pid.is_some()
+            || parsed.header.typ.as_deref().is_some_and(|t| {
+                t.eq_ignore_ascii_case("jades") || t.eq_ignore_ascii_case("jose")
+            })
+            || !parsed.header.x5c.is_empty()
+    })
+}
+
+fn inspect_jades(data: &[u8]) -> Result<Option<Object>, String> {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return Ok(None);
+    };
+    let parsed = match sorane_trust::parse_compact_jades(text.trim()) {
+        Ok(p) => p,
+        Err(_) => return Ok(None),
+    };
+    let mut obj = Object::new(
+        Kind::JadesSignature,
+        "Compact JAdES / JWS (ETSI TS 119 182-1)",
+        data.len(),
+    );
+    obj.field("Algorithm (alg)", &parsed.header.alg);
+    if let Some(typ) = parsed.header.typ.as_deref() {
+        obj.field("Type (typ)", typ);
+    }
+    if let Some(cty) = parsed.header.cty.as_deref() {
+        obj.field("Content type (cty)", cty);
+    }
+    if let Some(kid) = parsed.header.kid.as_deref() {
+        obj.field("Key ID (kid)", kid);
+    }
+    if let Some(thumb) = parsed.header.x5t_s256.as_deref() {
+        obj.field("Cert thumbprint (x5t#S256)", thumb);
+    }
+    if let Some(sig_t) = parsed.header.sig_t.as_deref() {
+        obj.field("Signing time (sigT)", sig_t);
+    }
+    obj.field("Payload size (bytes)", parsed.payload.len());
+    obj.field("Signature size (bytes)", parsed.signature.len());
+    obj.field("x5c certificate count", parsed.header.x5c.len());
+
+    for (idx, b64) in parsed.header.x5c.iter().take(8).enumerate() {
+        if let Ok(der) = STANDARD.decode(b64.as_bytes())
+            && let Ok(cert) = <x509_cert::Certificate as der::Decode>::from_der(&der)
+        {
+            obj.embedded.push(objects::certificate(
+                &cert,
+                &der,
+                &format!("JAdES x5c[{idx}]"),
+            ));
+        }
+    }
+    Ok(Some(obj))
 }
 
 fn openpgp_or_sshsig_candidate(trimmed: &[u8], extension: &str) -> bool {
@@ -908,3 +1139,67 @@ pub mod openpgp_certificate;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod openpgp_envelope;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspects_compact_jades_token() {
+        let header = sorane_trust::encode_base64url(
+            br#"{"alg":"ES256","typ":"JAdES","sigT":"2026-12-29T00:00:00Z","kid":"k1"}"#,
+        );
+        let payload = sorane_trust::encode_base64url(br#"{"msg":"hello"}"#);
+        let sig = sorane_trust::encode_base64url(&[0u8; 64]);
+        let token = format!("{header}.{payload}.{sig}");
+
+        let report = inspect(token.as_bytes(), Some("doc.jades"), None)
+            .expect("inspect jades")
+            .expect("some jades report");
+        let obj = &report.objects[0];
+        assert_eq!(obj.kind, Kind::JadesSignature);
+        assert!(obj.fields.iter().any(|(k, v)| k == "Algorithm (alg)" && v == "ES256"));
+        assert!(obj.fields.iter().any(|(k, v)| k == "Key ID (kid)" && v == "k1"));
+        assert!(obj.fields.iter().any(|(k, _)| k == "Signing time (sigT)"));
+    }
+
+    #[test]
+    fn inspects_json_lote_trust_list() {
+        let lote = br#"{
+          "LoTEVersion": "1",
+          "ListAndSchemeInformation": {
+            "LoTESequenceNumber": 7,
+            "SchemeTerritory": "EU",
+            "SchemeOperatorName": [{"lang": "en", "value": "EU Commission"}],
+            "ListIssueDateTime": "2026-01-01T00:00:00Z",
+            "NextUpdate": "2027-01-01T00:00:00Z"
+          },
+          "TrustedEntitiesList": []
+        }"#;
+
+        assert!(looks_like_trust_list(lote));
+        let tl_report = inspect_trust_list(lote, Some("eu.lote.json"), "", 1)
+            .expect("inspect_trust_list lote")
+            .expect("some lote report");
+        assert_eq!(tl_report.objects[0].kind, Kind::LoteTrustList);
+
+        let report = inspect(lote, Some("eu.lote.json"), None)
+            .expect("inspect lote")
+            .expect("some lote report");
+        let obj = &report.objects[0];
+        assert_eq!(obj.kind, Kind::LoteTrustList);
+        assert!(obj.fields.iter().any(|(k, v)| k == "Territory" && v == "EU"));
+        assert!(obj.fields.iter().any(|(k, v)| k == "Sequence number" && v == "7"));
+        assert!(obj.tables.iter().any(|t| t.title == "Trust services"));
+    }
+
+    #[test]
+    fn inspects_synthetic_certificate_with_trust_enrichment() {
+        let cert_der =
+            include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der");
+        let report = inspect(cert_der, Some("signer.cer"), None)
+            .expect("inspect cert")
+            .expect("some cert report");
+        assert_eq!(report.objects[0].kind, Kind::Certificate);
+    }
+}
