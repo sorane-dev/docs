@@ -1144,10 +1144,38 @@ fn written(value: &str, old: &str) -> String {
     quote_yaml_if_needed(&value)
 }
 
+
+/// True when two length() strings are the same margin once rounded to twips.
+fn same_margin_twips(before: &str, after: &str) -> bool {
+    fn twips(value: &str) -> Option<i64> {
+        let mm = value.strip_suffix("mm")?.trim().parse::<f64>().ok()?;
+        Some((mm * EMU_PER_MM as f64 / 635.0).round() as i64)
+    }
+    matches!((twips(before), twips(after)), (Some(a), Some(b)) if a == b)
+}
+
 /// The front matter `raw` (without its rules, each line ended) with the properties of `doc` where they are not what `raw` says. `read`: the document `raw` gives.
 pub(super) fn updated(raw: &str, read: &FlowDocument, doc: &FlowDocument, form: bool) -> String {
     let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
-    let changed = |f: &&Field| (f.value)(read) != (f.value)(doc);
+    let changed = |f: &&Field| {
+        let before = (f.value)(read);
+        let after = (f.value)(doc);
+        if before == after {
+            return false;
+        }
+        // DOCX stores margins in twips. 18 mm and 22 mm come back as 17.99 mm and
+        // 21.9957 mm, which length() prints as 17.99mm and 22mm. Those are the same
+        // margin, not an edit. A DADS template omits its default bottom margin on the
+        // first export, then writes the other sides; the next export sees those sides
+        // as explicit, no longer applies the template bottom, and adds margin_bottom.
+        if f.keys[0].starts_with("margin_")
+            && let (Some(before), Some(after)) = (before.as_deref(), after.as_deref())
+            && same_margin_twips(before, after)
+        {
+            return false;
+        }
+        true
+    };
     // `margins: 20mm` and the four sides still the same: the one line.
     let sides = [doc.page.top, doc.page.bottom, doc.page.left, doc.page.right];
     let is_side = |f: &Field| f.keys[0].starts_with("margin_");
