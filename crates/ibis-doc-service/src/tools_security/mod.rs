@@ -1555,7 +1555,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: build_etax_xtx_tool,
         },
         Tool {
-            name: "app_check_signing_preflight",
+            name: "app_get_signing_preflight",
             description: "Check whether an X.509 signing certificate (DER/PEM) and optional chain/algorithm satisfy DocumentSigning, eIDAS QES/QESeal, C2PA, or CAWG pre-flight eligibility via sorane-trust 0.2.1 before invoking a signing key or smart card.",
             access: Access::Read,
             returns_content: true,
@@ -2688,7 +2688,7 @@ tags:
         let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
         let res = svc
             .call(
-                "app_check_signing_preflight",
+                "app_get_signing_preflight",
                 &json!({
                     "path": cert_path.to_string_lossy(),
                     "target_profile": "document",
@@ -2696,7 +2696,7 @@ tags:
                     "digest_algorithm": "SHA-256",
                 }),
             )
-            .expect("app_check_signing_preflight succeeds");
+            .expect("app_get_signing_preflight succeeds");
         assert_eq!(res["target"], "document-signing");
         assert!(res["not_before_unix"].is_u64());
         assert!(res["not_after_unix"].is_u64());

@@ -96,6 +96,7 @@ const OPEN_FILE_GROUPS = [
         '.p7s', '.p7m', '.cms', '.tsq', '.tsr', '.tst', '.csr', '.req', '.asn1',
         '.acrobatsecuritysettings',
         '.sigstore', '.intoto', '.jwk', '.jwks', '.pub', '.asc', '.pgp', '.gpg', '.sig',
+        '.jades', '.jws', '.jose', '.lote',
       ],
     },
   },
