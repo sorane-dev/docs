@@ -96,6 +96,22 @@ impl JpkiDocumentSigner {
         {
             return Err("The signature certificate is outside its validity period".into());
         }
+        let preflight = ibis_formats::xml_signature::check_certificate_signing_preflight(
+            &certificate,
+            &[],
+            ibis_formats::xml_signature::CertificatePreflightTarget::DocumentSigning,
+            seconds.max(1) as u64,
+            Some("RS256"),
+            Some("SHA-256"),
+            None,
+        )
+        .map_err(|e| format!("Certificate signing preflight failed: {e}"))?;
+        if !preflight.ready {
+            return Err(format!(
+                "The signature certificate is not eligible for signing: {}",
+                preflight.errors.join("; ")
+            ));
+        }
         let name = signer_name(&decoded)?;
         Ok(Self {
             name,
