@@ -80,6 +80,70 @@ export interface IbisOfficeOptions {
   startUrl?: string;
 }
 
+// ---------- Viewer attestation & Blob integrity (optional, protocol 1 backwards-compatible) ----------
+
+export interface ViewerAttestation {
+  /** Product identifier (e.g. "soraneDocs" or "ibisOffice"). */
+  product: string;
+  /** Application build version (`APP_VERSION`). */
+  version: string;
+  /** SHA-384 SRI (`sha384-...`) of the verified WASM manifest JSON, when available. */
+  manifestSha384?: string;
+  /** SHA-256 hex digest of the verified WASM binary from the manifest, when available. */
+  wasmSha256?: string;
+  /** SHA-384 SRI (`sha384-...`) of the verified WASM binary, when computed. */
+  wasmSha384?: string;
+}
+
+export interface HostAttestationPin {
+  expectedVersion?: string;
+  expectedManifestSha384?: string;
+  expectedWasmSha256?: string;
+  expectedWasmSha384?: string;
+}
+
+export const SHA384_SRI_RE = /^sha384-[A-Za-z0-9+/]{64}$/;
+
+/** Compute CNSA 2.0 SHA-384 SRI (`sha384-<base64>`) for a byte buffer using Web Crypto. */
+export async function computeBytesSha384Sri(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('ibisOffice: crypto.subtle is required for SHA-384 Blob verification');
+  }
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-384', view as Uint8Array<ArrayBuffer>));
+  let bin = '';
+  for (let i = 0; i < digest.length; i += 0x8000) {
+    bin += String.fromCharCode(...digest.subarray(i, i + 0x8000));
+  }
+  return `sha384-${btoa(bin)}`;
+}
+
+/** Verify an incoming viewer attestation against optional host pins (fail-closed when a pin is set). */
+export function matchesAttestationPin(
+  attestation: ViewerAttestation | undefined,
+  pin: HostAttestationPin | undefined,
+): { ok: true } | { ok: false; reason: string } {
+  if (!pin) return { ok: true };
+  const hasPin = Boolean(pin.expectedVersion || pin.expectedManifestSha384 || pin.expectedWasmSha256 || pin.expectedWasmSha384);
+  if (!hasPin) return { ok: true };
+  if (!attestation || typeof attestation !== 'object') {
+    return { ok: false, reason: 'viewer attestation is missing' };
+  }
+  if (pin.expectedVersion && attestation.version !== pin.expectedVersion) {
+    return { ok: false, reason: `version mismatch (expected ${pin.expectedVersion}, got ${String(attestation.version)})` };
+  }
+  if (pin.expectedManifestSha384 && attestation.manifestSha384 !== pin.expectedManifestSha384) {
+    return { ok: false, reason: 'manifest SHA-384 mismatch' };
+  }
+  if (pin.expectedWasmSha256 && attestation.wasmSha256?.toLowerCase() !== pin.expectedWasmSha256.toLowerCase()) {
+    return { ok: false, reason: 'WASM SHA-256 mismatch' };
+  }
+  if (pin.expectedWasmSha384 && attestation.wasmSha384 !== pin.expectedWasmSha384) {
+    return { ok: false, reason: 'WASM SHA-384 mismatch' };
+  }
+  return { ok: true };
+}
+
 // ---------- The document (host -> ibisOffice) ----------
 
 export interface HostDocument {
@@ -89,6 +153,8 @@ export interface HostDocument {
   bytes: ArrayBuffer;
   /** The version of these contents. ibisOffice does not look inside; it hands it back as the next saveFile / renameFile's baseVersion. */
   version: string;
+  /** Optional SHA-384 SRI (`sha384-...`) of `bytes`; when provided, the loader verifies it fail-closed before opening. */
+  inputSha384?: string;
   /** Open read-only. */
   readOnly?: boolean;
   /** The text of the information bar when read-only (the host decides the language). */
@@ -256,7 +322,7 @@ export interface IbisOfficeHost {
   readFile?(req: { fileId: string; maxBytes: number; purpose: 'ai' }): Promise<{ ok: true; bytes: ArrayBuffer } | HostFailure>;
 
   /** Save (Ctrl+S). bytes: the contents with the edits, in the file's own format. fileId omitted: the primary loaded document (backward compatible, K0213 D10). */
-  saveFile?(req: { fileId?: string; bytes: ArrayBuffer; baseVersion: string; trigger: 'user' | 'auto' | 'close' }): Promise<{ ok: true; version: string } | HostFailure>;
+  saveFile?(req: { fileId?: string; bytes: ArrayBuffer; baseVersion: string; trigger: 'user' | 'auto' | 'close'; outputSha384?: string }): Promise<{ ok: true; version: string } | HostFailure>;
 
   /**
    * Save as, export, make a copy, or create a new document (K0213 D17): a new file in a folder of the host (overwriteFileId: over that file; never passed for kind 'new').
@@ -269,6 +335,7 @@ export interface IbisOfficeHost {
     name: string;
     bytes: ArrayBuffer;
     overwriteFileId?: string;
+    outputSha384?: string;
   }): Promise<{ ok: true; file: { id: string; name: string }; version: string } | HostFailure>;
 
   /** Rename (the extension does not change). On success the new name and version. fileId omitted: the primary loaded document (K0213 D10). */
@@ -340,7 +407,7 @@ export interface IbisOfficeHost {
 // ---------- Notices (ibisOffice -> host; no answer) ----------
 
 export type IbisOfficeEvent =
-  | { type: 'ready' } // started (load is accepted)
+  | { type: 'ready'; attestation?: ViewerAttestation } // started (load is accepted)
   | { type: 'loaded'; name: string; kind: string } // canonical kind id from ibisOffice (e.g. Kind::own_extension)
   | { type: 'dirty'; dirty: boolean; fileId?: string } // whether there are unsaved changes changed (fileId omitted: primary document, K0213 D10)
   | { type: 'documentChanged'; source: 'local' | 'host' | 'new' } // the document was replaced (opened from local, a new one)
@@ -352,7 +419,7 @@ export type IbisOfficeEvent =
   | { type: 'loadProgress'; name: string; done: number; total: number; unit: 'sheet' } // `done` of the `total` parts of the document are read (#418)
   | { type: 'loadCompleted'; name: string } // all of the document is read (#418)
   | { type: 'closeRequested' } // the close button (the question about unsaved changes is done)
-  | { type: 'download'; name: string; bytes: ArrayBuffer } // the download button (existing)
+  | { type: 'download'; name: string; bytes: ArrayBuffer; outputSha384?: string } // the download button (existing)
   | { type: 'error'; message: string }; // a failure to start or load
 
 // ---------- Command bridge types (K0295, host -> ibisOffice) ----------
@@ -510,6 +577,10 @@ export type AttachIframeInit = IbisOfficeMount & {
   officeOrigin?: string;
   /** Seconds to wait for the loader (same origin form) or for hello (cross origin form). Default 10. */
   connectTimeoutSeconds?: number;
+  /** Optional version / manifest SHA-384 / WASM digest pin checked against viewer attestation (fail-closed on mismatch). */
+  attestation?: HostAttestationPin;
+  /** When true, automatically compute and attach SHA-384 SRI (`inputSha384`) on `load(doc)` before transferring bytes. */
+  verifyBlobSha384?: boolean;
 };
 
 function failure(message: string): HostFailure {
@@ -613,6 +684,7 @@ export type ConnectErrorReason =
   | 'helloTimeout'     // another origin: no hello from the iframe in time
   | 'connectTimeout'   // another origin: the iframe did not answer connect in time
   | 'protocolMismatch' // the host and ibisOffice speak different versions of the interface
+  | 'attestationMismatch' // the viewer's reported version, manifest SHA-384, or WASM digest did not match the host pin
   | 'refused';         // ibisOffice refused the connection (its message is the error's message)
 
 /** What `attachIframe` rejects with when it cannot connect: tell the cause by `reason`, not by the message. */
@@ -760,26 +832,63 @@ async function attachCrossOrigin(iframe: HTMLIFrameElement, init: AttachIframeIn
   const streams = new Map<number, AbortController>();
 
   const ready = new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new IbisOfficeConnectError('connectTimeout', 'ibisOffice: the iframe did not answer connect in time')), timeoutMs);
-    const first = (event: MessageEvent): void => {
-      const data = event.data as { type?: string; message?: string } | null;
-      if (data?.type === 'ready') {
-        clearTimeout(timer);
+    const timer = setTimeout(() => {
+      port.removeEventListener('message', first);
+      port.close();
+      reject(new IbisOfficeConnectError('connectTimeout', 'ibisOffice: the iframe did not answer connect in time'));
+    }, timeoutMs);
+    const finish = (err?: Error): void => {
+      clearTimeout(timer);
+      port.removeEventListener('message', first);
+      if (err) {
+        port.close();
+        reject(err);
+      } else {
         resolve();
+      }
+    };
+    const first = (event: MessageEvent): void => {
+      const data = event.data as { type?: string; reason?: string; message?: string; attestation?: ViewerAttestation } | null;
+      if (data?.type === 'ready') {
+        if (init.attestation) {
+          const check = matchesAttestationPin(data.attestation, init.attestation);
+          if (!check.ok) {
+            // If only version was available at connect time and manifest/WASM digest is pending until editor ready, allow pending digest checks to complete on ready event; reject immediate version mismatch or concrete digest mismatch fail-closed.
+            const pendingDigestOnly =
+              Boolean(data.attestation?.version) &&
+              (!init.attestation.expectedVersion || data.attestation?.version === init.attestation.expectedVersion) &&
+              ((Boolean(init.attestation.expectedManifestSha384) && data.attestation?.manifestSha384 === undefined) ||
+                (Boolean(init.attestation.expectedWasmSha256) && data.attestation?.wasmSha256 === undefined) ||
+                (Boolean(init.attestation.expectedWasmSha384) && data.attestation?.wasmSha384 === undefined));
+            if (!pendingDigestOnly) {
+              finish(new IbisOfficeConnectError('attestationMismatch', `ibisOffice: attestation mismatch (${check.reason})`));
+              return;
+            }
+          }
+        }
+        finish();
       } else if (data?.type === 'error') {
-        clearTimeout(timer);
-        reject(new IbisOfficeConnectError('refused', data.message ?? 'ibisOffice: refused'));
+        const reason: ConnectErrorReason = data.reason === 'attestationMismatch' ? 'attestationMismatch' : 'refused';
+        finish(new IbisOfficeConnectError(reason, data.message ?? 'ibisOffice: refused'));
       }
     };
     port.addEventListener('message', first);
     port.start();
-    setTimeout(() => port.removeEventListener('message', first), timeoutMs + 1000);
   });
   iframe.contentWindow?.postMessage(
-    { source: 'ibisoffice-host', type: 'connect', protocol: IBISOFFICE_HOST_PROTOCOL, options: init.options ?? {}, capabilities },
+    {
+      source: 'ibisoffice-host',
+      type: 'connect',
+      protocol: IBISOFFICE_HOST_PROTOCOL,
+      options: init.options ?? {},
+      capabilities,
+      ...(init.attestation ? { attestationPin: init.attestation } : {}),
+    },
     officeOrigin,
     [channel.port2],
   );
+
+  let attestationBlockedReason: string | null = null;
 
   const answer = (id: number, body: { result?: unknown; error?: { message: string } }, transfer: Transferable[] = []): void => {
     if (!destroyed) {
@@ -797,6 +906,18 @@ async function attachCrossOrigin(iframe: HTMLIFrameElement, init: AttachIframeIn
       return;
     }
     if (data.event) {
+      if (data.event.type === 'ready' && init.attestation) {
+        const check = matchesAttestationPin(data.event.attestation, init.attestation);
+        if (!check.ok) {
+          attestationBlockedReason = `ibisOffice: attestation mismatch (${check.reason})`;
+          try {
+            onEvent?.({ type: 'error', message: attestationBlockedReason });
+          } catch (error) {
+            console.error(error);
+          }
+          return;
+        }
+      }
       try {
         onEvent?.(data.event);
       } catch (error) {
@@ -882,7 +1003,14 @@ async function attachCrossOrigin(iframe: HTMLIFrameElement, init: AttachIframeIn
 
   return {
     load: async (doc) => {
-      await request<void>('load', doc, [doc.bytes], 600000);
+      if (attestationBlockedReason) {
+        throw new Error(attestationBlockedReason);
+      }
+      const payload =
+        init.verifyBlobSha384 && !doc.inputSha384
+          ? { ...doc, inputSha384: await computeBytesSha384Sri(doc.bytes) }
+          : doc;
+      await request<void>('load', payload, [payload.bytes], 600000);
     },
     setReadOnly: (readOnly, message) => void request('setReadOnly', { readOnly, message }).catch(console.error),
     notify: (notice) => void request('notify', { notice }).catch(console.error),

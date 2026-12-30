@@ -11,8 +11,12 @@
 //   - another origin (`origin=<host origin>`): hello, then one MessageChannel port that carries requests and answers.
 // Nothing here knows of any one host or of any URL: the only things used are the functions the host handed over.
 import {
+  computeBytesSha384Sri,
   HOST_METHODS,
   IBISOFFICE_HOST_PROTOCOL,
+  matchesAttestationPin,
+  SHA384_SRI_RE,
+  type HostAttestationPin,
   type HostCellValue,
   type HostDocKind,
   type HostDocument,
@@ -28,6 +32,7 @@ import {
   type IbisOfficeLoader,
   type IbisOfficeMount,
   type IbisOfficeOptions,
+  type ViewerAttestation,
 } from './ibisoffice-host.js';
 
 /** The editor's operations, set by main.ts when the wasm runs. The handle given to the host waits for them. */
@@ -71,6 +76,8 @@ export interface HostLoader {
   readonly session: Promise<HostSession>;
   /** main.ts gives the editor's operations once the wasm runs (the handle's calls wait for it). */
   setHooks(hooks: LoaderHooks): void;
+  /** Publish verified WASM manifest/binary attestation metadata to the connected host. */
+  setAttestation(attestation: ViewerAttestation): void;
   /** The editor could not start: the host gets an `error` event. */
   fail(message: string): void;
 }
@@ -118,6 +125,8 @@ export interface LoaderWindow {
 export interface LoaderTuning {
   /** Multiplies every timeout (the tests make them short). Default 1. */
   timeoutScale?: number;
+  /** Optional initial product/version attestation announced on hello and ready before WASM finishes loading. */
+  initialAttestation?: ViewerAttestation;
 }
 
 /** Waits until `ready()` is true (the editor window exists, so the editor's operations act); rejects with `message` after `timeoutMs`. */
@@ -254,12 +263,21 @@ class Session implements HostSession {
     if (method === 'openUrl' && !isAllowedUrl(params.url)) {
       return failure('other', 'ibisOffice: this link cannot be opened');
     }
+    let effectiveParams = params;
+    if ((method === 'saveFile' || method === 'saveFileAs') && bytes && typeof params.outputSha384 !== 'string' && globalThis.crypto?.subtle) {
+      try {
+        const outputSha384 = await computeBytesSha384Sri(bytes);
+        effectiveParams = { ...params, outputSha384 };
+      } catch {
+        // Keep save path resilient if SubtleCrypto is unavailable in a non-secure test environment.
+      }
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<HostFailure>((resolve) => {
       timer = setTimeout(() => resolve(failure('network', `ibisOffice: ${method} timed out`)), callTimeoutMs(method, bytes?.byteLength ?? 0) * this.scale);
     });
     try {
-      const result = await Promise.race([this.invoke(method, params, bytes), timeout]);
+      const result = await Promise.race([this.invoke(method, effectiveParams, bytes), timeout]);
       if (result === null || typeof result !== 'object') {
         return failure('other', `ibisOffice: ${method} returned no result`);
       }
@@ -393,6 +411,9 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
   let connected = false;
   let pendingFailure: string | null = null;
   let sendError: ((message: string) => void) | null = null;
+  let currentAttestation: ViewerAttestation | undefined = tuning.initialAttestation;
+  let hostAttestationPin: HostAttestationPin | undefined;
+  let attestationFailure: string | null = null;
 
   let commandTail: Promise<unknown> = Promise.resolve();
   const enqueueCommand = <T>(run: () => Promise<T>): Promise<T> => {
@@ -407,14 +428,27 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
   /** The handle's operations, for both forms. `destroy` is given by the form. */
   const operations = {
     async load(doc: HostDocument): Promise<void> {
+      if (attestationFailure) {
+        throw new Error(attestationFailure);
+      }
       if (!doc || typeof doc !== 'object' || typeof doc.name !== 'string' || typeof doc.version !== 'string' || !isArrayBuffer(doc.bytes)) {
         throw new Error('ibisOffice: load needs { name, bytes (an ArrayBuffer), version }');
+      }
+      if (typeof doc.inputSha384 === 'string' && doc.inputSha384.length > 0) {
+        if (!SHA384_SRI_RE.test(doc.inputSha384)) {
+          throw new Error('ibisOffice: invalid inputSha384 format');
+        }
+        const actualSha384 = await computeBytesSha384Sri(doc.bytes);
+        if (actualSha384 !== doc.inputSha384) {
+          throw new Error('ibisOffice: document SHA-384 integrity mismatch');
+        }
       }
       const h = await whenHooks();
       await h.load({
         name: doc.name,
         bytes: doc.bytes,
         version: doc.version,
+        inputSha384: typeof doc.inputSha384 === 'string' ? doc.inputSha384 : undefined,
         readOnly: doc.readOnly === true,
         readOnlyMessage: typeof doc.readOnlyMessage === 'string' ? doc.readOnlyMessage : undefined,
         bound: doc.bound !== false,
@@ -635,7 +669,11 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
           return fn.call(host, p.request ?? {}, deliver as (e: unknown) => void, signal);
         };
         const options = init.options && typeof init.options === 'object' ? init.options : {};
-        current = new Session(options, capabilities, invoke, (event) => { noteDirty(event); onEvent?.(event); }, scale, invokeStream);
+        current = new Session(options, capabilities, invoke, (event) => {
+          noteDirty(event);
+          const enriched = event.type === 'ready' && currentAttestation && !event.attestation ? { ...event, attestation: currentAttestation } : event;
+          onEvent?.(enriched);
+        }, scale, invokeStream);
         sendError = (message) => onEvent?.({ type: 'error', message });
         resolveSession(current);
         if (pendingFailure !== null) {
@@ -685,7 +723,14 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
   } else {
     // ---- another origin: hello, then one port ----
     win.addEventListener('message', (event) => {
-      const data = event.data as { source?: string; type?: string; protocol?: number; options?: IbisOfficeOptions; capabilities?: string[] } | null;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        protocol?: number;
+        options?: IbisOfficeOptions;
+        capabilities?: string[];
+        attestationPin?: HostAttestationPin;
+      } | null;
       if (event.origin !== origin || !data || typeof data !== 'object' || data.source !== 'ibisoffice-host' || data.type !== 'connect') {
         return;
       }
@@ -696,6 +741,29 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
       if (data.protocol !== IBISOFFICE_HOST_PROTOCOL) {
         port.postMessage({ type: 'error', message: `ibisOffice: the protocol differs (host ${String(data.protocol)}, ibisOffice ${IBISOFFICE_HOST_PROTOCOL})` });
         return;
+      }
+      if (data.attestationPin && typeof data.attestationPin === 'object') {
+        hostAttestationPin = data.attestationPin;
+        if (currentAttestation) {
+          const check = matchesAttestationPin(currentAttestation, hostAttestationPin);
+          if (!check.ok) {
+            const pendingDigestOnly =
+              Boolean(currentAttestation.version) &&
+              (!hostAttestationPin.expectedVersion || currentAttestation.version === hostAttestationPin.expectedVersion) &&
+              ((Boolean(hostAttestationPin.expectedManifestSha384) && currentAttestation.manifestSha384 === undefined) ||
+                (Boolean(hostAttestationPin.expectedWasmSha256) && currentAttestation.wasmSha256 === undefined) ||
+                (Boolean(hostAttestationPin.expectedWasmSha384) && currentAttestation.wasmSha384 === undefined));
+            if (!pendingDigestOnly) {
+              port.postMessage({
+                type: 'error',
+                reason: 'attestationMismatch',
+                message: `ibisOffice: attestation mismatch (${check.reason})`,
+              });
+              port.close();
+              return;
+            }
+          }
+        }
       }
       connected = true;
       installUnloadGuard();
@@ -730,8 +798,9 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
       const options = data.options && typeof data.options === 'object' ? data.options : {};
       current = new Session(options, capabilities, invoke, (e) => {
         noteDirty(e);
-        const transfer = e.type === 'download' ? [e.bytes] : [];
-        port.postMessage({ event: e }, transfer);
+        const enriched = e.type === 'ready' && currentAttestation && !e.attestation ? { ...e, attestation: currentAttestation } : e;
+        const transfer = enriched.type === 'download' ? [enriched.bytes] : [];
+        port.postMessage({ event: enriched }, transfer);
       }, scale, invokeStream);
       sendError = (message) => port.postMessage({ event: { type: 'error', message } });
       const commandControllers = new Map<number, AbortController>();
@@ -857,7 +926,10 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
           }
         }
       };
-      port.postMessage({ type: 'ready' });
+      port.postMessage({
+        type: 'ready',
+        ...(currentAttestation ? { version: currentAttestation.version, attestation: currentAttestation } : {}),
+      });
       resolveSession(current);
       if (pendingFailure !== null) {
         sendError(pendingFailure);
@@ -870,6 +942,7 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
         source: 'ibisoffice',
         type: 'hello',
         protocol: IBISOFFICE_HOST_PROTOCOL,
+        ...(currentAttestation ? { version: currentAttestation.version, attestation: currentAttestation } : {}),
         capabilities: [
           'load',
           'setReadOnly',
@@ -902,6 +975,17 @@ export function installHostLoader(win: LoaderWindow, search: string, tuning: Loa
       hooksWaiters = [];
       for (const waiter of waiters) {
         waiter(h);
+      }
+    },
+    setAttestation(attestation: ViewerAttestation): void {
+      currentAttestation = attestation;
+      if (hostAttestationPin) {
+        const check = matchesAttestationPin(attestation, hostAttestationPin);
+        if (!check.ok) {
+          attestationFailure = `ibisOffice: attestation mismatch (${check.reason})`;
+          pendingFailure = attestationFailure;
+          sendError?.(attestationFailure);
+        }
       }
     },
     fail(message: string): void {
