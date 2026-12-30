@@ -1247,6 +1247,126 @@ fn get_typeset_diagnostics_tool(service: &mut Service, args: &Value) -> Result<V
     serde_json::to_value(report).map_err(|e| ToolError::new("internal", e.to_string()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn export_typeset_epub_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let source_kind = args
+        .opt_str("source_kind")?
+        .unwrap_or("markdown")
+        .to_ascii_lowercase();
+    let out_raw = args.str_arg("output_path")?;
+    let out_path = paths::resolve(&service.allow_dirs, out_raw, &["epub"], false)?;
+    let allow_safe_html = args
+        .get("allow_safe_html")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let authors: Vec<String> = match args.get("authors").filter(|v| !v.is_null()) {
+        Some(v) => v
+            .as_array()
+            .ok_or_else(|| ToolError::invalid("authors must be an array of strings"))?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::invalid("each element of authors must be a non-empty string")
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    let author_refs: Vec<&str> = authors.iter().map(String::as_str).collect();
+
+    let out = match source_kind.as_str() {
+        "markdown" | "md" => {
+            let (markdown, base_dir) = if let Some(path_raw) = args.opt_str("path")? {
+                let real = paths::resolve(&service.allow_dirs, path_raw, MD_EXTS, true)?;
+                let text = fs::read_to_string(&real)
+                    .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?;
+                (text, real.parent().map(std::path::Path::to_path_buf))
+            } else if let Some(raw) = args.opt_str("markdown")? {
+                (raw.to_owned(), None)
+            } else {
+                return Err(ToolError::invalid("either 'path' or 'markdown' must be provided"));
+            };
+            let opts = ibis_formats::typeset::TypesetEpubOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                authors: &author_refs,
+                publisher: args.opt_str("publisher")?,
+                rights: args.opt_str("rights")?,
+                writing_mode: args.opt_str("writing_mode")?,
+                allow_safe_html,
+                base_dir: base_dir.as_deref(),
+                ..ibis_formats::typeset::TypesetEpubOptions::default()
+            };
+            ibis_formats::typeset::render_markdown_to_typeset_epub(&markdown, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset EPUB export failed: {e}")))?
+        }
+        "html" => {
+            let html = if let Some(path_raw) = args.opt_str("path")? {
+                let real = paths::resolve(&service.allow_dirs, path_raw, &["html", "htm"], true)?;
+                fs::read_to_string(&real)
+                    .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?
+            } else if let Some(raw) = args.opt_str("html")? {
+                raw.to_owned()
+            } else {
+                return Err(ToolError::invalid("either 'path' or 'html' must be provided"));
+            };
+            let opts = ibis_formats::typeset::TypesetEpubOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                authors: &author_refs,
+                publisher: args.opt_str("publisher")?,
+                rights: args.opt_str("rights")?,
+                writing_mode: args.opt_str("writing_mode")?,
+                allow_safe_html,
+                ..ibis_formats::typeset::TypesetEpubOptions::default()
+            };
+            ibis_formats::typeset::render_html_to_typeset_epub(&html, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset EPUB export failed: {e}")))?
+        }
+        "webpub" => {
+            let dir_raw = args.str_arg("path")?;
+            let dir = paths::resolve_output_dir(&service.allow_dirs, dir_raw)?;
+            if !dir.is_dir() {
+                return Err(ToolError::new("file_not_found", dir_raw.to_owned()));
+            }
+            let opts = ibis_formats::typeset::TypesetEpubOptions {
+                title: args.opt_str("title")?,
+                lang: args.opt_str("lang")?,
+                authors: &author_refs,
+                publisher: args.opt_str("publisher")?,
+                rights: args.opt_str("rights")?,
+                writing_mode: args.opt_str("writing_mode")?,
+                allow_safe_html,
+                ..ibis_formats::typeset::TypesetEpubOptions::default()
+            };
+            ibis_formats::typeset::render_webpub_dir_to_typeset_epub(&dir, &opts)
+                .map_err(|e| ToolError::invalid(format!("typeset EPUB export failed: {e}")))?
+        }
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported source_kind '{other}' (expected markdown, html, or webpub)"
+            )));
+        }
+    };
+
+    fs::write(&out_path, &out.epub_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+    Ok(json!({
+        "output_path": out_path.display().to_string(),
+        "bytes": out.epub_bytes.len(),
+    }))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn export_typeset_epub_tool(_service: &mut Service, _args: &Value) -> Result<Value, ToolError> {
+    Err(ToolError::invalid(
+        "sorane-typeset tools require a native target with typeset feature enabled",
+    ))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn export_typeset_pdf_tool(_service: &mut Service, _args: &Value) -> Result<Value, ToolError> {
     Err(ToolError::invalid(
@@ -1647,6 +1767,32 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_typeset_pdf_tool,
+        },
+        Tool {
+            name: "app_export_typeset_epub",
+            description: "Export Markdown, HTML, or a WebPub directory directly to a pure-Rust EPUB 3.3 archive via sorane-typeset 1.3 (supports technical books and Japanese vertical writing; no fonts required).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("source_kind", json!({"enum": ["markdown", "html", "webpub"], "description": "Input source type (default: markdown)."})),
+                        ("path", string("Readable input file path (or WebPub directory for source_kind=webpub).")),
+                        ("markdown", string("Inline Markdown text when path is omitted (source_kind=markdown).")),
+                        ("html", string("Inline HTML text when path is omitted (source_kind=html).")),
+                        ("output_path", string("Destination .epub file path.")),
+                        ("title", string("Optional EPUB dc:title metadata.")),
+                        ("lang", string("Optional BCP 47 language tag (e.g. 'ja', 'en').")),
+                        ("writing_mode", json!({"enum": ["auto", "horizontal", "horizontal-rtl", "vertical-rl", "vertical-lr"], "description": "Optional EPUB writing mode and page progression direction."})),
+                        ("publisher", string("Optional EPUB dc:publisher metadata.")),
+                        ("rights", string("Optional EPUB dc:rights metadata.")),
+                        ("authors", json!({"type": "array", "items": {"type": "string"}, "description": "Optional list of EPUB dc:creator authors."})),
+                        ("allow_safe_html", boolean("Allow XSS-safe HTML tags in Markdown sources (default: true).")),
+                    ],
+                    &["output_path"],
+                )
+            },
+            run: export_typeset_epub_tool,
         },
         Tool {
             name: "app_get_typeset_diagnostics",
@@ -2567,5 +2713,37 @@ mod tests {
             .expect("app_export_typeset_pdf egov succeeds");
         assert!(egov_res["page_count"].as_u64().unwrap() >= 1);
         assert!(fs::read(&egov_pdf).unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sorane_typeset_epub_mcp_tool_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let md = "# EPUB 出力テスト\n\n日本語と English の混在電子書籍です。\n";
+        for (file_name, mode) in [("book-h.epub", "horizontal"), ("book-v.epub", "vertical-rl")] {
+            let out_epub = dir.path().join(file_name);
+            let res = svc
+                .call(
+                    "app_export_typeset_epub",
+                    &json!({
+                        "source_kind": "markdown",
+                        "markdown": md,
+                        "output_path": out_epub.display().to_string(),
+                        "title": "Sorane EPUB Test",
+                        "lang": "ja",
+                        "publisher": "Sorane",
+                        "authors": ["Masano"],
+                        "writing_mode": mode,
+                    }),
+                )
+                .unwrap_or_else(|e| panic!("app_export_typeset_epub ({mode}) failed: {e}"));
+            assert!(res["bytes"].as_u64().unwrap() > 0);
+            let bytes = fs::read(&out_epub).unwrap();
+            assert!(ibis_formats::epub::is_epub(&bytes));
+            let roundtrip = ibis_formats::epub::to_markdown(&bytes).expect("epub to_markdown");
+            assert!(roundtrip.contains("EPUB 出力テスト"), "{roundtrip}");
+        }
     }
 }

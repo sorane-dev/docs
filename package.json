@@ -22,10 +22,10 @@
     "test:pwa-offline": "node scripts/test-pwa-offline.mjs"
   },
   "devDependencies": {
-    "playwright-core": "1.65.2",
+    "playwright-core": "1.66.0",
     "puppeteer-core": "25.19.0",
     "typescript": "7.0.2",
-    "wrangler": "4.171.0"
+    "wrangler": "4.173.1"
   },
   "dependencies": {
     "@sqlite.org/sqlite-wasm": "3.55.0-build1",

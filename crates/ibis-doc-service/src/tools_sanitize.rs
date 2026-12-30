@@ -208,7 +208,6 @@ fn xml_security_audit(service: &mut Service, args: &Value) -> Result<Value, Tool
         .get("include_ltv_request")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        && !is_zip
     {
         let ltv = ibis_formats::xml_signature::build_official_ltv_upgrade_request(&bytes)
             .map_err(|e| ToolError::invalid(format!("LTV upgrade request failed: {e}")))?;
@@ -341,7 +340,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_get_xml_security_audit",
-            description: "Run static XXE, XInclude, XSLT, encoding, ZIP-bomb, and XSW security auditing on XML, XTX, SVG, or ZIP files via sorane-xml 1.1, with optional IVS analysis and LTV upgrade request output.",
+            description: "Run static XXE, XInclude, XSLT, encoding, ZIP-bomb, and XSW security auditing on XML, XTX, SVG, or ZIP/ASiC files via sorane-xml 1.3, with optional IVS analysis and LTV upgrade request output.",
             access: Access::Read,
             returns_content: true,
             schema: &|| {
@@ -349,7 +348,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Readable .xml, .xtx, .svg, or .zip file path.")),
                         ("include_ivs", boolean("Include Ideographic Variation Sequence (IVS) analysis for XML/SVG inputs (default: false).")),
-                        ("include_ltv_request", boolean("Include offline LTV upgrade request manifest for XML inputs (default: false).")),
+                        ("include_ltv_request", boolean("Include offline LTV upgrade request manifest for XML, ZIP/ASiC, or signed PDF inputs (default: false).")),
                     ],
                     &["path"],
                 )

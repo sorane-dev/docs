@@ -16,9 +16,10 @@
 
 use std::path::Path;
 
+pub use sorane_typeset::epub::{EpubAsset, EpubOptions, EpubWritingMode};
 pub use sorane_typeset::font::{FontBundle, FontRole};
-pub use sorane_typeset::layout::{FragmentTree, LayoutDiagnostic};
-pub use sorane_typeset::pdf::{PdfOptions, PdfStandard};
+pub use sorane_typeset::layout::{FragmentTree, LayoutDiagnostic, MissingGlyphEntry};
+pub use sorane_typeset::pdf::{PdfMetadata, PdfOptions, PdfStandard};
 
 use crate::Error;
 use crate::markdown::sorane_mark_bridge::{MarkdownHtmlOptions, render_markdown_to_html};
@@ -84,6 +85,67 @@ pub struct TypesetDiagnosticsReport {
     pub error_count: usize,
     pub warning_count: usize,
     pub diagnostics: Vec<LayoutDiagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_glyphs: Vec<MissingGlyphEntry>,
+}
+
+/// Options controlling pure-Rust EPUB 3.3 export via `sorane-typeset`.
+#[derive(Clone, Debug)]
+pub struct TypesetEpubOptions<'a> {
+    pub title: Option<&'a str>,
+    pub lang: Option<&'a str>,
+    pub authors: &'a [&'a str],
+    pub publisher: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub rights: Option<&'a str>,
+    /// Optional writing mode (`"auto"`, `"horizontal"`, `"vertical-rl"`, `"vertical-lr"`, `"horizontal-rtl"`).
+    pub writing_mode: Option<&'a str>,
+    pub include_base_css: bool,
+    pub include_ncx: bool,
+    pub allow_safe_html: bool,
+    pub base_dir: Option<&'a Path>,
+    pub extra_css: &'a [&'a str],
+}
+
+impl Default for TypesetEpubOptions<'_> {
+    fn default() -> Self {
+        Self {
+            title: None,
+            lang: None,
+            authors: &[],
+            publisher: None,
+            description: None,
+            rights: None,
+            writing_mode: None,
+            include_base_css: true,
+            include_ncx: true,
+            allow_safe_html: true,
+            base_dir: None,
+            extra_css: &[],
+        }
+    }
+}
+
+/// Output of pure-Rust EPUB 3.3 export via `sorane-typeset`.
+#[derive(Clone, Debug)]
+pub struct TypesetEpubOutput {
+    pub epub_bytes: Vec<u8>,
+}
+
+/// Parse a user-facing EPUB writing mode identifier into [`EpubWritingMode`].
+pub fn parse_epub_writing_mode(name: &str) -> Result<EpubWritingMode, Error> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Ok(EpubWritingMode::Auto),
+        "horizontal" | "horizontal-tb" | "horizontal-ltr" | "ltr" => {
+            Ok(EpubWritingMode::HorizontalLtr)
+        }
+        "horizontal-rtl" => Ok(EpubWritingMode::HorizontalRtl),
+        "vertical" | "vertical-rl" | "rtl" => Ok(EpubWritingMode::VerticalRl),
+        "vertical-lr" => Ok(EpubWritingMode::VerticalLr),
+        other => Err(Error::new(format!(
+            "unsupported EPUB writing_mode '{other}' (expected auto, horizontal, horizontal-rtl, vertical-rl, or vertical-lr)"
+        ))),
+    }
 }
 
 /// Parse a user-facing PDF conformance standard identifier into [`PdfStandard`].
@@ -101,21 +163,12 @@ pub fn parse_pdf_standard(name: &str) -> Result<PdfStandard, Error> {
     }
 }
 
-fn collection_face_count(bytes: &[u8]) -> u32 {
-    if bytes.len() >= 12 && &bytes[0..4] == b"ttcf" {
-        let count = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        count.clamp(1, MAX_COLLECTION_FACES)
-    } else {
-        1
-    }
-}
-
 /// Register raw TTF/OTF/WOFF/WOFF2 or OpenType collection (`.ttc`/`.otc`) bytes in `bundle`.
 ///
-/// Face `0` is registered under `role` (and `family`/`aliases` if specified). Additional faces
-/// in multi-face collections (such as Bunsen MJ/GJ/EX `.otc` files) are registered as
-/// [`FontRole::CjkFallback`] and attached to the same `family`/`aliases` so composite glyph
-/// fallback works seamlessly during shaping.
+/// Uses `sorane-typeset` 1.3's shared `Arc<Vec<u8>>` collection storage so multi-face `.ttc`/`.otc`
+/// files (such as 118 MiB Bunsen MJ/GJ/EX `.otc` files) do not duplicate font bytes per face.
+/// Face `0` is registered under `role` (and `family`/`aliases` if specified), and additional faces
+/// are registered as [`FontRole::CjkFallback`] with the same `family`/`aliases`.
 ///
 /// Returns the number of registered faces.
 pub fn register_font_collection_bytes(
@@ -125,54 +178,31 @@ pub fn register_font_collection_bytes(
     role: FontRole,
     bytes: Vec<u8>,
 ) -> Result<usize, Error> {
-    let face_count = collection_face_count(&bytes);
-    let mut registered = 0usize;
-
-    let primary_id = if let Some(fam) = family.map(str::trim).filter(|s| !s.is_empty()) {
+    let trimmed_family = family.map(str::trim).filter(|s| !s.is_empty());
+    let ids = if let Some(fam) = trimmed_family {
         let weight = match role {
             FontRole::Bold | FontRole::BoldItalic => 700,
             _ => 400,
         };
         let italic = matches!(role, FontRole::Italic | FontRole::BoldItalic);
-        bundle
-            .add_named_font(fam, weight, italic, bytes.clone(), 0)
-            .map_err(|e| Error::new(e.to_string()))?
-    } else {
-        bundle
-            .add_font(role, bytes.clone(), 0)
-            .map_err(|e| Error::new(e.to_string()))?
-    };
-    for &alias in aliases {
-        if !alias.trim().is_empty() {
-            bundle.add_family_alias(primary_id, alias);
-        }
-    }
-    if family.is_some() {
-        let _ = bundle.add_font(role, bytes.clone(), 0);
-    }
-    registered += 1;
-
-    for face_idx in 1..face_count {
-        let aux_res = if let Some(fam) = family.map(str::trim).filter(|s| !s.is_empty()) {
-            let id = bundle.add_named_font(fam, 400, false, bytes.clone(), face_idx);
-            if let Ok(fid) = id {
-                for &alias in aliases {
-                    if !alias.trim().is_empty() {
-                        bundle.add_family_alias(fid, alias);
-                    }
+        let named_ids = bundle
+            .add_named_font_collection(fam, weight, italic, bytes.clone())
+            .map_err(|e| Error::new(e.to_string()))?;
+        for &fid in &named_ids {
+            for &alias in aliases {
+                if !alias.trim().is_empty() {
+                    bundle.add_family_alias(fid, alias);
                 }
             }
-            let _ = bundle.add_font(FontRole::CjkFallback, bytes.clone(), face_idx);
-            id
-        } else {
-            bundle.add_font(FontRole::CjkFallback, bytes.clone(), face_idx)
-        };
-        if aux_res.is_ok() {
-            registered += 1;
         }
-    }
-
-    Ok(registered)
+        let _ = bundle.add_font_collection(role, bytes);
+        named_ids
+    } else {
+        bundle
+            .add_font_collection(role, bytes)
+            .map_err(|e| Error::new(e.to_string()))?
+    };
+    Ok(ids.len().min(MAX_COLLECTION_FACES as usize).max(usize::from(!ids.is_empty())))
 }
 
 /// Load a font file (`.ttf`, `.otf`, `.ttc`, `.otc`, `.woff`, `.woff2`) into `bundle`.
@@ -361,7 +391,7 @@ fn collect_extra_css<'a>(opts: &'a TypesetPdfOptions<'a>, override_css: Option<&
     list
 }
 
-fn report_from_tree(tree: &FragmentTree) -> TypesetDiagnosticsReport {
+fn report_from_tree(tree: &FragmentTree, fonts: &FontBundle) -> TypesetDiagnosticsReport {
     let error_count = tree
         .diagnostics
         .iter()
@@ -378,6 +408,7 @@ fn report_from_tree(tree: &FragmentTree) -> TypesetDiagnosticsReport {
         error_count,
         warning_count,
         diagnostics: tree.diagnostics.clone(),
+        missing_glyphs: tree.audit_missing_glyphs(fonts),
     }
 }
 
@@ -419,7 +450,7 @@ pub fn check_html_typeset_layout(
     };
     let tree = sorane_typeset::layout::paginate_document(&doc, effective_fonts)
         .map_err(|e| Error::new(e.to_string()))?;
-    Ok(report_from_tree(&tree))
+    Ok(report_from_tree(&tree, effective_fonts))
 }
 
 /// Render Markdown directly to PDF via `sorane-mark` 1.0 -> `sorane-typeset` 1.0.
@@ -515,13 +546,15 @@ pub fn render_webpub_dir_to_typeset_pdf(
     let override_css = build_override_css(opts);
     let extra_css = collect_extra_css(opts, override_css.as_deref(), None);
     let pdf_opts = build_pdf_options(opts);
+    let pdf_meta = PdfMetadata::default();
     let allow_safe_html = opts.allow_safe_html;
-    let (tree, pdf_bytes) = sorane_typeset::webpub::render_webpub_directory_with_transform(
+    let (tree, pdf_bytes) = sorane_typeset::webpub::render_webpub_directory_with_transform_and_metadata(
         dir,
         &[],
         &extra_css,
         fonts,
         &pdf_opts,
+        &pdf_meta,
         |_url, chapter_path, raw| {
             let ext = chapter_path
                 .extension()
@@ -551,6 +584,91 @@ pub fn render_webpub_dir_to_typeset_pdf(
         converged: tree.convergence.converged,
         outline_count: tree.outlines.len(),
     })
+}
+
+fn build_epub_options(opts: &TypesetEpubOptions<'_>) -> Result<EpubOptions, Error> {
+    let mut epub_opts = EpubOptions::default();
+    epub_opts.title = opts.title.map(str::to_owned);
+    epub_opts.lang = opts.lang.map(str::to_owned);
+    epub_opts.authors = opts.authors.iter().map(|s| (*s).to_owned()).collect();
+    epub_opts.publisher = opts.publisher.map(str::to_owned);
+    epub_opts.description = opts.description.map(str::to_owned);
+    epub_opts.rights = opts.rights.map(str::to_owned);
+    epub_opts.writing_mode = match opts.writing_mode {
+        Some(raw) => parse_epub_writing_mode(raw)?,
+        None => EpubWritingMode::Auto,
+    };
+    epub_opts.include_base_css = opts.include_base_css;
+    epub_opts.include_ncx = opts.include_ncx;
+    Ok(epub_opts)
+}
+
+/// Export an HTML5 document directly to pure-Rust EPUB 3.3 bytes (no fonts required).
+pub fn render_html_to_typeset_epub(
+    html: &str,
+    opts: &TypesetEpubOptions<'_>,
+) -> Result<TypesetEpubOutput, Error> {
+    let epub_opts = build_epub_options(opts)?;
+    let epub_bytes = sorane_typeset::epub::render_html_to_epub(html, opts.extra_css, &epub_opts)
+        .map_err(|e| Error::new(e.to_string()))?;
+    Ok(TypesetEpubOutput { epub_bytes })
+}
+
+/// Export Markdown directly to pure-Rust EPUB 3.3 bytes via `sorane-mark` -> `sorane-typeset::epub`.
+pub fn render_markdown_to_typeset_epub(
+    source: &str,
+    opts: &TypesetEpubOptions<'_>,
+) -> Result<TypesetEpubOutput, Error> {
+    let rendered = render_markdown_to_html(
+        source,
+        &MarkdownHtmlOptions {
+            title: opts.title,
+            base_dir: opts.base_dir,
+            allow_safe_html: opts.allow_safe_html,
+            ..MarkdownHtmlOptions::default()
+        },
+    )?;
+    render_html_to_typeset_epub(&rendered.html, opts)
+}
+
+/// Export a W3C / Vivliostyle WebPub directory (`publication.json`) containing `.html` and/or
+/// `.md` chapters directly to pure-Rust EPUB 3.3 bytes.
+#[cfg(not(target_family = "wasm"))]
+pub fn render_webpub_dir_to_typeset_epub(
+    dir: &Path,
+    opts: &TypesetEpubOptions<'_>,
+) -> Result<TypesetEpubOutput, Error> {
+    let epub_opts = build_epub_options(opts)?;
+    let allow_safe_html = opts.allow_safe_html;
+    let manifest_path = dir.join("publication.json");
+    let epub_bytes = sorane_typeset::epub::render_webpub_manifest_file_to_epub_with_transform(
+        &manifest_path,
+        &[],
+        opts.extra_css,
+        &epub_opts,
+        |_url, chapter_path, raw| {
+            let ext = chapter_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            if matches!(ext.as_deref(), Some("md" | "markdown")) {
+                let rendered = render_markdown_to_html(
+                    raw,
+                    &MarkdownHtmlOptions {
+                        base_dir: chapter_path.parent(),
+                        allow_safe_html,
+                        ..MarkdownHtmlOptions::default()
+                    },
+                )
+                .map_err(|e| sorane_typeset::TypesetError::EpubEncode(e.to_string()))?;
+                Ok(rendered.html)
+            } else {
+                Ok(raw.to_owned())
+            }
+        },
+    )
+    .map_err(|e| Error::new(e.to_string()))?;
+    Ok(TypesetEpubOutput { epub_bytes })
 }
 
 #[cfg(test)]
@@ -682,5 +800,59 @@ mod tests {
         .expect("egov xml printable html pdf");
         assert!(fallback_pdf.pdf_bytes.starts_with(b"%PDF-"));
         assert!(fallback_pdf.page_count >= 1);
+    }
+
+    #[test]
+    fn exports_markdown_to_epub_horizontal_and_vertical() {
+        let md = "# 電子書籍テスト\n\n日本語と English の本文です。\n\n## 第2節\n\n縦書きと横書きの EPUB 3.3 出力確認。\n";
+
+        let h_epub = render_markdown_to_typeset_epub(
+            md,
+            &TypesetEpubOptions {
+                title: Some("Horizontal EPUB"),
+                lang: Some("ja"),
+                authors: &["Sorane Docs"],
+                publisher: Some("Sorane"),
+                writing_mode: Some("horizontal"),
+                ..TypesetEpubOptions::default()
+            },
+        )
+        .expect("horizontal epub");
+        assert!(crate::epub::is_epub(&h_epub.epub_bytes));
+        let h_md = crate::epub::to_markdown(&h_epub.epub_bytes).expect("round-trip horizontal epub");
+        assert!(h_md.contains("電子書籍テスト"), "{h_md}");
+        assert!(h_md.contains("English"), "{h_md}");
+
+        let v_epub = render_markdown_to_typeset_epub(
+            md,
+            &TypesetEpubOptions {
+                title: Some("Vertical EPUB"),
+                lang: Some("ja"),
+                writing_mode: Some("vertical-rl"),
+                ..TypesetEpubOptions::default()
+            },
+        )
+        .expect("vertical-rl epub");
+        assert!(crate::epub::is_epub(&v_epub.epub_bytes));
+        let v_md = crate::epub::to_markdown(&v_epub.epub_bytes).expect("round-trip vertical epub");
+        assert!(v_md.contains("電子書籍テスト"), "{v_md}");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn diagnostics_report_includes_missing_glyphs_field() {
+        let fonts = load_auto_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let diag = check_markdown_typeset_layout(
+            "# Heading\n\nBody text.\n",
+            &fonts,
+            &TypesetPdfOptions::default(),
+        )
+        .expect("layout diagnostics");
+        let val = serde_json::to_value(&diag).expect("serialize diagnostics");
+        assert!(val.get("page_count").is_some());
+        assert_eq!(diag.missing_glyphs.len(), 0, "{:?}", diag.missing_glyphs);
     }
 }
