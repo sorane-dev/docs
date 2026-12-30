@@ -502,7 +502,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: export_disarmed_xml,
         },
         Tool {
-            name: "app_verify_official_signature",
+            name: "app_get_official_signature_verification",
             description: "Verify XMLDSig/XAdES, e-Gov ZIP, or ETSI ASiC-E/S (.asice/.asics) signatures offline via sorane-xml 1.3 and sorane-trust 0.2.1, supporting GPKI/LGPKI anchors, custom certs/CRL/OCSP, verified TSL/LOTL, JSON LoTE, and optional ETSI TS 119 102-2 <ValidationReport> XML output.",
             access: Access::Read,
             returns_content: true,
@@ -767,7 +767,7 @@ mod tests {
         assert!(!disarmed_text.contains("onclick"));
         assert!(disarmed_text.contains("<rect"));
 
-        // Verify app_verify_official_signature with ETSI TS 119 102-2 XML report
+        // Verify app_get_official_signature_verification with ETSI TS 119 102-2 XML report
         let signed_path = dir.path().join("signed-stub.xml");
         fs::write(
             &signed_path,
@@ -787,7 +787,7 @@ mod tests {
         .unwrap();
         let verify_res = svc
             .call(
-                "app_verify_official_signature",
+                "app_get_official_signature_verification",
                 &json!({
                     "path": signed_path,
                     "include_etsi_report_xml": true,
