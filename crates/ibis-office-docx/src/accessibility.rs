@@ -4,7 +4,7 @@
 //! Document accessibility checking (DOCX-ACCESS-001..006, #417):
 //! powered by the single shared rule engine in `ibis_formats::accessibility`.
 
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use crate::shell::palette::rgb;
 use ibis_doc_model::flow_command::{self, FlowCommand, RunChange, TableEdit};
@@ -14,7 +14,12 @@ pub(crate) use ibis_formats::accessibility::{
     REQUIRED_NON_TEXT_CONTRAST, contrast_ratio, fix_contrast_flow_theme, fix_contrast_rgb,
     fix_contrast_theme_ref, required_text_contrast,
 };
-use crate::shell::{chrome::SidebarPanel, editor::BaseEditor, icons::Material};
+use crate::shell::accessibility_panel::{
+    self, AccessibilityCardAction, AccessibilityIssueCard, AccessibilityPanelConfig,
+    MAX_ACCESSIBILITY_CARDS, fix_type_for_rule,
+};
+pub(crate) use crate::shell::accessibility_panel::IssueFixType;
+use crate::shell::{chrome::SidebarPanel, editor::BaseEditor};
 use crate::ext::*;
 
 #[derive(Clone, Debug)]
@@ -25,6 +30,7 @@ pub(crate) struct AccessibilityIssue {
     pub(crate) title: String,
     pub(crate) description: String,
     pub(crate) target_name: String,
+    pub(crate) fix_type: IssueFixType,
 }
 
 /// Scan document for accessibility issues via the single shared `ibis_formats::accessibility` engine (#417 L4).
@@ -50,6 +56,7 @@ pub(crate) fn check_document_accessibility_report(doc: &FlowDocument) -> (Vec<Ac
                 title: crate::shell::i18n::text(i.rule.title_key()).to_string(),
                 description: crate::shell::i18n::text(i.rule.desc_key()).to_string(),
                 target_name: crate::shell::i18n::localize_accessibility_target(&i.target_name),
+                fix_type: fix_type_for_rule(i.rule),
             }
         })
         .collect();
@@ -80,6 +87,16 @@ impl BaseEditor {
         }
         self.sidebar_open = true;
         self.promote_right_pane("accessibility_panel");
+        cx.notify();
+    }
+
+    /// Close DOCX Accessibility Checker sidebar panel (#608).
+    pub fn close_docx_accessibility_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.doc_state_mut() {
+            state.accessibility_panel = false;
+            state.accessibility_selected = None;
+            state.accessibility_cache = None;
+        }
         cx.notify();
     }
 
@@ -412,7 +429,109 @@ impl BaseEditor {
         ok
     }
 
-    /// Accessibility sidebar panel UI (unified rules, keyboard navigation, light/dark >= 4.5:1 contrast; #417 L2/L4/L7/L8).
+    /// Mark the picture at `at` as decorative in one undoable step (#608).
+    pub fn mark_docx_accessibility_issue_decorative(
+        &mut self,
+        at: FlowPos,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.jump_to_accessibility_issue_at(at, None, cx);
+        if self.picture_decorative_at_caret().is_none() {
+            return false;
+        }
+        self.set_picture_decorative(true, cx);
+        if let Some(st) = self.doc_state_mut() {
+            st.accessibility_cache = None;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Right-click context menu entries for a DOCX accessibility issue card (#608).
+    pub fn docx_accessibility_issue_context_menu_entries(
+        &self,
+        issue_idx: usize,
+    ) -> Vec<crate::shell::chrome::MenuEntry> {
+        use crate::shell::chrome::{MenuEntry, MenuItem};
+        let Some(issue) = self
+            .doc_state()
+            .and_then(|s| s.accessibility_cache.as_ref())
+            .and_then(|(_, _, issues, _)| issues.get(issue_idx))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let at = issue.at;
+        let rule = issue.rule;
+
+        let mut entries: Vec<MenuEntry> = vec![
+            MenuItem::tr("_shell.view")
+                .icon("visibility")
+                .on(move |e, _, cx| e.jump_to_accessibility_issue_at(at, Some(issue_idx), cx))
+                .into(),
+        ];
+
+        match issue.fix_type {
+            IssueFixType::AddAltText | IssueFixType::MarkDecorative => {
+                entries.push(MenuEntry::Separator);
+                entries.push(
+                    MenuItem::tr("docx.picture.decorative")
+                        .icon("check_circle")
+                        .on(move |e, _, cx| {
+                            e.mark_docx_accessibility_issue_decorative(at, cx);
+                        })
+                        .into(),
+                );
+            }
+            IssueFixType::FixContrast => {
+                entries.push(MenuEntry::Separator);
+                entries.push(
+                    MenuItem::tr("a11y.fix.contrast")
+                        .icon("contrast")
+                        .on(move |e, _, cx| {
+                            e.fix_docx_accessibility_contrast(at, rule, cx);
+                        })
+                        .into(),
+                );
+            }
+            IssueFixType::EnableTableHeader => {
+                entries.push(MenuEntry::Separator);
+                entries.push(
+                    MenuItem::tr("table.header-row")
+                        .icon("table_rows")
+                        .on(move |e, _, cx| {
+                            e.fix_docx_accessibility_table_header(at, cx);
+                        })
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+
+        entries
+    }
+
+    /// Open right-click context menu on a DOCX accessibility issue card (#608).
+    pub fn open_docx_accessibility_issue_context_menu(
+        &mut self,
+        issue_idx: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(at) = self
+            .doc_state()
+            .and_then(|s| s.accessibility_cache.as_ref())
+            .and_then(|(_, _, issues, _)| issues.get(issue_idx))
+            .map(|i| i.at)
+        {
+            self.jump_to_accessibility_issue_at(at, Some(issue_idx), cx);
+        }
+        let entries = self.docx_accessibility_issue_context_menu_entries(issue_idx);
+        self.open_popup_entries(entries, position, window, cx);
+    }
+
+    /// Accessibility sidebar panel UI (unified rules, keyboard navigation, light/dark >= 4.5:1 contrast; #417 L2/L4/L7/L8, #608).
     pub fn accessibility_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let is_open = self.doc_state().is_some_and(|s| s.accessibility_panel);
         if !is_open {
@@ -437,212 +556,149 @@ impl BaseEditor {
             .map(|(_, _, issues, trunc)| (issues.clone(), *trunc))
             .unwrap_or_default();
         let total = issues.len();
+        let is_clean = issues.is_empty();
         let jump_targets: Vec<FlowPos> = issues.iter().map(|i| i.at).collect();
 
-        let mut body = crate::shell::chrome::navigable_panel_list(
-            v_flex()
-                .id("docx-accessibility-list")
-                .role(gpui_kit::Role::List)
-                .aria_label(crate::shell::i18n::text("docx.accessibility.title"))
-                .accessibility_id("docx-accessibility-list")
-                .w_full()
-                .min_w_0()
-                .gap_3()
-                .px(px(18.))
-                .py(px(8.)),
-            cx,
-            total,
-            |this, delta, count| {
-                let next = crate::shell::chrome::step_list_index(
-                    this.doc_state().and_then(|s| s.accessibility_selected),
-                    delta,
-                    count,
-                );
-                if let Some(st) = this.doc_state_mut() {
-                    st.accessibility_selected = next;
-                }
-            },
-            move |this, cx| {
-                let idx = this
-                    .doc_state()
-                    .and_then(|s| s.accessibility_selected)
-                    .unwrap_or(0)
-                    .min(total - 1);
-                let at = jump_targets[idx];
-                this.jump_to_accessibility_issue_at(at, Some(idx), cx);
-            },
-        );
-
-        if issues.is_empty() {
-            let passed_label = crate::shell::i18n::text("docx.accessibility.passed");
-            body = body.child(
-                h_flex()
-                    .id("docx-accessibility-passed")
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(passed_label.clone())
-                    .gap_2()
-                    .items_center()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().primary.opacity(0.35))
-                    .bg(cx.theme().primary.opacity(0.08))
-                    .child(Icon::new(Material("check_circle")).size(px(20.)).flex_none().text_color(cx.theme().primary))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(passed_label))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(crate::shell::i18n::text("_docx.no-accessibility-issues-were-found-in-the-docume"))),
+        let summary_text = (!is_clean).then(|| {
+            let error_count = issues
+                .iter()
+                .filter(|i| i.category == IssueCategory::Error)
+                .count();
+            let warn_count = issues
+                .iter()
+                .filter(|i| i.category == IssueCategory::Warning)
+                .count();
+            let notice_count = issues
+                .iter()
+                .filter(|i| i.category == IssueCategory::Notice)
+                .count();
+            crate::shell::i18n::format(
+                "_docx.check-results-errors-errors-warnings-warnings-no",
+                &[
+                    (
+                        "errors",
+                        &crate::shell::i18n::plural("count.errors", Some(error_count as u64), &[]),
                     ),
-            );
-        } else {
-            let error_count = issues.iter().filter(|i| i.category == IssueCategory::Error).count();
-            let warn_count = issues.iter().filter(|i| i.category == IssueCategory::Warning).count();
-            let notice_count = issues.iter().filter(|i| i.category == IssueCategory::Notice).count();
-
-            body = body.child(
-                div().text_sm().text_color(cx.theme().muted_foreground).child(
-                    crate::shell::i18n::format(
-                        "_docx.check-results-errors-errors-warnings-warnings-no",
-                        &[
-                            ("errors", &crate::shell::i18n::plural("count.errors", Some(error_count as u64), &[])),
-                            ("warnings", &crate::shell::i18n::plural("count.warnings", Some(warn_count as u64), &[])),
-                            ("notices", &crate::shell::i18n::plural("count.hints", Some(notice_count as u64), &[])),
-                        ],
+                    (
+                        "warnings",
+                        &crate::shell::i18n::plural("count.warnings", Some(warn_count as u64), &[]),
                     ),
-                ),
-            );
+                    (
+                        "notices",
+                        &crate::shell::i18n::plural("count.hints", Some(notice_count as u64), &[]),
+                    ),
+                ],
+            )
+            .to_string()
+        });
 
-            if truncated {
-                body = body.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(crate::shell::i18n::text("a11y.truncated")),
-                );
-            }
-
-            // Cap rendered cards at 200 for snappy layout while keeping the full report in memory (T26).
-            for (idx, issue) in issues.into_iter().take(200).enumerate() {
+        let cards = issues
+            .into_iter()
+            .take(MAX_ACCESSIBILITY_CARDS)
+            .enumerate()
+            .map(|(idx, issue)| {
                 let at = issue.at;
                 let rule = issue.rule;
-                let can_fix_contrast = matches!(
-                    rule,
-                    AccessibilityRuleId::InsufficientContrast | AccessibilityRuleId::InsufficientNonTextContrast
-                );
-                let can_fix_header = rule == AccessibilityRuleId::MissingTableHeader;
-                let is_selected = selected_idx == Some(idx);
-                let (icon_name, icon_color, border_color, bg_color) = match issue.category {
-                    IssueCategory::Error => (
-                        "error",
-                        cx.theme().danger,
-                        if is_selected { cx.theme().primary } else { cx.theme().danger.opacity(0.4) },
-                        if is_selected { cx.theme().primary.opacity(0.10) } else { cx.theme().danger.opacity(0.06) },
-                    ),
-                    IssueCategory::Warning => (
-                        "warning",
-                        cx.theme().warning,
-                        if is_selected { cx.theme().primary } else { cx.theme().warning.opacity(0.4) },
-                        if is_selected { cx.theme().primary.opacity(0.10) } else { cx.theme().warning.opacity(0.06) },
-                    ),
-                    IssueCategory::Notice => (
-                        "info",
-                        cx.theme().primary,
-                        if is_selected { cx.theme().primary } else { cx.theme().border },
-                        if is_selected { cx.theme().primary.opacity(0.10) } else { cx.theme().background },
-                    ),
-                };
-
-                let sev_label = crate::shell::i18n::text(issue.category.i18n_key());
-                let card_aria_label = if issue.target_name.is_empty() {
-                    format!("{sev_label}: {}", issue.title)
-                } else {
-                    format!("{sev_label}: {} — {}", issue.title, issue.target_name)
-                };
-                let card_aria_desc = issue.description.clone();
-
-                let mut item = v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .id(("acc-issue", idx))
-                    .role(gpui_kit::Role::ListItem)
-                    .aria_label(card_aria_label)
-                    .aria_description(card_aria_desc)
-                    .accessibility_id(format!("docx-acc-issue-{idx}"))
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border_color)
-                    .bg(bg_color)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(cx.theme().secondary))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .items_start()
-                            .child(Icon::new(Material(icon_name)).size(px(16.)).flex_none().mt(px(2.)).text_color(icon_color))
-                            .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(issue.title)),
-                    );
-
-                if !issue.target_name.is_empty() {
-                    item = item.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .pl(px(24.))
-                            .child(issue.target_name),
-                    );
+                let mut actions = Vec::new();
+                match issue.fix_type {
+                    IssueFixType::FixContrast => {
+                        actions.push(AccessibilityCardAction {
+                            id: ("docx-acc-fix-contrast", idx).into(),
+                            label: crate::shell::i18n::text("a11y.fix.contrast"),
+                            stop_propagation: true,
+                            on_click: Box::new(move |this, _, cx| {
+                                this.fix_docx_accessibility_contrast(at, rule, cx);
+                            }),
+                        });
+                    }
+                    IssueFixType::EnableTableHeader => {
+                        actions.push(AccessibilityCardAction {
+                            id: ("docx-acc-fix-header", idx).into(),
+                            label: crate::shell::i18n::text("table.header-row"),
+                            stop_propagation: true,
+                            on_click: Box::new(move |this, _, cx| {
+                                this.fix_docx_accessibility_table_header(at, cx);
+                            }),
+                        });
+                    }
+                    IssueFixType::AddAltText | IssueFixType::MarkDecorative => {
+                        actions.push(AccessibilityCardAction {
+                            id: ("docx-acc-mark-decorative", idx).into(),
+                            label: crate::shell::i18n::text("docx.picture.decorative"),
+                            stop_propagation: true,
+                            on_click: Box::new(move |this, _, cx| {
+                                this.mark_docx_accessibility_issue_decorative(at, cx);
+                            }),
+                        });
+                    }
+                    _ => {}
                 }
 
-                item = item
-                    .child(
-                        div().w_full().min_w_0().text_sm().text_color(cx.theme().muted_foreground).pl(px(24.)).child(issue.description),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                AccessibilityIssueCard {
+                    card_id: ("acc-issue", idx).into(),
+                    accessibility_id: format!("docx-acc-issue-{idx}"),
+                    severity: issue.category,
+                    title: issue.title,
+                    target_name: issue.target_name,
+                    description: issue.description,
+                    selected: selected_idx == Some(idx),
+                    show_severity_icon: true,
+                    on_click: Box::new(move |this, _, cx| {
                         this.jump_to_accessibility_issue_at(at, Some(idx), cx);
-                    }));
-
-                if can_fix_contrast || can_fix_header {
-                    let mut actions = h_flex().w_full().flex_wrap().gap_1().pl(px(24.)).pt(px(2.));
-                    if can_fix_contrast {
-                        actions = actions.child(
-                            crate::shell::chrome::action_button(("docx-acc-fix-contrast", idx))
-                                .label(crate::shell::i18n::text("a11y.fix.contrast"))
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.fix_docx_accessibility_contrast(at, rule, cx);
-                                })),
-                        );
-                    }
-                    if can_fix_header {
-                        actions = actions.child(
-                            crate::shell::chrome::action_button(("docx-acc-fix-header", idx))
-                                .label(crate::shell::i18n::text("table.header-row"))
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.fix_docx_accessibility_table_header(at, cx);
-                                })),
-                        );
-                    }
-                    item = item.child(actions);
+                    }),
+                    on_right_click: Some(Box::new(move |this, pos, window, cx| {
+                        this.open_docx_accessibility_issue_context_menu(idx, pos, window, cx);
+                    })),
+                    actions,
                 }
+            })
+            .collect();
 
-                body = body.child(item);
-            }
-        }
-
-        Some(SidebarPanel {
-            title: crate::shell::i18n::text("docx.accessibility.title"),
-            body: body.into_any_element(),
-        })
+        Some(accessibility_panel::render_accessibility_panel(
+            AccessibilityPanelConfig {
+                title: crate::shell::i18n::text("docx.accessibility.title"),
+                list_container_id: "docx-accessibility-list",
+                items_list_id: None,
+                list_aria_label: crate::shell::i18n::text("docx.accessibility.title"),
+                header_desc: None,
+                summary_text,
+                message: String::new(),
+                truncated,
+                is_clean,
+                passed_id: "docx-accessibility-passed",
+                passed_title: crate::shell::i18n::text("docx.accessibility.passed"),
+                passed_subtitle: crate::shell::i18n::text(
+                    "_docx.no-accessibility-issues-were-found-in-the-docume",
+                ),
+                passed_with_icon: true,
+                total_issues: total,
+                cards,
+                on_step: |this, delta, count| {
+                    let next = crate::shell::chrome::step_list_index(
+                        this.doc_state().and_then(|s| s.accessibility_selected),
+                        delta,
+                        count,
+                    );
+                    if let Some(st) = this.doc_state_mut() {
+                        st.accessibility_selected = next;
+                    }
+                },
+                on_activate: Box::new(move |this, cx| {
+                    if total == 0 {
+                        return;
+                    }
+                    let idx = this
+                        .doc_state()
+                        .and_then(|s| s.accessibility_selected)
+                        .unwrap_or(0)
+                        .min(total - 1);
+                    let at = jump_targets[idx];
+                    this.jump_to_accessibility_issue_at(at, Some(idx), cx);
+                }),
+                footer: None,
+            },
+            cx,
+        ))
     }
 }
 

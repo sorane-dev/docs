@@ -266,6 +266,7 @@ pub mod icons;
 pub mod palette;
 pub mod compatibility_panel;
 pub mod repair_panel;
+pub mod accessibility_panel;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;
 pub mod menu_bar;
