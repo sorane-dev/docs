@@ -280,6 +280,71 @@ fn phase1_jpeg_and_bmp_export_from_office_docs() {
             .expect("valid BMP");
         assert!(img.width() > 50 && img.height() > 50);
     }
+
+    // PNG without GPU/Vulkan driver (CPU fallback for ibisjp/ibis-office#524)
+    let png_out = dir.join("png");
+    let out = run_cli(&[
+        "--export",
+        "png",
+        "--dpi",
+        "72",
+        "--out-dir",
+        png_out.to_str().unwrap(),
+        pptx.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "png export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pngs = files_with_ext(&png_out, "png");
+    assert_eq!(pngs.len(), 2, "2 slides -> 2 PNGs: {pngs:?}");
+    for p in &pngs {
+        let bytes = std::fs::read(p).unwrap();
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']), "PNG header in {}", p.display());
+        let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .expect("valid PNG");
+        assert!(img.width() > 50 && img.height() > 50);
+    }
+
+    // Multi-page TIFF and image PDF without GPU/Vulkan driver
+    let tif_out = dir.join("tif");
+    let out = run_cli(&[
+        "--export",
+        "tif",
+        "--dpi",
+        "72",
+        "--out-dir",
+        tif_out.to_str().unwrap(),
+        pptx.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "tif export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tifs = files_with_ext(&tif_out, "tif");
+    assert_eq!(tifs.len(), 1, "multipage TIFF written: {tifs:?}");
+    assert!(std::fs::metadata(&tifs[0]).unwrap().len() > 256);
+
+    let pdf_img_out = dir.join("pdf-image");
+    let out = run_cli(&[
+        "--export",
+        "pdf-image",
+        "--dpi",
+        "72",
+        "--out-dir",
+        pdf_img_out.to_str().unwrap(),
+        docx.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "pdf-image export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pdf_imgs = files_with_ext(&pdf_img_out, "pdf");
+    assert_eq!(pdf_imgs.len(), 1, "pdf-image written: {pdf_imgs:?}");
+    assert!(std::fs::read(&pdf_imgs[0]).unwrap().starts_with(b"%PDF-"));
 }
 
 #[test]

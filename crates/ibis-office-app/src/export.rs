@@ -2384,11 +2384,14 @@ pub(crate) fn render_with_print_options(
     #[cfg(target_os = "macos")]
     gpui_macos::set_font_smoothing(false);
     let mut lap_at = crate::clock::Instant::now();
-    // CPU-raster fallback: when JPEG/BMP is requested on a headless server with no GPU renderer,
-    // collect vector `PaintRecord`s without a GPU and rasterize via `svg_vector` + `resvg`.
+    // CPU-raster fallback: when a raster export (PNG/JPEG/BMP/TIFF/pdf-image) is requested on a
+    // headless server with no GPU/Vulkan/OpenGL renderer, collect vector `PaintRecord`s without a
+    // GPU and rasterize via `svg_vector` + `resvg`.
     #[cfg(headless_export)]
-    let cpu_image_fallback = matches!(options.format, Format::Jpeg | Format::Bmp)
-        && crate::shell::headless::headless_renderer().is_none();
+    let cpu_image_fallback = matches!(
+        options.format,
+        Format::Png | Format::Jpeg | Format::Bmp | Format::Tiff | Format::PdfImage
+    ) && crate::shell::headless::headless_renderer().is_none();
     #[cfg(not(headless_export))]
     let cpu_image_fallback = false;
     let use_vector_pipeline = options.format.is_vector() || cpu_image_fallback;
@@ -2518,7 +2521,9 @@ pub(crate) fn render_with_print_options(
         }
         (Format::Pdf, None) => Some(crate::pdf_vector::PdfWriter::new(ts.clone())),
         (Format::Svg, None) => Some(crate::pdf_vector::PdfWriter::new(ts.clone())),
-        (Format::Jpeg | Format::Bmp, None) if cpu_image_fallback => Some(crate::pdf_vector::PdfWriter::new(ts.clone())),
+        (Format::Png | Format::Jpeg | Format::Bmp | Format::Tiff | Format::PdfImage, None) if cpu_image_fallback => {
+            Some(crate::pdf_vector::PdfWriter::new(ts.clone()))
+        }
         (Format::Pdf, Some(pdfa)) => {
             if pdfa.part.is_tagged() {
                 crate::pdf_ua::preflight_pdf_ua(&presentation, pdfa.part.label())?;
@@ -2903,20 +2908,28 @@ pub(crate) fn render_with_print_options(
             }
         }
         #[cfg(headless_export)]
-        if cpu_image_fallback && matches!(options.format, Format::Jpeg | Format::Bmp) {
+        if cpu_image_fallback
+            && matches!(
+                options.format,
+                Format::Png | Format::Jpeg | Format::Bmp | Format::Tiff | Format::PdfImage
+            )
+        {
             let svgs = writer.finish_svg()?;
-            let dpi = if options.dpi > 0 { options.dpi } else { 150 };
+            let dpi = if options.dpi > 0 {
+                options.dpi
+            } else {
+                crate::shell::settings_dialog::export_dpi()
+            };
             for (idx, svg) in svgs.iter().enumerate() {
+                let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+                    .map_err(|e| format!("SVG parse failed: {e}"))?;
+                let sz = tree.size();
                 let (w_px, h_px) = if options.width > 0 {
-                    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
-                        .map_err(|e| format!("SVG parse failed: {e}"))?;
-                    let sz = tree.size();
-                    let h = ((options.width as f32) * sz.height() / sz.width().max(1.0)).round().max(1.0) as u32;
+                    let h = ((options.width as f32) * sz.height() / sz.width().max(1.0))
+                        .round()
+                        .max(1.0) as u32;
                     (options.width, h)
                 } else {
-                    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
-                        .map_err(|e| format!("SVG parse failed: {e}"))?;
-                    let sz = tree.size();
                     crate::pdf_x::flatten_pixel_size((sz.width(), sz.height()), dpi)
                 };
                 let rgb = crate::svg_vector::rasterize_svg_to_rgb(svg, w_px, h_px)?;
@@ -2927,6 +2940,13 @@ pub(crate) fn render_with_print_options(
                 let img = image::RgbaImage::from_raw(w_px, h_px, rgba)
                     .ok_or_else(|| "cannot construct raster image".to_string())?;
                 match options.format {
+                    Format::Png => {
+                        let path = options.out_dir.join(format!("{}-{:02}.png", options.name, idx + 1));
+                        let per_inch = (w_px as f64 / (sz.width().max(1.0) as f64 / 72.0))
+                            .max(h_px as f64 / (sz.height().max(1.0) as f64 / 72.0));
+                        write_png_with_density(&img, &path, per_inch)?;
+                        println!("{}", path.display());
+                    }
                     Format::Jpeg => {
                         let path = options.out_dir.join(format!("{}-{:02}.jpg", options.name, idx + 1));
                         write_jpeg_with_quality(&img, &path, print_opts.jpeg_quality)?;
@@ -2936,6 +2956,9 @@ pub(crate) fn render_with_print_options(
                         let path = options.out_dir.join(format!("{}-{:02}.bmp", options.name, idx + 1));
                         write_bmp(&img, &path)?;
                         println!("{}", path.display());
+                    }
+                    Format::Tiff | Format::PdfImage => {
+                        pages.push((img, (sz.width(), sz.height())));
                     }
                     _ => {}
                 }
@@ -2950,19 +2973,21 @@ pub(crate) fn render_with_print_options(
     }
     if options.format == Format::PdfImage {
         let path = options.out_dir.join(format!("{}.pdf", options.name));
-        // ノート ページ: each slide's picture above its notes.
-        if options.outline_pages {
-            // アウトライン: no pictures, the text of the slides.
-            let text = outline_text(&presentation, &numbers);
-            pages = crate::export_print::outline_pages(&text, &options.handout_marks, &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
-        } else if options.notes_pages {
-            let images: Vec<image::RgbaImage> = pages.into_iter().map(|(image, _)| image).collect();
-            let notes = notes_texts(&presentation, &numbers, options);
-            pages = crate::export_print::notes_pages(&images, &notes, &options.handout_marks, &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
-        } else if let Some(per_page) = options.handout {
-            // 配布資料: the slides' pictures put on pages.
-            let images: Vec<image::RgbaImage> = pages.into_iter().map(|(image, _)| image).collect();
-            pages = crate::export_print::handouts(&images, per_page, options.frame, options.handout_landscape, &marks_with_numbers(options, &presentation, &numbers), &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
+        if !cpu_image_fallback {
+            // ノート ページ: each slide's picture above its notes.
+            if options.outline_pages {
+                // アウトライン: no pictures, the text of the slides.
+                let text = outline_text(&presentation, &numbers);
+                pages = crate::export_print::outline_pages(&text, &options.handout_marks, &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
+            } else if options.notes_pages {
+                let images: Vec<image::RgbaImage> = pages.into_iter().map(|(image, _)| image).collect();
+                let notes = notes_texts(&presentation, &numbers, options);
+                pages = crate::export_print::notes_pages(&images, &notes, &options.handout_marks, &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
+            } else if let Some(per_page) = options.handout {
+                // 配布資料: the slides' pictures put on pages.
+                let images: Vec<image::RgbaImage> = pages.into_iter().map(|(image, _)| image).collect();
+                pages = crate::export_print::handouts(&images, per_page, options.frame, options.handout_landscape, &marks_with_numbers(options, &presentation, &numbers), &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
+            }
         }
         write_pdf(&path, &pages, options.paper.filter(|_| handout_paper(options).is_none()).map(|p| (p, options.fit_paper)),
             document_properties(&presentation))?;
