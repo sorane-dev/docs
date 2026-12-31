@@ -107,7 +107,7 @@ impl BaseEditor {
         self.open_docx_repair_with(panel, cx);
     }
 
-    pub(crate) fn close_docx_repair_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_docx_repair_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.doc_state_mut() {
             state.repair = None;
         }
