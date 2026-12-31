@@ -195,7 +195,7 @@ fn differences(got: &[Measure], want: &[Measure]) -> Vec<String> {
 /// The book `name` printed by `format` is Excel's print of it.
 fn like_excel(name: &str, format: Format) {
     let Some(path) = book(name) else { return };
-    let tag = format!("{name}_{}", match format { Format::Png => "png", Format::Pdf => "pdf", Format::PdfImage => "pdf_image" });
+    let tag = format!("{name}_{}", match format { Format::Png => "png", Format::Pdf => "pdf", Format::PdfImage => "pdf_image", _ => "other" });
     let Some(excel) = excel(name) else { return };
     let want: Vec<Measure> = excel.iter().map(measure).collect();
     let got: Vec<Measure> = ours(&path, format, &tag).iter().map(measure).collect();

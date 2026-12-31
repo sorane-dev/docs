@@ -94,7 +94,7 @@ pub const PDF_STANDARDS: [&str; 5] = ["pdf", "pdf-ua-1", "pdfa-2a", "pdfa-2b", "
 pub const MCP_EXPORT_FORMATS: [&str; 7] = ["pdf", "png", "pdf-ua-1", "pdfa-2a", "pdfa-2b", "pdfa-3b", "pptx"];
 
 /// CLI `--export` help list (kept here so `cli_help.rs` does not repeat format extension names).
-pub const CLI_EXPORT_FORMATS_HELP: &str = "png, pdf, pdf-ua-1, pdfa-2a, pdfa-2b, pdfa-3b, pdf-image, html, md, pptx, docx, txt, ai-json, lawxml, lawtext, sbom-review, sbom-table, tls-cbom, cbom-plan, cbom-check, row-heights, ui";
+pub const CLI_EXPORT_FORMATS_HELP: &str = "png, jpg, bmp, svg, pdf, pdf-ua-1, pdfa-2a, pdfa-2b, pdfa-3b, pdfx-1a, pdfx-3, pdfx-4, pdfx-4p, pdf-image, html, md, pptx, docx, txt, ai-json, lawxml, lawtext, sbom-review, sbom-table, tls-cbom, cbom-plan, cbom-check, row-heights, ui";
 
 /// What the app does with the files of a group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

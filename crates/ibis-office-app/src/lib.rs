@@ -80,6 +80,10 @@ mod export_text;
 mod pdf_ua;
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export, in_app_export))]
 mod pdf_vector;
+#[cfg(headless_export)]
+mod pdf_x;
+#[cfg(headless_export)]
+mod svg_vector;
 #[cfg(any(target_family = "wasm", in_app_export))]
 mod web_pdf;
 #[cfg(target_family = "wasm")]
@@ -843,6 +847,30 @@ struct Args {
     /// 用紙 (#225): `--print-paper <name>` puts the pages on a paper, `--no-print-fit-paper` at 100 % instead of scaled to it.
     print_paper: Option<String>,
     no_print_fit_paper: bool,
+    /// JPEG encoder quality (`--jpeg-quality 1..=100`, default 90).
+    jpeg_quality: Option<u8>,
+    /// CMYK ICC profile file path for PDF/X and CMYK export (`--icc-profile <file>`).
+    icc_profile: Option<std::path::PathBuf>,
+    /// PDF/X OutputConditionIdentifier (`--icc-output-condition <id>`).
+    icc_output_condition: Option<String>,
+    /// PDF/X OutputIntent RegistryName (`--icc-registry <url>`).
+    icc_registry: Option<String>,
+    /// PDF/X-4p external ICC profile URL (`--icc-profile-url <url>`).
+    icc_profile_url: Option<String>,
+    /// Override ICC OutputIntent embedding (`--embed-output-intent` / `--no-embed-output-intent`).
+    embed_output_intent: Option<bool>,
+    /// Bleed margin in millimetres (`--bleed <mm>`).
+    bleed_mm: Option<f32>,
+    /// PDF/X transparency policy (`--pdf-transparency auto|flatten|keep`).
+    pdf_transparency: Option<String>,
+    /// Force CMYK conversion even on PDF/X-3/X-4/X-4p (`--pdf-cmyk`).
+    pdf_cmyk: bool,
+    /// Emit pages in reverse order (`--pdf-reverse-pages`).
+    pdf_reverse_pages: bool,
+    /// Fail vs warn on PDF/X preflight violation (`--pdf-error-on-fault` / `--no-pdf-error-on-fault`).
+    pdf_error_on_fault: Option<bool>,
+    /// Target standard for `--check pdf-x` (`--pdfx-profile 1a|3|4|4p`).
+    pdfx_profile: Option<String>,
     /// 配布資料: a landscape page, and what it carries (header, date, footer, page numbers).
     handout_landscape: bool,
     notes_pages: bool,
@@ -1061,6 +1089,40 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--print-frame" => args.print_frame = true,
             "--print-paper" => args.print_paper = Some(value()?),
             "--no-print-fit-paper" => args.no_print_fit_paper = true,
+            "--jpeg-quality" => {
+                let q: u8 = value()?
+                    .parse()
+                    .ok()
+                    .filter(|v: &u8| (1..=100).contains(v))
+                    .ok_or_else(|| "--jpeg-quality needs a number from 1 to 100".to_string())?;
+                args.jpeg_quality = Some(q);
+            }
+            "--icc-profile" | "--pdfprofile" => args.icc_profile = Some(value()?.into()),
+            "--icc-output-condition" => args.icc_output_condition = Some(value()?),
+            "--icc-registry" => args.icc_registry = Some(value()?),
+            "--icc-profile-url" => args.icc_profile_url = Some(value()?),
+            "--embed-output-intent" => args.embed_output_intent = Some(true),
+            "--no-embed-output-intent" => args.embed_output_intent = Some(false),
+            "--bleed" => {
+                let mm: f32 = value()?
+                    .parse()
+                    .ok()
+                    .filter(|v: &f32| v.is_finite() && *v >= 0.0 && *v <= 100.0)
+                    .ok_or_else(|| "--bleed needs a non-negative number in millimetres (0..=100)".to_string())?;
+                args.bleed_mm = Some(mm);
+            }
+            "--pdf-transparency" => {
+                let v = value()?;
+                if !matches!(v.as_str(), "auto" | "flatten" | "keep") {
+                    return Err(format!("--pdf-transparency takes auto, flatten or keep: {v}"));
+                }
+                args.pdf_transparency = Some(v);
+            }
+            "--pdf-cmyk" => args.pdf_cmyk = true,
+            "--pdf-reverse-pages" => args.pdf_reverse_pages = true,
+            "--pdf-error-on-fault" => args.pdf_error_on_fault = Some(true),
+            "--no-pdf-error-on-fault" => args.pdf_error_on_fault = Some(false),
+            "--pdfx-profile" => args.pdfx_profile = Some(value()?),
             "--handout-landscape" => args.handout_landscape = true,
             "--notes-pages" => args.notes_pages = true,
             "--outline-pages" => args.outline_pages = true,
@@ -1372,11 +1434,11 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         if args.export.is_some() {
             return Err("--check cannot be combined with --export".into());
         }
-        if target != CHECK_TARGETS {
+        if !matches!(target, "pdf-ua" | "pdf-x") {
             return Err(unknown_check_target_error(target));
         }
         if args.path.is_none() {
-            return Err("--check pdf-ua requires a PDF file path".into());
+            return Err(format!("--check {target} requires a PDF file path"));
         }
     }
     Ok(args)
@@ -1428,10 +1490,13 @@ fn handout_marks(args: &Args, data: &[u8]) -> export_print::HandoutMarks {
     export_print::HandoutMarks { header: args.handout_header.clone(), date: date.filter(|_| !args.no_handout_date), footer: args.handout_footer.clone(), number, layout: ibis_formats::handout_master::layout(data).ok(), notes: ibis_formats::handout_master::notes_frames(data).ok(), vertical_order: args.handout_order_vertical, slide_numbers: Vec::new(), slide_size_pt: None, on_paper: None }
 }
 
-/// Whether `--export <name>` makes a PDF: `pdf`, the picture PDF and the PDF/A and PDF/UA forms.
+/// Whether `--export <name>` makes a PDF: `pdf`, the picture PDF, PDF/A, PDF/UA, and PDF/X forms.
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export, in_app_export))]
 fn is_pdf_export(name: &str) -> bool {
-    name == "pdf" || name == "pdf-image" || pdf_vector::PdfAPart::of_format(name).is_some()
+    name == "pdf"
+        || name == "pdf-image"
+        || pdf_vector::PdfAPart::of_format(name).is_some()
+        || ibis_office_pdf::ibis_pdf::PdfXStandard::from_cli_name(name).is_some()
 }
 
 /// The options of an export from the arguments `--export` takes (`file` the file's bytes, for the notes' formatting and the handout master).
@@ -1442,8 +1507,8 @@ fn export_options(args: &Args, format: export::Format, out_dir: std::path::PathB
         format,
         out_dir,
         name,
-        // A picture (PNG, the pictures of a PDF) is as wide as the page at the resolution (`--dpi`, or the settings'), unless `--width` says; the vector PDF's own width stays (#358).
-        width: args.width.unwrap_or(if matches!(format, export::Format::Pdf) { 1920 } else { 0 }),
+        // A picture (PNG, JPEG, BMP, the pictures of a PDF) is as wide as the page at the resolution (`--dpi`, or the settings'), unless `--width` says; vector PDF/SVG keep their own width (#358).
+        width: args.width.unwrap_or(if matches!(format, export::Format::Pdf | export::Format::Svg) { 1920 } else { 0 }),
         dpi: args.dpi.unwrap_or(0),
         slides,
         layout: args.layout,
@@ -1508,7 +1573,7 @@ fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 /// The targets `--check` takes (the usage, parser, and error share this one list; #417 D10).
-pub(crate) const CHECK_TARGETS: &str = "pdf-ua";
+pub(crate) const CHECK_TARGETS: &str = "pdf-ua, pdf-x";
 
 /// Error message for an unknown `--check` target, built from [`CHECK_TARGETS`] alone.
 pub(crate) fn unknown_check_target_error(other: &str) -> String {
@@ -1525,20 +1590,59 @@ pub fn check_pdf_ua_bytes(bytes: &[u8]) -> Result<(serde_json::Value, i32), Stri
     Ok((json, exit_code))
 }
 
+/// Inspect PDF bytes for ISO 15930 PDF/X compliance (1a, 3, 4, or 4p).
+pub fn check_pdf_x_bytes(bytes: &[u8], expected: Option<ibis_office_pdf::ibis_pdf::PdfXStandard>) -> Result<(serde_json::Value, i32), String> {
+    let report = ibis_office_pdf::ibis_pdf::inspect_pdf_x(bytes, expected).map_err(|e| e.to_string())?;
+    let checks: Vec<serde_json::Value> = report
+        .checks
+        .iter()
+        .map(|c| serde_json::json!({ "id": c.id, "passed": c.passed, "detail": c.detail }))
+        .collect();
+    let json = serde_json::json!({
+        "passed": report.passed,
+        "standard": report.standard.map(|s| s.version_label()),
+        "declared_version": report.declared_version,
+        "output_condition_identifier": report.output_condition_identifier,
+        "has_embedded_icc": report.has_embedded_icc,
+        "has_external_icc_ref": report.has_external_icc_ref,
+        "page_count": report.page_count,
+        "checks": checks,
+    });
+    let exit_code = if report.passed { 0 } else { 1 };
+    Ok((json, exit_code))
+}
+
 /// `--check TARGET FILE`: headless inspection without opening a window (#417 D10 / T28–T29).
 #[cfg(not(target_family = "wasm"))]
 fn run_check(args: &Args, target: &str) -> Result<i32, String> {
-    if target != CHECK_TARGETS {
+    if !matches!(target, "pdf-ua" | "pdf-x") {
         return Err(unknown_check_target_error(target));
     }
-    let path = args.path.as_deref().ok_or_else(|| "--check pdf-ua requires a PDF file path".to_string())?;
+    let path = args.path.as_deref().ok_or_else(|| format!("--check {target} requires a PDF file path"))?;
     const MAX_CHECK_PDF_BYTES: u64 = 512 * 1024 * 1024;
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.len() > MAX_CHECK_PDF_BYTES {
         return Err(format!("{}: exceeds the 512 MiB inspection limit", path.display()));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (json, exit_code) = check_pdf_ua_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (json, exit_code) = match target {
+        "pdf-ua" => check_pdf_ua_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
+        "pdf-x" => {
+            let expected = match args.pdfx_profile.as_deref() {
+                None => None,
+                Some("1a") => Some(ibis_office_pdf::ibis_pdf::PdfXStandard::X1a2001),
+                Some("3") => Some(ibis_office_pdf::ibis_pdf::PdfXStandard::X32002),
+                Some("4") => Some(ibis_office_pdf::ibis_pdf::PdfXStandard::X4),
+                Some("4p") => Some(ibis_office_pdf::ibis_pdf::PdfXStandard::X4p),
+                Some(other) => match ibis_office_pdf::ibis_pdf::PdfXStandard::from_cli_name(other) {
+                    Some(std) => Some(std),
+                    None => return Err(format!("--pdfx-profile takes 1a, 3, 4 or 4p: {other}")),
+                },
+            };
+            check_pdf_x_bytes(&bytes, expected).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        _ => return Err(unknown_check_target_error(target)),
+    };
     let text = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
     if let Some(out) = &args.out_file {
         if out.exists() {
@@ -2175,7 +2279,89 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         std::fs::write(&out_path, text.as_bytes()).map_err(|e| format!("{}: {e}", out_path.display()))?;
         return Ok(());
     }
-    if ibis_formats::document_types::is_markdown(format) || matches!(format, "svg" | "bpmn" | "docx" | "pptx" | "xlsx" | "csv" | "tsv" | "unpack" | "lawxml" | "lawtext" | "ai-json") {
+    if format == "svg" {
+        let path = args
+            .path
+            .as_deref()
+            .ok_or("name the Office document, PDF, XPS, OFD, CAD, GIS, or drawing file to export")?;
+        let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
+        std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        let raw_data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        let specialized_svg = if ibis_formats::gis::is_shp(&raw_data) {
+            let res = if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
+            } else {
+                ibis_formats::gis::to_svg(&raw_data)
+            };
+            Some(res)
+        } else {
+            match ibis_formats::extract::export_svg(ext.as_deref(), &raw_data) {
+                Ok(Some(svg)) => Some(Ok(svg)),
+                Err(e) => Some(Err(e)),
+                Ok(None)
+                    if ext.as_deref() == Some("gpkg")
+                        || ibis_formats::geopackage::is_geopackage(&raw_data) =>
+                {
+                    Some(Err(ibis_formats::Error::new("GeoPackage has no drawable vector layer")))
+                }
+                Ok(None) if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) => {
+                    Some(Err(ibis_formats::Error::new("No GeoJSON geometry to preview")))
+                }
+                Ok(None) if ibis_formats::point_cloud::is_point_cloud(&raw_data) => {
+                    Some(Err(ibis_formats::Error::new("LAS/LAZ has no points")))
+                }
+                Ok(None) if ibis_formats::landxml::is_landxml(&raw_data) => {
+                    Some(Err(ibis_formats::Error::new(
+                        "J-LandXML has no visible TIN faces or alignment elements",
+                    )))
+                }
+                Ok(None) => {
+                    if let Some(id) = ibis_formats::format_registry::non_svg_format_id(
+                        ext.as_deref(),
+                        &raw_data,
+                    ) {
+                        Some(Err(ibis_formats::Error::new(format!(
+                            "Format '{id}' does not support SVG export"
+                        ))))
+                    } else if matches!(
+                        ext.as_deref(),
+                        Some(
+                            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "rtf" | "odt"
+                                | "xlsx" | "xlsm" | "xltx" | "xltm" | "xls" | "xlt" | "ods" | "csv" | "tsv"
+                                | "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm" | "ppt" | "pot" | "pps" | "odp"
+                                | "md" | "markdown" | "txt" | "epub" | "hwp" | "hwpx" | "jtd" | "jtt" | "jttc"
+                                | "pdf" | "xps" | "oxps" | "ofd" | "vsdx"
+                        )
+                    ) {
+                        // Fall through to headless page-level PaintRecord -> SVG export below.
+                        None
+                    } else {
+                        Some(ibis_formats::cad::to_svg(&raw_data))
+                    }
+                }
+            }
+        };
+        if let Some(svg_res) = specialized_svg {
+            let svg = svg_res.map_err(|e| format!("{}: {e}", path.display()))?;
+            let out_path = args
+                .out_file
+                .clone()
+                .unwrap_or_else(|| out_dir.join(format!("{stem}.svg")));
+            std::fs::write(&out_path, svg.as_bytes())
+                .map_err(|e| format!("{}: {e}", out_path.display()))?;
+            println!("{}", out_path.display());
+            return Ok(());
+        }
+    }
+    if ibis_formats::document_types::is_markdown(format) || matches!(format, "bpmn" | "docx" | "pptx" | "xlsx" | "csv" | "tsv" | "unpack" | "lawxml" | "lawtext" | "ai-json") {
         let path = args
             .path
             .as_deref()
@@ -2233,55 +2419,6 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase());
-        if format == "svg" {
-            let svg = if ibis_formats::gis::is_shp(&raw_data) {
-                if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
-                    ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
-                } else {
-                    ibis_formats::gis::to_svg(&raw_data)
-                }
-            } else {
-                match ibis_formats::extract::export_svg(ext.as_deref(), &raw_data) {
-                    Ok(Some(svg)) => Ok(svg),
-                    Err(e) => Err(e),
-                    Ok(None)
-                        if ext.as_deref() == Some("gpkg")
-                            || ibis_formats::geopackage::is_geopackage(&raw_data) =>
-                    {
-                        Err(ibis_formats::Error::new("GeoPackage has no drawable vector layer"))
-                    }
-                    Ok(None) if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) => {
-                        Err(ibis_formats::Error::new("No GeoJSON geometry to preview"))
-                    }
-                    Ok(None) if ibis_formats::point_cloud::is_point_cloud(&raw_data) => {
-                        Err(ibis_formats::Error::new("LAS/LAZ has no points"))
-                    }
-                    Ok(None) if ibis_formats::landxml::is_landxml(&raw_data) => {
-                        Err(ibis_formats::Error::new(
-                            "J-LandXML has no visible TIN faces or alignment elements",
-                        ))
-                    }
-                    Ok(None) => {
-                        if let Some(id) = ibis_formats::format_registry::non_svg_format_id(
-                            ext.as_deref(),
-                            &raw_data,
-                        ) {
-                            Err(ibis_formats::Error::new(format!(
-                                "Format '{id}' does not support SVG export"
-                            )))
-                        } else {
-                            ibis_formats::cad::to_svg(&raw_data)
-                        }
-                    }
-                }
-            }
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-            let out_path = out_dir.join(format!("{stem}.svg"));
-            std::fs::write(&out_path, svg.as_bytes())
-                .map_err(|e| format!("{}: {e}", out_path.display()))?;
-            println!("{}", out_path.display());
-            return Ok(());
-        }
         if matches!(format, "md" | "markdown") {
             let registered_md = if ibis_formats::gis::is_shp(&raw_data) {
                 let res = if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
@@ -2832,8 +2969,12 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 return Ok(());
             }
             "png" => export::Format::Png,
+            "jpg" | "jpeg" => export::Format::Jpeg,
+            "bmp" => export::Format::Bmp,
+            "svg" => export::Format::Svg,
             "tif" | "tiff" => export::Format::Tiff,
             "pdf" | "pdfua" => export::Format::Pdf,
+            "pdfx-1a" | "pdfx-3" | "pdfx-4" | "pdfx-4p" => export::Format::Pdf,
             name if pdf_vector::PdfAPart::of_format(name).is_some() => export::Format::Pdf,
             "pdf-image" => export::Format::PdfImage,
             other => return Err(cli_help::unknown_export_format_error(other)),
@@ -2860,7 +3001,41 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             let source = (part == pdf_vector::PdfAPart::A3b).then(|| (file_name.unwrap_or_else(|| "document".into()), source));
             options.pdfa = Some(pdf_vector::PdfA { part, source });
         }
-        export::export_with_slide_size(presentation, &options, args.png_slide_size)
+        let mut print_opts = export::PrintExportOptions {
+            jpeg_quality: args.jpeg_quality.unwrap_or(90),
+            pdfx: None,
+            reverse_pages: args.pdf_reverse_pages,
+            out_file: args.out_file.clone(),
+        };
+        if let Some(standard) = ibis_office_pdf::ibis_pdf::PdfXStandard::from_cli_name(format_name) {
+            let mut pdfx = pdf_x::PdfXOptions::new(standard);
+            pdfx.icc_profile_path = args.icc_profile.clone();
+            pdfx.output_condition_identifier = args.icc_output_condition.clone();
+            pdfx.registry_name = args.icc_registry.clone();
+            pdfx.external_icc_url = args.icc_profile_url.clone();
+            pdfx.embed_output_intent = args.embed_output_intent;
+            if let Some(mm) = args.bleed_mm {
+                pdfx.bleed_mm = mm;
+            }
+            if let Some(t) = args.pdf_transparency.as_deref() {
+                pdfx.transparency = match t {
+                    "flatten" => pdf_x::TransparencyMode::Flatten,
+                    "keep" => pdf_x::TransparencyMode::Keep,
+                    _ => pdf_x::TransparencyMode::Auto,
+                };
+            }
+            if let Some(dpi) = args.dpi {
+                pdfx.flatten_dpi = dpi;
+            }
+            if let Some(eof) = args.pdf_error_on_fault {
+                pdfx.error_on_fault = eof;
+            }
+            if args.pdf_cmyk {
+                pdfx.force_cmyk = true;
+            }
+            print_opts.pdfx = Some(pdfx);
+        }
+        export::export_with_print_options(presentation, &options, args.png_slide_size, &print_opts)
     }
     #[cfg(not(headless_export))]
     {

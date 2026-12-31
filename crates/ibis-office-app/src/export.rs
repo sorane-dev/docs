@@ -52,6 +52,12 @@ pub struct TextBounds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
+    /// Baseline JPEG image per page (composited over white).
+    Jpeg,
+    /// 24-bit RGB Windows BMP image per page (composited over white).
+    Bmp,
+    /// Standalone vector SVG 1.1 per page (from GPUI `PaintRecord`s, no GPU required).
+    Svg,
     /// Vector graphics.
     Pdf,
     /// A picture per page.
@@ -61,8 +67,38 @@ pub enum Format {
 }
 
 impl Format {
+    fn is_vector(self) -> bool {
+        matches!(self, Self::Pdf | Self::Svg)
+    }
+
     fn is_vector_pdf(self) -> bool {
         matches!(self, Self::Pdf)
+    }
+}
+
+/// Additional print/image export options passed without breaking upstream `Options` literal sites.
+#[derive(Clone, Debug)]
+pub struct PrintExportOptions {
+    /// JPEG quality (`1..=100`, default 90).
+    pub jpeg_quality: u8,
+    /// Commercial-print PDF/X (1a / 3 / 4 / 4p) configuration.
+    #[cfg(headless_export)]
+    pub pdfx: Option<crate::pdf_x::PdfXOptions>,
+    /// Emit pages in reverse order (`--pdf-reverse-pages`).
+    pub reverse_pages: bool,
+    /// Optional explicit output file path (`--out-file`).
+    pub out_file: Option<std::path::PathBuf>,
+}
+
+impl Default for PrintExportOptions {
+    fn default() -> Self {
+        Self {
+            jpeg_quality: 90,
+            #[cfg(headless_export)]
+            pdfx: None,
+            reverse_pages: false,
+            out_file: None,
+        }
     }
 }
 
@@ -108,6 +144,45 @@ pub fn png_with_density(image: &image::RgbaImage, per_inch: f64) -> Result<Vec<u
 
 fn write_png_with_density(image: &image::RgbaImage, path: &Path, per_inch: f64) -> Result<(), String> {
     std::fs::write(path, png_with_density(image, per_inch)?).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "export"))]
+fn composite_rgba_to_rgb(image: &image::RgbaImage) -> image::RgbImage {
+    let (w, h) = image.dimensions();
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    for p in image.pixels() {
+        let [r, g, b, a] = p.0;
+        if a == 255 {
+            rgb.extend_from_slice(&[r, g, b]);
+        } else {
+            let alpha = a as u16;
+            let inv = 255 - alpha;
+            rgb.push(((r as u16 * alpha + 255 * inv) / 255) as u8);
+            rgb.push(((g as u16 * alpha + 255 * inv) / 255) as u8);
+            rgb.push(((b as u16 * alpha + 255 * inv) / 255) as u8);
+        }
+    }
+    image::RgbImage::from_raw(w, h, rgb).expect("rgb buffer matches dimensions")
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "export"))]
+fn write_jpeg_with_quality(image: &image::RgbaImage, path: &Path, quality: u8) -> Result<(), String> {
+    let rgb = composite_rgba_to_rgb(image);
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100));
+    encoder
+        .encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    write_whole(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "export"))]
+fn write_bmp(image: &image::RgbaImage, path: &Path) -> Result<(), String> {
+    let rgb = composite_rgba_to_rgb(image);
+    let mut bytes = Vec::new();
+    rgb.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Bmp)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    write_whole(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The most pixels a picture has (width times height): PowerPoint 365 scales a larger one down, keeping its shape (measured 2026-12-02, `tasks/doc/reports/2026-12-02-358-powerpoint-export-rules.md`: 5.08 cm square at 5000 dpi gives 10000 x 10000, 25.4 x 25.5 cm at 1000 dpi gives 9980 x 10020).
@@ -1856,9 +1931,47 @@ pub(crate) fn export_with_slide_size(
     options: &Options,
     png_slide_size: bool,
 ) -> Result<(), String> {
-    let made = render(presentation, options, png_slide_size)?;
+    export_with_print_options(presentation, options, png_slide_size, &PrintExportOptions::default())
+}
+
+pub(crate) fn export_with_print_options(
+    presentation: Presentation,
+    options: &Options,
+    png_slide_size: bool,
+    print_opts: &PrintExportOptions,
+) -> Result<(), String> {
+    let made = render_with_print_options(presentation, options, png_slide_size, print_opts)?;
     if let Some(writer) = made.writer {
-        let path = options.out_dir.join(format!("{}.pdf", options.name));
+        #[cfg(headless_export)]
+        if options.format == Format::Svg {
+            let svgs = writer.finish_svg()?;
+            if svgs.is_empty() {
+                return Err("SVG export produced no pages".into());
+            }
+            if svgs.len() == 1
+                && let Some(out_file) = &print_opts.out_file
+            {
+                if let Some(parent) = out_file.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                }
+                write_whole(out_file, svgs[0].as_bytes()).map_err(|e| format!("{}: {e}", out_file.display()))?;
+                println!("{}", out_file.display());
+            } else {
+                for (i, svg) in svgs.iter().enumerate() {
+                    let path = options.out_dir.join(format!("{}-{:02}.svg", options.name, i + 1));
+                    write_whole(&path, svg.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+                    println!("{}", path.display());
+                }
+            }
+            return Ok(());
+        }
+        let path = print_opts
+            .out_file
+            .clone()
+            .unwrap_or_else(|| options.out_dir.join(format!("{}.pdf", options.name)));
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
         let finished = finish_pdf(writer)?;
         for warning in &finished.warnings {
             eprintln!("ibisOffice: {warning}");
@@ -2241,9 +2354,18 @@ pub(crate) fn pptx(mut presentation: Presentation, source: &ibis_formats::Source
 /// The pages as `options` say: PNG pictures and the picture PDF are written to `options.out_dir` (not in the browser); the vector
 /// PDF is returned, for the caller to write (the file, or the browser's download or the host's storage).
 pub(crate) fn render(
+    presentation: Presentation,
+    options: &Options,
+    png_slide_size: bool,
+) -> Result<Rendered, String> {
+    render_with_print_options(presentation, options, png_slide_size, &PrintExportOptions::default())
+}
+
+pub(crate) fn render_with_print_options(
     mut presentation: Presentation,
     options: &Options,
     png_slide_size: bool,
+    print_opts: &PrintExportOptions,
 ) -> Result<Rendered, String> {
     // Every picture is drawn in an export, whatever the limit of the screen is (#323 E07).
     let _every_picture = ibis_office_base::picture_cache::unlimited();
@@ -2262,8 +2384,16 @@ pub(crate) fn render(
     #[cfg(target_os = "macos")]
     gpui_macos::set_font_smoothing(false);
     let mut lap_at = crate::clock::Instant::now();
+    // CPU-raster fallback: when JPEG/BMP is requested on a headless server with no GPU renderer,
+    // collect vector `PaintRecord`s without a GPU and rasterize via `svg_vector` + `resvg`.
+    #[cfg(headless_export)]
+    let cpu_image_fallback = matches!(options.format, Format::Jpeg | Format::Bmp)
+        && crate::shell::headless::headless_renderer().is_none();
+    #[cfg(not(headless_export))]
+    let cpu_image_fallback = false;
+    let use_vector_pipeline = options.format.is_vector() || cpu_image_fallback;
     #[cfg(not(any(target_family = "wasm", quicklook_export, in_app_export)))]
-    let (_platform, mut cx) = headless_app_with_renderer(options.format != Format::Pdf);
+    let (_platform, mut cx) = headless_app_with_renderer(!use_vector_pipeline);
     #[cfg(any(quicklook_export, in_app_export))]
     let (_platform, mut cx) = headless_app();
     #[cfg(target_family = "wasm")]
@@ -2271,7 +2401,7 @@ pub(crate) fn render(
     lap("headless app", &mut lap_at);
     // Picture decoding runs on real threads.
     cx.allow_parking();
-    if options.format.is_vector_pdf() {
+    if use_vector_pipeline {
         let (normalized, _) = ibis_doc_model::pup_compat::normalize_presentation_compat_pup(&presentation);
         if let std::borrow::Cow::Owned(p) = normalized {
             presentation = p;
@@ -2292,7 +2422,7 @@ pub(crate) fn render(
         // coordinates PowerPoint's (2026-10-06, tasks/doc/pptx-pdf-vs-png.md:
         // exact matched PowerPoint's PDF coordinates in 32 more tests and in
         // none fewer).
-        resources.exact = presentation.flow.is_some() || presentation.workbook.is_some() || options.format.is_vector_pdf();
+        resources.exact = presentation.flow.is_some() || presentation.workbook.is_some() || use_vector_pipeline;
         // K0119 M6: a test's reference export draws the pictures by the SVG way (`EXPORT_FORCE_DERIVED`).
         #[cfg(feature = "scenarios")]
         resources.force_derived(EXPORT_FORCE_DERIVED.with(|on| on.get()));
@@ -2372,15 +2502,23 @@ pub(crate) fn render(
 
     lap("pictures, density", &mut lap_at);
     let mut pages = Vec::new();
-    crate::render::shape_view::record_table_cells(options.format.is_vector_pdf());
+    crate::render::shape_view::record_table_cells(use_vector_pipeline);
     // On a paper (the vector PDF) a line keeps its width: the PDF writer draws it in whole pixels of the printer (`PdfWriter::fit_to_paper`).
-    crate::render::shape_view::exact_lines(options.format.is_vector_pdf() && options.paper.is_some());
+    crate::render::shape_view::exact_lines(use_vector_pipeline && options.paper.is_some());
     // A flowing document's links per page (they are found from its layout, not from the slides the pages are painted as).
     // Where the text of each shape of the page last drawn is (the PDF's links of the runs that are links).
     let link_positions: Rc<RefCell<Vec<(ibis_doc_model::ShapeId, crate::render::rich_text::TextPositions)>>> = Rc::new(RefCell::new(Vec::new()));
-    let document_links = (options.format.is_vector_pdf()).then(|| presentation.flow.as_ref().map(|f| crate::docx::flow_layout::page_links(f, &resources))).flatten();
+    let document_links = use_vector_pipeline.then(|| presentation.flow.as_ref().map(|f| crate::docx::flow_layout::page_links(f, &resources))).flatten();
     let mut vector = match (options.format, &options.pdfa) {
+        #[cfg(headless_export)]
+        (Format::Pdf, None) if print_opts.pdfx.is_some() => {
+            let pdfx = print_opts.pdfx.as_ref().unwrap();
+            let props = document_properties(&presentation);
+            Some(crate::pdf_vector::PdfWriter::new_pdfx(ts.clone(), pdfx, props, &options.name)?)
+        }
         (Format::Pdf, None) => Some(crate::pdf_vector::PdfWriter::new(ts.clone())),
+        (Format::Svg, None) => Some(crate::pdf_vector::PdfWriter::new(ts.clone())),
+        (Format::Jpeg | Format::Bmp, None) if cpu_image_fallback => Some(crate::pdf_vector::PdfWriter::new(ts.clone())),
         (Format::Pdf, Some(pdfa)) => {
             if pdfa.part.is_tagged() {
                 crate::pdf_ua::preflight_pdf_ua(&presentation, pdfa.part.label())?;
@@ -2404,6 +2542,7 @@ pub(crate) fn render(
     if let Some(writer) = vector.as_mut() {
         writer.set_print_color(options.color);
         writer.set_ai_disclosure(document_properties(&presentation));
+        writer.set_reverse_pages(print_opts.reverse_pages);
     }
     // 配布資料, ノート ページ and アウトライン of a presentation (and N-up pages of a flow document) in the vector PDF: the slides' records are kept to be put on those pages.
     let pages_asked = vector.is_some()
@@ -2712,8 +2851,24 @@ pub(crate) fn render(
                     std::fs::write(&path, points).map_err(|e| format!("{}: {e}", path.display()))?;
                 }
             }
+            #[cfg(all(not(target_family = "wasm"), feature = "export"))]
+            Format::Jpeg => {
+                let path = options.out_dir.join(format!("{}-{number:02}.jpg", options.name));
+                write_jpeg_with_quality(&image, &path, print_opts.jpeg_quality)?;
+                println!("{}", path.display());
+            }
+            #[cfg(not(all(not(target_family = "wasm"), feature = "export")))]
+            Format::Jpeg => return Err("JPEG export requires the desktop export feature".into()),
+            #[cfg(all(not(target_family = "wasm"), feature = "export"))]
+            Format::Bmp => {
+                let path = options.out_dir.join(format!("{}-{number:02}.bmp", options.name));
+                write_bmp(&image, &path)?;
+                println!("{}", path.display());
+            }
+            #[cfg(not(all(not(target_family = "wasm"), feature = "export")))]
+            Format::Bmp => return Err("BMP export requires the desktop export feature".into()),
             Format::PdfImage | Format::Tiff => pages.push((image, (area.width as f32 / 12_700.0, area.height as f32 / 12_700.0))),
-            Format::Pdf => {}
+            Format::Pdf | Format::Svg => {}
         }
     }
     lap("all pages", &mut lap_at);
@@ -2747,7 +2902,51 @@ pub(crate) fn render(
                 writer.fit_to_paper(paper, options.fit_paper);
             }
         }
-        pdf_writer = Some(writer);
+        #[cfg(headless_export)]
+        if cpu_image_fallback && matches!(options.format, Format::Jpeg | Format::Bmp) {
+            let svgs = writer.finish_svg()?;
+            let dpi = if options.dpi > 0 { options.dpi } else { 150 };
+            for (idx, svg) in svgs.iter().enumerate() {
+                let (w_px, h_px) = if options.width > 0 {
+                    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+                        .map_err(|e| format!("SVG parse failed: {e}"))?;
+                    let sz = tree.size();
+                    let h = ((options.width as f32) * sz.height() / sz.width().max(1.0)).round().max(1.0) as u32;
+                    (options.width, h)
+                } else {
+                    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+                        .map_err(|e| format!("SVG parse failed: {e}"))?;
+                    let sz = tree.size();
+                    crate::pdf_x::flatten_pixel_size((sz.width(), sz.height()), dpi)
+                };
+                let rgb = crate::svg_vector::rasterize_svg_to_rgb(svg, w_px, h_px)?;
+                let mut rgba = Vec::with_capacity((w_px as usize) * (h_px as usize) * 4);
+                for px in rgb.chunks_exact(3) {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+                let img = image::RgbaImage::from_raw(w_px, h_px, rgba)
+                    .ok_or_else(|| "cannot construct raster image".to_string())?;
+                match options.format {
+                    Format::Jpeg => {
+                        let path = options.out_dir.join(format!("{}-{:02}.jpg", options.name, idx + 1));
+                        write_jpeg_with_quality(&img, &path, print_opts.jpeg_quality)?;
+                        println!("{}", path.display());
+                    }
+                    Format::Bmp => {
+                        let path = options.out_dir.join(format!("{}-{:02}.bmp", options.name, idx + 1));
+                        write_bmp(&img, &path)?;
+                        println!("{}", path.display());
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            pdf_writer = Some(writer);
+        }
+        #[cfg(not(headless_export))]
+        {
+            pdf_writer = Some(writer);
+        }
     }
     if options.format == Format::PdfImage {
         let path = options.out_dir.join(format!("{}.pdf", options.name));

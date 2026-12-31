@@ -16,6 +16,7 @@ pub mod crypt;
 pub mod interpret;
 pub mod pdfa;
 pub mod pdfua;
+pub mod pdfx;
 pub mod page_ops;
 pub mod redaction;
 #[cfg(feature = "interpret")]
@@ -42,6 +43,9 @@ pub use pdfua::{
     McidContent, PDF_UA_CHECK_COUNT, PDF_UA_CHECK_SPECS, PdfUaCheckId, PdfUaCheckItem,
     PdfUaCheckSpec, PdfUaReport, PdfUaStructureReport, StructNodeSummary, inspect_pdf_ua,
     inspect_pdf_ua_structure,
+};
+pub use pdfx::{
+    PdfXCheckItem, PdfXReport, PdfXStampOptions, PdfXStandard, inspect_pdf_x, stamp_pdf_x,
 };
 pub use redaction::{
     DecodedRaster, EncryptionPolicy, ImageDecoderFn, LabelFont, LeakCheckReport, LeakCheckSpec,

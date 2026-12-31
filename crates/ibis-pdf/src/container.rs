@@ -448,12 +448,31 @@ impl PdfContainer {
         nums
     }
 
+    /// Point the latest revision's trailer `/Info` entry at `id`.
+    pub fn set_trailer_info(&mut self, id: ObjectId) {
+        let idx = self.latest_revision_index();
+        self.revisions[idx]
+            .trailer
+            .set(b"Info".to_vec(), CosObj::Ref(id));
+    }
+
     /// Save the PDF using the requested [`SaveMode`].
     pub fn save(&mut self, mode: SaveMode) -> Result<Vec<u8>> {
         match mode {
             SaveMode::Incremental => self.save_incremental(),
             SaveMode::FullRewrite => self.save_full_rewrite(),
         }
+    }
+
+    /// Save a clean full rewrite with an explicit PDF header version (e.g. `"1.4"` or `"1.6"`)
+    /// and a guaranteed trailer `/ID` array as required by ISO 15930 (PDF/X).
+    pub fn save_full_rewrite_with_version(&mut self, pdf_version: &str) -> Result<Vec<u8>> {
+        self.save_full_rewrite_flat_with_version(
+            None,
+            StripMetadataOptions::default(),
+            pdf_version,
+            true,
+        )
     }
 
     fn save_incremental(&self) -> Result<Vec<u8>> {
@@ -529,6 +548,16 @@ impl PdfContainer {
         encryption: Option<&Encryption>,
         strip: StripMetadataOptions,
     ) -> Result<Vec<u8>> {
+        self.save_full_rewrite_flat_with_version(encryption, strip, "1.7", false)
+    }
+
+    fn save_full_rewrite_flat_with_version(
+        &mut self,
+        encryption: Option<&Encryption>,
+        strip: StripMetadataOptions,
+        pdf_version: &str,
+        ensure_file_id: bool,
+    ) -> Result<Vec<u8>> {
         let latest_trailer = self.revisions[self.latest_revision_index()].trailer.clone();
         let root_id = latest_trailer.get_ref(b"Root");
         let names_dict_id = if strip.strip_embedded_files_and_js
@@ -577,7 +606,15 @@ impl PdfContainer {
         } else {
             latest_trailer.get(b"Info").cloned()
         };
-        self.emit_rewritten_pdf(objects, root_ref, info_ref, encryption)
+        let existing_id = latest_trailer.get(b"ID").cloned();
+        self.emit_rewritten_pdf_with_version(
+            objects,
+            root_ref,
+            info_ref,
+            encryption,
+            pdf_version,
+            if ensure_file_id { Some(existing_id) } else { None },
+        )
     }
 
     fn save_full_rewrite_gc(
@@ -798,11 +835,24 @@ impl PdfContainer {
         info_ref: Option<CosObj>,
         encryption: Option<&Encryption>,
     ) -> Result<Vec<u8>> {
+        self.emit_rewritten_pdf_with_version(objects, root_ref, info_ref, encryption, "1.7", None)
+    }
+
+    fn emit_rewritten_pdf_with_version(
+        &self,
+        objects: Vec<(ObjectId, CosObj)>,
+        root_ref: Option<CosObj>,
+        info_ref: Option<CosObj>,
+        encryption: Option<&Encryption>,
+        pdf_version: &str,
+        ensure_file_id: Option<Option<CosObj>>,
+    ) -> Result<Vec<u8>> {
         use std::io::Write as _;
 
         // limit-ok: sized by the file's own length, which the caller already holds in memory
         let mut out = Vec::with_capacity(self.raw.len());
-        out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        let _ = write!(out, "%PDF-{pdf_version}\n");
+        out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
 
         let mut offsets: BTreeMap<u32, (u16, usize)> = BTreeMap::new();
         for (id, obj) in objects {
@@ -852,6 +902,14 @@ impl PdfContainer {
             if let Some(file_id) = &encryption.id {
                 trailer.set(b"ID".to_vec(), file_id.clone());
             }
+        } else if let Some(existing_id) = ensure_file_id {
+            let id_array = existing_id.unwrap_or_else(|| {
+                use md5::Digest as _;
+                let digest: [u8; 16] = md5::Md5::digest(&out).into();
+                let s = CosObj::Str(crate::cos::CosString::Hex(digest.to_vec()));
+                CosObj::Array(vec![s.clone(), s])
+            });
+            trailer.set(b"ID".to_vec(), id_array);
         }
         out.extend_from_slice(b"trailer\n");
         write_cos(&CosObj::Dict(trailer), &self.raw, &mut out);

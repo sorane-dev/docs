@@ -31,19 +31,19 @@ pub type Variations = Vec<([u8; 4], f32)>;
 
 /// How far a synthetic italic slants (x by this much of y), and the width of a synthetic bold's outline in ems: as the
 /// screen draws them (the macOS text system).
-const SYNTHETIC_SLANT: f32 = 0.2;
-const SYNTHETIC_BOLD_STROKE: f32 = 0.035;
+pub(crate) const SYNTHETIC_SLANT: f32 = 0.2;
+pub(crate) const SYNTHETIC_BOLD_STROKE: f32 = 0.035;
 
 /// A page to write: its records, the window's width in logical pixels and
 /// device pixels per logical one, and its size in points.
-struct PendingPage {
-    page_pt: (f32, f32),
+pub(crate) struct PendingPage {
+    pub(crate) page_pt: (f32, f32),
     /// The page's number in its document (from 1; the slide's or the document page's), when the caller said: where a link to a page goes to.
-    number: Option<usize>,
+    pub(crate) number: Option<usize>,
     /// The hyperlinks on the page (`/Subtype /Link` annotations).
-    links: Vec<PageLink>,
+    pub(crate) links: Vec<PageLink>,
     /// What the page is made of, in order: one window's records for a slide's page, several for a handout or notes page.
-    layers: Vec<Layer>,
+    pub(crate) layers: Vec<Layer>,
 }
 
 /// Where a link on a page goes.
@@ -136,6 +136,18 @@ pub struct PdfWriter {
     /// Tagged PDF / PDF/UA-1 structure tree & outline builder (#417 Stage 3, active only for `PdfAPart::is_tagged()`).
     tagged: Option<crate::pdf_ua::TaggedPdfBuilder>,
     ai_disclosure: Option<ibis_formats::ai_disclosure::AiDisclosure>,
+    /// Commercial-print PDF/X (1a / 3 / 4 / 4p) configuration and resolved CMYK ICC converter.
+    #[cfg(headless_export)]
+    pdfx: Option<PdfXState>,
+    /// Emit pages in reverse order (`--pdf-reverse-pages`).
+    reverse_pages: bool,
+}
+
+#[cfg(headless_export)]
+struct PdfXState {
+    options: crate::pdf_x::PdfXOptions,
+    profile: crate::pdf_x::ResolvedCmykProfile,
+    title: String,
 }
 
 ibis_tls::thread_local! {
@@ -150,7 +162,7 @@ pub(crate) fn copy_fonts_for_tests(copy: bool) {
 }
 
 /// The bytes of a font as the PDF writer holds them: a copy the text system gave, or the font file mapped (never unmapped: see `shape_view::mapped_font_file`).
-enum FontBytes {
+pub(crate) enum FontBytes {
     Shared(Arc<Vec<u8>>),
     Mapped(&'static [u8]),
 }
@@ -338,9 +350,66 @@ impl PdfWriter {
         Ok(Self::with_document(text_system, document, Some(pdfa.part)))
     }
 
+    /// A writer configured for commercial-print ISO 15930 PDF/X (1a, 3, 4, or 4p) with CMYK/ICC
+    /// color management and optional hybrid transparency flattening.
+    #[cfg(headless_export)]
+    pub fn new_pdfx(
+        text_system: Arc<TextSystem>,
+        pdfx: &crate::pdf_x::PdfXOptions,
+        properties: &ibis_doc_model::DocProperties,
+        name: &str,
+    ) -> Result<Self, String> {
+        let profile = crate::pdf_x::ResolvedCmykProfile::resolve(pdfx)?;
+        let version = match pdfx.standard {
+            ibis_pdf::PdfXStandard::X1a2001 | ibis_pdf::PdfXStandard::X32002 => {
+                krilla::configure::PdfVersion::Pdf14
+            }
+            ibis_pdf::PdfXStandard::X4 | ibis_pdf::PdfXStandard::X4p => {
+                krilla::configure::PdfVersion::Pdf16
+            }
+        };
+        let configuration = krilla::configure::ConfigurationBuilder::new()
+            .with_version(version)
+            .finish()
+            .map_err(|e| format!("{}: {e:?}", pdfx.standard.version_label()))?;
+        let mut document = Document::new_with(krilla::SerializeSettings {
+            configuration,
+            xmp_metadata: true,
+            enable_tagging: false,
+            ..Default::default()
+        });
+        let created = properties.created.as_deref().and_then(pdf_date).unwrap_or_else(pdf_now);
+        let text = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        let title = text(&properties.title).unwrap_or_else(|| name.to_string());
+        let mut metadata = krilla::metadata::Metadata::new()
+            .title(title.clone())
+            .creator("ibisOffice".into())
+            .producer(format!("ibisOffice {}", env!("CARGO_PKG_VERSION")))
+            .creation_date(created);
+        if let Some(author) = text(&properties.creator) {
+            metadata = metadata.authors(vec![author]);
+        }
+        if let Some(subject) = text(&properties.subject).or_else(|| text(&properties.description)) {
+            metadata = metadata.description(subject);
+        }
+        document.set_metadata(metadata);
+        let mut writer = Self::with_document(text_system, document, None);
+        writer.pdfx = Some(PdfXState {
+            options: pdfx.clone(),
+            profile,
+            title,
+        });
+        Ok(writer)
+    }
+
     /// Attach a semantic structure tree & outline plan for PDF/UA-1 / PDF/A-2a export (#417 Stage 3).
     pub fn set_tagged_plan(&mut self, plan: crate::pdf_ua::DocumentStructurePlan) {
         self.tagged = Some(crate::pdf_ua::TaggedPdfBuilder::new(plan));
+    }
+
+    /// Emit pages in reverse order (`--pdf-reverse-pages`).
+    pub fn set_reverse_pages(&mut self, reverse: bool) {
+        self.reverse_pages = reverse;
     }
 
     fn with_document(text_system: Arc<TextSystem>, document: Document, archival: Option<PdfAPart>) -> Self {
@@ -365,6 +434,9 @@ impl PdfWriter {
             archival,
             tagged: None,
             ai_disclosure: None,
+            #[cfg(headless_export)]
+            pdfx: None,
+            reverse_pages: false,
         }
     }
 
@@ -575,11 +647,65 @@ impl PdfWriter {
     }
 
     // limit-ok: the buffer is as long as the picture bytes in memory
-    fn write_page(&mut self, page_idx: usize, pending: &PendingPage, index_of: &HashMap<usize, usize>) {
+    fn write_page(&mut self, page_idx: usize, pending: &PendingPage, index_of: &HashMap<usize, usize>) -> Result<(), String> {
         let page_pt = pending.page_pt;
-        let Some(settings) = PageSettings::from_wh(page_pt.0, page_pt.1) else { return };
+        #[cfg(headless_export)]
+        let bleed = self.pdfx.as_ref().map_or(0.0, |x| x.options.bleed_pt());
+        #[cfg(not(headless_export))]
+        let bleed = 0.0f32;
+        let media_w = page_pt.0 + bleed * 2.0;
+        let media_h = page_pt.1 + bleed * 2.0;
+        let Some(mut settings) = PageSettings::from_wh(media_w, media_h) else { return Ok(()) };
+        #[cfg(headless_export)]
+        if self.pdfx.is_some() {
+            if let Some(trim) = krilla::geom::Rect::from_xywh(bleed, bleed, page_pt.0.max(0.1), page_pt.1.max(0.1)) {
+                settings = settings.with_trim_box(Some(trim));
+            }
+            if bleed > 0.0
+                && let Some(bleed_rect) = krilla::geom::Rect::from_xywh(0.0, 0.0, media_w.max(0.1), media_h.max(0.1))
+            {
+                settings = settings.with_bleed_box(Some(bleed_rect));
+            }
+        }
+
+        // Hybrid transparency flattening (PDF/X-1a, PDF/X-3, or explicit `--pdf-transparency flatten`):
+        // pages without transparency remain 100% vector; pages with live alpha/shadows are rasterized
+        // at high DPI via pure-CPU `usvg`+`resvg` over white and embedded as an opaque image with no SMask.
+        #[cfg(headless_export)]
+        if let Some(pdfx) = &self.pdfx
+            && pdfx.options.should_flatten_transparency()
+            && crate::pdf_x::page_has_transparency(pending)
+        {
+            let svg = crate::svg_vector::render_page_svg(pending, &self.fonts, self.print_color, self.round_lines, false);
+            let (w_px, h_px) = crate::pdf_x::flatten_pixel_size(page_pt, pdfx.options.flatten_dpi);
+            let rgb = crate::svg_vector::rasterize_svg_to_rgb(&svg, w_px, h_px)?;
+            let flat_image = if pdfx.options.uses_cmyk_output() {
+                let cmyk = pdfx.profile.rgb_buffer_to_cmyk(&rgb);
+                crate::pdf_x::cmyk_custom_image(cmyk, None, w_px, h_px)?
+            } else {
+                crate::pdf_x::opaque_rgb_custom_image(rgb, w_px, h_px)?
+            };
+            let mut page = self.document.start_page_with(settings);
+            let mut surface = page.surface();
+            if bleed > 0.0 {
+                surface.push_transform(&Transform::from_translate(bleed, bleed));
+            }
+            if let Some(draw_size) = Size::from_wh(page_pt.0, page_pt.1) {
+                surface.draw_image(flat_image, draw_size);
+            }
+            if bleed > 0.0 {
+                surface.pop();
+            }
+            surface.finish();
+            page.finish();
+            return Ok(());
+        }
+
         let mut page = self.document.start_page_with(settings);
         let mut surface = page.surface();
+        if bleed > 0.0 {
+            surface.push_transform(&Transform::from_translate(bleed, bleed));
+        }
         let is_tagged = self.tagged.is_some();
         for layer in &pending.layers {
         let (records, scale_factor, k, shift) = (layer.records.as_slice(), layer.scale_factor, layer.k, layer.origin);
@@ -918,7 +1044,7 @@ impl PdfWriter {
                                         to[3] = from[3];
                                     }
                                     apply_color_transform(&mut rgba, &color);
-                                    let i = Image::from_rgba8(rgba, w, h);
+                                    let i = rgba_to_pdf_image(rgba, w, h);
                                     self.images_by_content.entry(content).or_default().push((bytes.to_vec(), i.clone()));
                                     i
                                 }
@@ -1022,36 +1148,59 @@ impl PdfWriter {
         if let Some(tagged) = self.tagged.as_mut() {
             tagged.finish_page();
         }
+        if bleed > 0.0 {
+            surface.pop();
+        }
         surface.finish();
-        for link in &pending.links {
-            let (x, y, w, h) = link.rect;
-            let Some(rect) = krilla::geom::Rect::from_xywh(x, y, w.max(0.1), h.max(0.1)) else { continue };
-            let (target, alt_text) = match &link.to {
-                LinkTo::Url(url) => (
-                    krilla::annotation::Target::Action(krilla::action::Action::Link(krilla::action::LinkAction::new(url.clone()))),
-                    url.clone(),
-                ),
-                LinkTo::Page { number, x, y } => {
-                    let Some(&index) = index_of.get(number) else { continue };
-                    let (dest_x, dest_y) = link_destination(pending.page_pt.1, *x, *y);
-                    (
-                        krilla::annotation::Target::Destination(krilla::destination::Destination::Xyz(krilla::destination::XyzDestination::new(index, krilla::geom::Point::from_xy(dest_x, dest_y)))),
-                        format!("Go to page {number}"),
-                    )
+        #[cfg(headless_export)]
+        let omit_links = self.pdfx.is_some();
+        #[cfg(not(headless_export))]
+        let omit_links = false;
+        if !omit_links {
+            for link in &pending.links {
+                let (x, y, w, h) = link.rect;
+                let Some(rect) = krilla::geom::Rect::from_xywh(x, y, w.max(0.1), h.max(0.1)) else { continue };
+                let (target, alt_text) = match &link.to {
+                    LinkTo::Url(url) => (
+                        krilla::annotation::Target::Action(krilla::action::Action::Link(krilla::action::LinkAction::new(url.clone()))),
+                        url.clone(),
+                    ),
+                    LinkTo::Page { number, x, y } => {
+                        let Some(&index) = index_of.get(number) else { continue };
+                        let (dest_x, dest_y) = link_destination(pending.page_pt.1, *x, *y);
+                        (
+                            krilla::annotation::Target::Destination(krilla::destination::Destination::Xyz(krilla::destination::XyzDestination::new(index, krilla::geom::Point::from_xy(dest_x, dest_y)))),
+                            format!("Go to page {number}"),
+                        )
+                    }
+                };
+                if let Some(tagged) = self.tagged.as_mut() {
+                    let annot = krilla::annotation::Annotation::new_link(
+                        krilla::annotation::LinkAnnotation::new(rect, target),
+                        Some(alt_text),
+                    );
+                    let id = page.add_tagged_annotation(annot);
+                    tagged.push_link_annotation(id, page_idx, rect);
+                } else {
+                    page.add_annotation(krilla::annotation::LinkAnnotation::new(rect, target).into());
                 }
-            };
-            if let Some(tagged) = self.tagged.as_mut() {
-                let annot = krilla::annotation::Annotation::new_link(
-                    krilla::annotation::LinkAnnotation::new(rect, target),
-                    Some(alt_text),
-                );
-                let id = page.add_tagged_annotation(annot);
-                tagged.push_link_annotation(id, page_idx, rect);
-            } else {
-                page.add_annotation(krilla::annotation::LinkAnnotation::new(rect, target).into());
             }
         }
         page.finish();
+        Ok(())
+    }
+
+    /// Render all collected pages as standalone SVG 1.1 strings (one per page).
+    #[cfg(headless_export)]
+    pub fn finish_svg(mut self) -> Result<Vec<String>, String> {
+        self.register_fonts();
+        let mut pages = std::mem::take(&mut self.pages);
+        if self.reverse_pages {
+            pages.reverse();
+        }
+        let svgs = crate::svg_vector::render_pages_svg(&pages, &self.fonts, self.print_color, self.round_lines);
+        crate::render::glyph_text::set_recording(false);
+        Ok(svgs)
     }
 
     /// Write the pages; the PDF's bytes, the (PostScript) names of the
@@ -1068,13 +1217,43 @@ impl PdfWriter {
                 font.outlined = true;
             }
         }
-        let pages = std::mem::take(&mut self.pages);
+        let mut pages = std::mem::take(&mut self.pages);
+        if self.reverse_pages {
+            pages.reverse();
+        }
         let index_of: HashMap<usize, usize> = pages.iter().enumerate().filter_map(|(i, p)| p.number.map(|n| (n, i))).collect();
         PRINT_COLOR.with(|c| c.set(self.print_color));
+        #[cfg(headless_export)]
+        {
+            let active_cmyk = self
+                .pdfx
+                .as_ref()
+                .filter(|x| x.options.uses_cmyk_output())
+                .map(|x| x.profile.clone());
+            let force_opaque = self
+                .pdfx
+                .as_ref()
+                .is_some_and(|x| x.options.should_flatten_transparency());
+            CMYK_CONVERTER.with(|c| *c.borrow_mut() = active_cmyk);
+            FORCE_OPAQUE.with(|f| f.set(force_opaque));
+        }
+        let mut write_err = None;
         for (idx, page) in pages.iter().enumerate() {
-            self.write_page(idx, page, &index_of);
+            if let Err(e) = self.write_page(idx, page, &index_of) {
+                write_err = Some(e);
+                break;
+            }
         }
         PRINT_COLOR.with(|c| c.set(crate::export_print::PrintColor::Color));
+        #[cfg(headless_export)]
+        {
+            CMYK_CONVERTER.with(|c| *c.borrow_mut() = None);
+            FORCE_OPAQUE.with(|f| f.set(false));
+        }
+        if let Some(e) = write_err {
+            crate::render::glyph_text::set_recording(false);
+            return Err(e);
+        }
         if let Some(tagged) = self.tagged.take() {
             tagged.finalize(&mut self.document);
         }
@@ -1088,14 +1267,76 @@ impl PdfWriter {
             crate::render::glyph_text::set_recording(false);
             return Err(format!("{}: {} characters have no font data to embed", part.label(), self.missing_glyphs));
         }
+        #[cfg(headless_export)]
+        if let Some(pdfx) = &self.pdfx
+            && self.missing_glyphs > 0
+            && pdfx.options.error_on_fault
+        {
+            crate::render::glyph_text::set_recording(false);
+            return Err(format!(
+                "{}: {} characters have no font data to embed",
+                pdfx.options.standard.version_label(),
+                self.missing_glyphs
+            ));
+        }
         let fonts: Vec<(Font, String)> = self.fonts.values().flatten().map(|f| (f.font.clone(), font_name(&f.data, f.index))).collect();
         let archival = self.archival;
+        #[cfg(headless_export)]
+        let pdfx_state = self.pdfx.take();
         let pdf = self.document.finish();
         crate::render::glyph_text::set_recording(false);
         let mut pdf = pdf.map_err(|e| match (archival, e) {
             (Some(part), krilla::error::KrillaError::Validation(errors)) => archival_errors(part, &errors, &fonts),
             (_, e) => crate::shell::i18n::format("_app.cannot-write-the-pdf-error", &[("error", &format!("{e:?}"))]),
         })?;
+        #[cfg(headless_export)]
+        if let Some(state) = pdfx_state {
+            let mut container = ibis_pdf::PdfContainer::from_bytes(pdf)
+                .map_err(|e| format!("PDF/X container reopen failed: {e}"))?;
+            let stamp_opts = ibis_pdf::PdfXStampOptions {
+                standard: state.options.standard,
+                output_condition_identifier: state.profile.output_condition_identifier.clone(),
+                output_condition: Some(state.profile.description.clone()),
+                registry_name: state.profile.registry_name.clone(),
+                info: state.profile.description.clone(),
+                icc_profile: Some(state.profile.icc_bytes.clone()),
+                embed_icc_profile: state
+                    .options
+                    .embed_output_intent
+                    .unwrap_or_else(|| state.options.standard.requires_embedded_icc()),
+                external_icc_url: state.options.external_icc_url.clone(),
+                title: state.title.clone(),
+                bleed_pt: state.options.bleed_pt(),
+            };
+            ibis_pdf::stamp_pdf_x(&mut container, &stamp_opts)
+                .map_err(|e| format!("PDF/X stamp failed: {e}"))?;
+            if let Some(disclosure) = self.ai_disclosure.take() {
+                stamp_ai_disclosure(&mut container, &disclosure, false)?;
+            }
+            pdf = container
+                .save_full_rewrite_with_version(state.options.standard.pdf_version())
+                .map_err(|e| format!("PDF/X save failed: {e}"))?;
+            let report = ibis_pdf::inspect_pdf_x(&pdf, Some(state.options.standard))
+                .map_err(|e| format!("PDF/X preflight failed: {e}"))?;
+            if !report.passed {
+                let reasons: Vec<String> = report
+                    .checks
+                    .iter()
+                    .filter(|c| !c.passed)
+                    .map(|c| format!("{}: {}", c.id, c.detail))
+                    .collect();
+                let msg = format!(
+                    "{} conditions not met: {}",
+                    state.options.standard.version_label(),
+                    reasons.join("; ")
+                );
+                if state.options.error_on_fault {
+                    return Err(msg);
+                } else {
+                    eprintln!("ibisOffice warning: {msg}");
+                }
+            }
+        }
         if let Some(disclosure) = self.ai_disclosure {
             let mut container = ibis_pdf::PdfContainer::from_bytes(pdf)
                 .map_err(|e| format!("PDF container reopen failed: {e}"))?;
@@ -1126,26 +1367,28 @@ pub(crate) fn stamp_ai_disclosure(
 
 /// A font as embedded: krilla's font, the characters of its glyphs, its
 /// data (for trying the subset), and the glyphs drawn with it.
-struct PdfFont {
-    font: Font,
-    characters: Arc<HashMap<u32, String>>,
-    data: FontBytes,
-    index: u32,
-    glyph_count: u32,
+pub(crate) struct PdfFont {
+    pub(crate) font: Font,
+    pub(crate) characters: Arc<HashMap<u32, String>>,
+    pub(crate) data: FontBytes,
+    pub(crate) index: u32,
+    pub(crate) glyph_count: u32,
     /// How far the glyphs reach above and below the baseline, in ems (the
     /// font's bounding box).
-    extent: (f32, f32),
+    pub(crate) extent: (f32, f32),
     /// Each glyph's advance, in ems.
-    advances: Vec<f32>,
-    glyphs: Vec<u16>,
-    outlined: bool,
+    pub(crate) advances: Vec<f32>,
+    pub(crate) glyphs: Vec<u16>,
+    pub(crate) outlined: bool,
     /// Drawn emboldened (filled and outlined) and slanted, as the screen draws a font without a bold or italic face.
-    synthetic: (bool, bool),
+    pub(crate) synthetic: (bool, bool),
+    /// Variable-font axis coordinates for outline extraction.
+    pub(crate) variations: Variations,
 }
 
 /// Draw `f` inside `clip` (a rectangle in pixels).
 /// Whether an untransformed glyph run's `reach` (dilated for synthetic slant and minor overhang) intersects `clip`.
-fn glyph_reaches_clip(reach: &Bounds<Pixels>, font_size: Pixels, italic: bool, clip: &Bounds<Pixels>) -> bool {
+pub(crate) fn glyph_reaches_clip(reach: &Bounds<Pixels>, font_size: Pixels, italic: bool, clip: &Bounds<Pixels>) -> bool {
     let pad_x = font_size * if italic { SYNTHETIC_SLANT + 0.05 } else { 0.05 };
     let pad_y = font_size * 0.05;
     let padded = Bounds::from_corners(
@@ -1177,7 +1420,7 @@ fn bounds_to_page_rect(bounds: &Bounds<Pixels>, shift: (f32, f32), k: f32, page_
 }
 
 /// Whether `record` reaches into its clip.
-fn shows(record: &PaintRecord) -> bool {
+pub(crate) fn shows(record: &PaintRecord) -> bool {
     let (bounds, clip) = match record {
         PaintRecord::Quad { bounds, clip, .. } | PaintRecord::Image { bounds, clip, .. } | PaintRecord::Line { bounds, clip, .. } => (*bounds, clip),
         PaintRecord::Shadow { .. } => return true,
@@ -1203,7 +1446,7 @@ fn shows(record: &PaintRecord) -> bool {
 }
 
 /// A part of a picture in its own pixels: left, top, width, height.
-type PixelPart = (u32, u32, u32, u32);
+pub(crate) type PixelPart = (u32, u32, u32, u32);
 
 /// The pixels the crops of one picture may come to in a PDF, in pictures of its size; and what they may come to however small it is. Word has no such limit (it embeds every
 /// crop apart); this keeps a large photograph cropped in a hundred ways from making a file, and using memory, a hundred times its size.
@@ -1213,7 +1456,7 @@ const CROPS_AT_LEAST: u64 = 4_000_000;
 /// The pixels (left, top, width, height) of a picture of `size` pixels drawn at `image` that show in `shown`; `None` when it is the whole. As Word's PDFs have them
 /// (Word 365, 18 crops of a 200 px picture at fractions of a pixel, 2026-12-16): the first one is the one the crop's edge is in, the count is the crop's size rounded, and they
 /// are drawn over the whole frame.
-fn cropped_pixels(image: &Bounds<Pixels>, shown: &Bounds<Pixels>, size: (u32, u32)) -> Option<PixelPart> {
+pub(crate) fn cropped_pixels(image: &Bounds<Pixels>, shown: &Bounds<Pixels>, size: (u32, u32)) -> Option<PixelPart> {
     let side = |from: Pixels, length: Pixels, at: Pixels, shown: Pixels, pixels: u32| {
         let per = pixels as f32 / f32::from(length).max(f32::MIN_POSITIVE);
         // An edge on a pixel's border is at that pixel: as much as the coordinates it was made of can be off by in an `f32` (each rounded twice), in pixels of the picture.
@@ -1228,7 +1471,7 @@ fn cropped_pixels(image: &Bounds<Pixels>, shown: &Bounds<Pixels>, size: (u32, u3
 }
 
 /// The pixels (four bytes each) of the part (left, top, width, height) of a picture `width` across.
-fn part_of_pixels(bytes: &[u8], width: u32, (x, y, w, h): PixelPart) -> Vec<u8> {
+pub(crate) fn part_of_pixels(bytes: &[u8], width: u32, (x, y, w, h): PixelPart) -> Vec<u8> {
     let (x, w) = (x as usize * 4, w as usize * 4);
     bytes.chunks_exact(width as usize * 4).skip(y as usize).take(h as usize).flat_map(|row| &row[x..x + w]).copied().collect()
 }
@@ -1273,7 +1516,7 @@ fn ellipse_path(area: &Bounds<Pixels>) -> Option<Path> {
 }
 
 /// A number that tells color transforms apart (0 for none).
-fn color_hash(color: &gpui_kit::ColorTransform) -> u64 {
+pub(crate) fn color_hash(color: &gpui_kit::ColorTransform) -> u64 {
     if color.kind == 0 {
         return 0;
     }
@@ -1287,12 +1530,12 @@ fn color_hash(color: &gpui_kit::ColorTransform) -> u64 {
 }
 
 /// Put a color transform on RGBA pixels as the GPU's shader does (`ColorTransform::apply_rgba`, the reference of the shaders).
-fn apply_color_transform(rgba: &mut [u8], color: &gpui_kit::ColorTransform) {
+pub(crate) fn apply_color_transform(rgba: &mut [u8], color: &gpui_kit::ColorTransform) {
     color.apply_rgba(rgba);
 }
 
 /// The matrix that mirrors (left-right, top-bottom) and then turns clockwise by `rotation` radians, about the middle of `area` (as the GPU does a sprite).
-fn turn_about(area: &Bounds<Pixels>, rotation: f32, flip_h: bool, flip_v: bool) -> Transform {
+pub(crate) fn turn_about(area: &Bounds<Pixels>, rotation: f32, flip_h: bool, flip_v: bool) -> Transform {
     let (cx, cy) = (f32::from(area.left() + area.right()) / 2.0, f32::from(area.top() + area.bottom()) / 2.0);
     let (sx, sy) = (if flip_h { -1.0 } else { 1.0 }, if flip_v { -1.0 } else { 1.0 });
     let (s, c) = rotation.sin_cos();
@@ -1302,7 +1545,7 @@ fn turn_about(area: &Bounds<Pixels>, rotation: f32, flip_h: bool, flip_v: bool) 
 }
 
 /// Whether `bounds` lie within `clip` (then drawn without it).
-fn within(bounds: &Bounds<Pixels>, clip: &Bounds<Pixels>) -> bool {
+pub(crate) fn within(bounds: &Bounds<Pixels>, clip: &Bounds<Pixels>) -> bool {
     let e = gpui_kit::px(0.01);
     bounds.left() >= clip.left() - e && bounds.top() >= clip.top() - e && bounds.right() <= clip.right() + e && bounds.bottom() <= clip.bottom() + e
 }
@@ -1429,13 +1672,34 @@ impl Grid {
     }
 
     /// The picture of `alpha` (0 to 1 at each cell) in `rgba`'s colour, and the rectangle it covers.
-    fn image(&self, alpha: &[f32], rgba: Rgba) -> (Image, Bounds<Pixels>) {
-        let (r, g, b) = print_color().map_for(crate::export_print::PaintKind::Fill, ((rgba.r * 255.0).round() as u8, (rgba.g * 255.0).round() as u8, (rgba.b * 255.0).round() as u8));
+    fn rgba_pixels(&self, alpha: &[f32], rgba: Rgba, mode: crate::export_print::PrintColor) -> (Vec<u8>, u32, u32, Bounds<Pixels>) {
+        let (r, g, b) = mode.map_for(crate::export_print::PaintKind::Fill, ((rgba.r * 255.0).round() as u8, (rgba.g * 255.0).round() as u8, (rgba.b * 255.0).round() as u8));
         let pixels: Vec<u8> = alpha.iter().flat_map(|c| [r, g, b, (c * rgba.a * 255.0).round().clamp(0.0, 255.0) as u8]).collect();
-        let image = Image::from_rgba8(pixels, self.cols as u32, self.rows as u32);
         let rect = Bounds::new(gpui_kit::point(gpui_kit::px(self.left), gpui_kit::px(self.top)), gpui_kit::size(gpui_kit::px(self.cols as f32 * self.pitch), gpui_kit::px(self.rows as f32 * self.pitch)));
+        (pixels, self.cols as u32, self.rows as u32, rect)
+    }
+
+    fn image(&self, alpha: &[f32], rgba: Rgba) -> (Image, Bounds<Pixels>) {
+        let (pixels, w, h, rect) = self.rgba_pixels(alpha, rgba, print_color());
+        let image = rgba_to_pdf_image(pixels, w, h);
         (image, rect)
     }
+}
+
+/// Raw RGBA pixels of a blurred drop shadow (shared with `svg_vector`).
+#[cfg(headless_export)]
+pub(crate) fn shadow_rgba(bounds: &Bounds<Pixels>, radii: &Corners<Pixels>, shadow_color: Hsla, sigma: f32, mode: crate::export_print::PrintColor) -> Option<(Vec<u8>, u32, u32, Bounds<Pixels>)> {
+    let rgba = shadow_color.to_rgb();
+    let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if rgba.a <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+        return None;
+    }
+    let sigma = sigma.max(0.0);
+    let margin = 3.0 * sigma;
+    let grid = Grid::over(f32::from(bounds.left()) - margin, f32::from(bounds.top()) - margin, bw + 2.0 * margin, bh + 2.0 * margin, sigma);
+    let mut coverage = grid.coverage(bounds, radii);
+    grid.blur(&mut coverage, sigma);
+    Some(grid.rgba_pixels(&coverage, rgba, mode))
 }
 
 /// The picture of a blurred shadow: the rounded rectangle `bounds` (the shadow before it is blurred), its coverage blurred by a Gaussian of deviation
@@ -1472,6 +1736,17 @@ fn inner_shadow_alpha(element: &Bounds<Pixels>, element_radii: &Corners<Pixels>,
     Some((grid, alpha))
 }
 
+/// Raw RGBA pixels of an inner shadow (shared with `svg_vector`).
+#[cfg(headless_export)]
+pub(crate) fn inner_shadow_rgba(element: &Bounds<Pixels>, element_radii: &Corners<Pixels>, hole: &Bounds<Pixels>, hole_radii: &Corners<Pixels>, shadow_color: Hsla, sigma: f32, mode: crate::export_print::PrintColor) -> Option<(Vec<u8>, u32, u32, Bounds<Pixels>)> {
+    let rgba = shadow_color.to_rgb();
+    if rgba.a <= 0.0 {
+        return None;
+    }
+    let (grid, alpha) = inner_shadow_alpha(element, element_radii, hole, hole_radii, sigma)?;
+    Some(grid.rgba_pixels(&alpha, rgba, mode))
+}
+
 /// The picture of a shadow inside a shape (`a:innerShdw`, see `inner_shadow_alpha`), and the rectangle it covers.
 fn inner_shadow_image(element: &Bounds<Pixels>, element_radii: &Corners<Pixels>, hole: &Bounds<Pixels>, hole_radii: &Corners<Pixels>, shadow_color: Hsla, sigma: f32) -> Option<(Image, Bounds<Pixels>)> {
     let rgba = shadow_color.to_rgb();
@@ -1483,7 +1758,7 @@ fn inner_shadow_image(element: &Bounds<Pixels>, element_radii: &Corners<Pixels>,
 }
 
 /// A hash of all the bytes of a picture (8 at a time, multiplied and folded in), to tell pictures by what they hold.
-fn pixel_hash(bytes: &[u8]) -> u64 {
+pub(crate) fn pixel_hash(bytes: &[u8]) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut h = bytes.len() as u64;
     let mut chunks = bytes.chunks_exact(8);
@@ -1502,7 +1777,7 @@ fn pixel_hash(bytes: &[u8]) -> u64 {
 fn draw_hairline(s: &mut Surface, path: &Path, k: f32) {
     s.set_fill(None);
     s.set_stroke(Some(Stroke {
-        paint: rgb::Color::new(0, 0, 0).into(),
+        paint: pdf_color_from_rgb(0, 0, 0, true).into(),
         width: HAIRLINE_PT / k.max(1e-6),
         opacity: NormalizedF32::ONE,
         line_cap: LineCap::Round,
@@ -1521,7 +1796,7 @@ fn rect_path(x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Path> {
     pb.finish()
 }
 
-fn shrink(radii: &Corners<Pixels>, by: f32) -> Corners<Pixels> {
+pub(crate) fn shrink(radii: &Corners<Pixels>, by: f32) -> Corners<Pixels> {
     let s = |r: Pixels| gpui_kit::px((f32::from(r) - by).max(0.0));
     Corners { top_left: s(radii.top_left), top_right: s(radii.top_right), bottom_right: s(radii.bottom_right), bottom_left: s(radii.bottom_left) }
 }
@@ -1569,7 +1844,7 @@ fn outline_path(verbs: &[OutlineVerb]) -> Option<Path> {
     pb.finish()
 }
 
-fn verb_points(verb: &OutlineVerb) -> Vec<gpui_kit::Point<Pixels>> {
+pub(crate) fn verb_points(verb: &OutlineVerb) -> Vec<gpui_kit::Point<Pixels>> {
     match *verb {
         OutlineVerb::MoveTo(p) | OutlineVerb::LineTo(p) => vec![p],
         OutlineVerb::QuadTo(c, p) => vec![c, p],
@@ -1579,7 +1854,7 @@ fn verb_points(verb: &OutlineVerb) -> Vec<gpui_kit::Point<Pixels>> {
 }
 
 /// The box around `points`.
-fn bounds_of(points: &[gpui_kit::Point<Pixels>]) -> Option<Bounds<Pixels>> {
+pub(crate) fn bounds_of(points: &[gpui_kit::Point<Pixels>]) -> Option<Bounds<Pixels>> {
     let (first, rest) = points.split_first()?;
     let (mut lo, mut hi) = (*first, *first);
     for p in rest {
@@ -1605,6 +1880,14 @@ ibis_tls::thread_local! {
     /// How the pages being written print their colours (the print settings' グレースケール / 白黒, #225): every colour, picture and shadow
     /// of the vector PDF goes through `PrintColor::map`, as the picture route's pixels do.
     static PRINT_COLOR: std::cell::Cell<crate::export_print::PrintColor> = const { std::cell::Cell::new(crate::export_print::PrintColor::Color) };
+}
+
+#[cfg(headless_export)]
+ibis_tls::thread_local! {
+    /// Active CMYK ICC converter during commercial-print PDF/X export (`None` for normal sRGB PDFs).
+    static CMYK_CONVERTER: std::cell::RefCell<Option<crate::pdf_x::ResolvedCmykProfile>> = const { std::cell::RefCell::new(None) };
+    /// Suppress non-opaque alpha states on non-flattened vector pages when transparency is disallowed.
+    static FORCE_OPAQUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 ibis_tls::thread_local! {
@@ -1641,11 +1924,59 @@ fn print_color() -> crate::export_print::PrintColor {
     PRINT_COLOR.with(|c| c.get())
 }
 
-/// A colour and its opacity. The PDF is always sRGB: the CMYK conversion of a print is the printer driver's (a file with the CMYK
-/// mode on shows its colours as the press would print them on the screen only).
+fn pdf_color_from_rgb(r: u8, g: u8, b: u8, preserve_neutral_k: bool) -> krilla::color::Color {
+    #[cfg(headless_export)]
+    if let Some(cmyk) = CMYK_CONVERTER.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|prof| prof.rgb_to_cmyk_u8(r, g, b, preserve_neutral_k))
+    }) {
+        return krilla::color::cmyk::Color::new(cmyk[0], cmyk[1], cmyk[2], cmyk[3]).into();
+    }
+    let _ = preserve_neutral_k;
+    rgb::Color::new(r, g, b).into()
+}
+
+fn rgba_to_pdf_image(rgba: Vec<u8>, w: u32, h: u32) -> Image {
+    #[cfg(headless_export)]
+    {
+        let flatten = FORCE_OPAQUE.with(|f| f.get());
+        if let Some(img) = CMYK_CONVERTER.with(|c| {
+            c.borrow()
+                .as_ref()
+                .and_then(|prof| prof.rgba_to_cmyk_image(&rgba, w, h, flatten).ok())
+        }) {
+            return img;
+        }
+        if flatten && rgba.chunks_exact(4).any(|p| p[3] < 255) {
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for p in rgba.chunks_exact(4) {
+                let a = p[3] as u16;
+                let inv = 255 - a;
+                rgb.push(((p[0] as u16 * a + 255 * inv) / 255) as u8);
+                rgb.push(((p[1] as u16 * a + 255 * inv) / 255) as u8);
+                rgb.push(((p[2] as u16 * a + 255 * inv) / 255) as u8);
+            }
+            if let Ok(img) = crate::pdf_x::opaque_rgb_custom_image(rgb, w, h) {
+                return img;
+            }
+        }
+    }
+    Image::from_rgba8(rgba, w, h)
+}
+
+/// A colour and its opacity. Plain PDFs stay sRGB; commercial-print PDF/X with CMYK enabled
+/// converts colours through the active ICC profile while preserving K-only black/gray typography.
 fn color(c: Hsla, kind: crate::export_print::PaintKind) -> (krilla::color::Color, NormalizedF32) {
     let Rgba { r, g, b, a } = Rgba::from(c);
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    #[cfg(headless_export)]
+    let opacity = if FORCE_OPAQUE.with(|f| f.get()) {
+        NormalizedF32::ONE
+    } else {
+        NormalizedF32::new(a.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE)
+    };
+    #[cfg(not(headless_export))]
     let opacity = NormalizedF32::new(a.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE);
     // Inside a chart the pure black and white print keeps the grey of the colours (Rec.709): of the fills, and of the lines (in grey the lines are black).
     let in_chart_bw = print_color() == crate::export_print::PrintColor::BlackWhite && IN_CHART.with(|c| c.get());
@@ -1653,7 +1984,9 @@ fn color(c: Hsla, kind: crate::export_print::PaintKind) -> (krilla::color::Color
         PaintKind::Fill | PaintKind::Line if in_chart_bw => crate::export_print::PrintColor::Gray.map_for(PaintKind::Fill, (u(r), u(g), u(b))),
         _ => print_color().map_for(kind, (u(r), u(g), u(b))),
     };
-    (rgb::Color::new(r, g, b).into(), opacity)
+    let preserve_neutral_k = matches!(kind, PaintKind::Text | PaintKind::Line)
+        || print_color() != crate::export_print::PrintColor::Color;
+    (pdf_color_from_rgb(r, g, b, preserve_neutral_k), opacity)
 }
 
 /// The tiles of the automatic series' patterns of the pure black and white print, series 3 to 19 (the series numbered `((n - 1) mod 19) + 1`; 1 is black and 2 white, both
@@ -1701,7 +2034,7 @@ fn dots_fill(s: &mut Surface, n: u8) -> Fill {
     let mut builder = s.stream_builder();
     {
         let mut tile = builder.surface();
-        let paint = |v: u8| Fill { paint: rgb::Color::new(v, v, v).into(), opacity: NormalizedF32::ONE, rule: FillRule::NonZero };
+        let paint = |v: u8| Fill { paint: pdf_color_from_rgb(v, v, v, true).into(), opacity: NormalizedF32::ONE, rule: FillRule::NonZero };
         if let Some(path) = rect_path(0.0, 0.0, SIDE as f32 * UNIT_PT, SIDE as f32 * UNIT_PT) {
             tile.set_fill(Some(paint(255)));
             tile.draw_path(&path);
@@ -1967,7 +2300,7 @@ fn build_pdf_font(
         }
         None => Font::new_variable(data.krilla_data(), index, &coords)?,
     };
-    Some(PdfFont { font, characters, data, index, glyph_count, extent, advances, glyphs: Vec::new(), outlined: false, synthetic })
+    Some(PdfFont { font, characters, data, index, glyph_count, extent, advances, glyphs: Vec::new(), outlined: false, synthetic, variations: variations.to_vec() })
 }
 
 /// The positions and bytes that make the PDF's width (`W`) of each Hangul syllable of a font its whole em, in a copy of the font's `hmtx` (#297): the layout puts the syllables an em apart (Word's
