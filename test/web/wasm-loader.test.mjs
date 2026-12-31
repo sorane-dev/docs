@@ -264,7 +264,7 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
     };
 
     const url = new URL('https://example.test/pkg/ibis_office_app_bg.manifest.json');
-    const loadedEd = await loadWasm(url, () => {}, {
+    const loadedEd = await loadWasm(url, () => {}, undefined, {
       expectedManifestSha384: sri(manifestRaw),
       trustedPublicKeys: [{ keyId: 'docs-ed-1', alg: 'Ed25519', publicKeySpkiB64: edSpkiB64 }],
       requireSha384: true,
@@ -272,7 +272,7 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
     assert.ok(loadedEd instanceof WebAssembly.Module);
 
     if (mlSpkiB64) {
-      const loadedMl = await loadWasm(url, () => {}, {
+      const loadedMl = await loadWasm(url, () => {}, undefined, {
         trustedPublicKeys: [{ keyId: 'docs-ml-1', alg: 'ML-DSA-87', publicKeySpkiB64: mlSpkiB64 }],
         requireSha384: true,
         customVerify: (_alg, payload, sig, spkiDer) => {
@@ -284,13 +284,13 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
     }
 
     // Wrong expectedManifestSha384 rejected
-    await assert.rejects(() => loadWasm(url, () => {}, {
+    await assert.rejects(() => loadWasm(url, () => {}, undefined, {
       expectedManifestSha384: `sha384-${'A'.repeat(64)}`,
     }), /SHA-384 mismatch/);
 
     // Untrusted key rejected
     const otherEd = generateKeyPairSync('ed25519');
-    await assert.rejects(() => loadWasm(url, () => {}, {
+    await assert.rejects(() => loadWasm(url, () => {}, undefined, {
       trustedPublicKeys: [{
         alg: 'Ed25519',
         publicKeySpkiB64: otherEd.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
@@ -299,14 +299,14 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
 
     // Tampered manifest rejected
     tamperManifest = true;
-    await assert.rejects(() => loadWasm(url, () => {}, {
+    await assert.rejects(() => loadWasm(url, () => {}, undefined, {
       trustedPublicKeys: [{ keyId: 'docs-ed-1', alg: 'Ed25519', publicKeySpkiB64: edSpkiB64 }],
     }), /SHA-384 mismatch/);
     tamperManifest = false;
 
     // Missing sha384 rejected when requireSha384 is true
     stripSha384 = true;
-    await assert.rejects(() => loadWasm(url, () => {}, { requireSha384: true }), /missing required SHA-384/);
+    await assert.rejects(() => loadWasm(url, () => {}, undefined, { requireSha384: true }), /missing required SHA-384/);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(dir, { recursive: true, force: true });
