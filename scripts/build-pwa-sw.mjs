@@ -37,6 +37,8 @@ const shell = [
   './index.html',
   './editor.html',
   './offline.html',
+  './app.css',
+  './offline.css',
   './manifest.webmanifest',
   './favicon.svg',
   './favicon.ico',

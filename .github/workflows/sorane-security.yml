@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Sorane Security Checks
+
+on:
+  push:
+    branches: [sorane]
+  pull_request:
+    branches: [sorane]
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  security-checks:
+    name: Secrets, Actions, OSV & IaC security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Harden runner (audit egress)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Check out caller repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check out pinned Sorane security scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sorane-dev/sorane
+          ref: d6172242cbe119857993127f127ffa1534b40f1e
+          path: .sorane-tools
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install checksum-pinned security scanners
+        run: |
+          bash .sorane-tools/scripts/install-security-tools.sh "$RUNNER_TEMP/sorane-security-tools"
+          printf '%s\n' "$RUNNER_TEMP/sorane-security-tools" >> "$GITHUB_PATH"
+
+      - name: Prepare SARIF output directory
+        run: mkdir -p "$RUNNER_TEMP/sarif"
+
+      - name: Scan PR commits for new secrets (gitleaks)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          gitleaks git --log-opts="origin/${BASE_REF}..HEAD" --ignore-gitleaks-allow --redact=100 \
+            --report-format sarif --report-path "$RUNNER_TEMP/sarif/gitleaks.sarif" \
+            --no-banner --log-level=warn --timeout=300 .
+
+      - name: Audit full git history for secrets (non-blocking)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          gitleaks git --log-opts=HEAD --ignore-gitleaks-allow --redact=100 \
+            --report-format sarif --report-path "$RUNNER_TEMP/sarif/gitleaks.sarif" \
+            --no-banner --log-level=warn --timeout=300 .
+
+      - name: Audit GitHub Actions workflows (zizmor)
+        if: ${{ !cancelled() }}
+        run: |
+          zizmor --offline --strict-collection --min-severity=medium \
+            --format=sarif --no-progress .github > "$RUNNER_TEMP/sarif/zizmor.sarif"
+
+      - name: Audit lockfiles for vulnerabilities (osv-scanner, non-blocking)
+        # Pre-existing pillow, ws, and Cargo.lock advisories are tracked in a dedicated
+        # docs dependency-upgrade PR (ADR-0001 forbids modifying crates/ibis-* here).
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set +e
+          osv-scanner scan source --format sarif --output "$RUNNER_TEMP/sarif/osv.sarif" -r .
+          rc=$?
+          set -e
+          if [ "$rc" -eq 128 ]; then
+            echo "No supported lockfiles found; skipping OSV findings."
+            rm -f "$RUNNER_TEMP/sarif/osv.sarif"
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Run static IaC policy checks
+        if: ${{ !cancelled() }}
+        run: python3 .sorane-tools/scripts/check-iac-policy.py --sarif "$RUNNER_TEMP/sarif/iac.sarif" .
+
+      - name: Check CycloneDX 1.6 AI BOM policy
+        if: ${{ !cancelled() }}
+        run: node .sorane-tools/scripts/check-aibom-policy.mjs --aibom docs/security/aibom.cdx.json --repo .
+
+      - name: Archive SARIF 2.1.0 artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-sarif
+          path: ${{ runner.temp }}/sarif/*.sarif
+          if-no-files-found: ignore
+          retention-days: 30

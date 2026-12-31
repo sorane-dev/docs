@@ -6,6 +6,8 @@
 //!
 //! Designed to compile cleanly on both desktop and `wasm32-unknown-unknown`.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 
 use base64::Engine as _;

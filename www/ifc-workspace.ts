@@ -22,6 +22,8 @@ export function installIfcWorkspace(): void {
     const input = bytes.slice().buffer;
     const frame = document.createElement('iframe');
     frame.className = 'ifc-workspace-frame';
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    frame.referrerPolicy = 'no-referrer';
     frame.title = name;
     frame.hidden = true;
     frame.src = new URL('./mesh-preview/ifc-tab.html', import.meta.url).href;

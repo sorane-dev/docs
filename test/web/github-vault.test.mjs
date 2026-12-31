@@ -31,11 +31,15 @@ test('sealSession and unsealSession round-trip and reject tampered tokens', asyn
     iat: 1700000000000,
   };
   const token = await sealSession(payload, TEST_ENV.GITHUB_SESSION_SECRET);
+  assert.ok(token.startsWith('v3.'), 'new sessions must use v3 HKDF-SHA-384 + random salt');
   assert.ok(!token.includes('ghu_secret_token'), 'token must be encrypted');
   const decoded = await unsealSession(token, TEST_ENV.GITHUB_SESSION_SECRET);
   assert.deepEqual(decoded, payload);
   assert.equal(await unsealSession(token, 'wrong-secret'), null);
   assert.equal(await unsealSession(token.slice(0, -4) + 'AAAA', TEST_ENV.GITHUB_SESSION_SECRET), null);
+  // Fresh random salt ensures two encryptions produce distinct tokens.
+  const token2 = await sealSession(payload, TEST_ENV.GITHUB_SESSION_SECRET);
+  assert.notEqual(token, token2);
 });
 
 test('GET /api/github/session reports unconfigured state safely', async () => {

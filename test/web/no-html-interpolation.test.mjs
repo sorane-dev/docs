@@ -4,16 +4,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 
-const files = [];
+const files = [
+  'www/sorane-webcrypto-vc.ts',
+  'www/sorane-github-vault.ts',
+];
 
 test('no HTML is built by interpolating values into innerHTML', async () => {
   const offenders = [];
   for (const file of files) {
     const source = await readFile(file, 'utf8');
-    for (const match of source.matchAll(/(?:innerHTML|outerHTML)\s*[+]?=\s*`([^`]*)`|insertAdjacentHTML\([^,]*,\s*`([^`]*)`/g)) {
-      if ((match[1] ?? match[2]).includes('${')) {
-        offenders.push(`${file}:${source.slice(0, match.index).split('\n').length}`);
-      }
+    for (const match of source.matchAll(/\.(?:innerHTML|outerHTML)\s*[+]?=|\binsertAdjacentHTML\s*\(/g)) {
+      offenders.push(`${file}:${source.slice(0, match.index).split('\n').length}`);
     }
   }
   assert.deepEqual(offenders, []);

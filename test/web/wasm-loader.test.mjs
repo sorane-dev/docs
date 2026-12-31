@@ -197,3 +197,111 @@ test('compressed split chunks are preferred when single asset exceeds 25 MiB and
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest signatures verified fail-closed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ibis-wasm-sig-'));
+  const originalFetch = globalThis.fetch;
+  try {
+    const { generateKeyPairSync, createPublicKey, verify: cryptoVerify } = await import('node:crypto');
+    const bytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const wasmPath = join(dir, 'ibis_office_app_bg.wasm');
+    await writeFile(wasmPath, bytes);
+    const ed = generateKeyPairSync('ed25519');
+    const ml = generateKeyPairSync('ml-dsa-87');
+    const edPemPath = join(dir, 'ed25519.pem');
+    const mlPemPath = join(dir, 'mldsa87.pem');
+    await writeFile(edPemPath, ed.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    await writeFile(mlPemPath, ml.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+
+    execFileSync('python3', [
+      'scripts/split-web-wasm.py', wasmPath,
+      '--sign-key', edPemPath, '--sign-key-id', 'docs-ed-1',
+      '--sign-key', mlPemPath, '--sign-key-id', 'docs-ml-1',
+    ]);
+
+    const manifestRaw = await readFile(join(dir, 'ibis_office_app_bg.manifest.json'));
+    const manifest = JSON.parse(manifestRaw.toString('utf8'));
+    const sri = (buf) => `sha384-${createHash('sha384').update(buf).digest('base64')}`;
+    assert.equal(manifest.sha384, sri(bytes));
+    assert.equal(manifest.chunks[0].sha384, sri(bytes));
+    const encoded = await readFile(join(dir, `wasm-br.${manifest.single.sha256}.bin`));
+    assert.equal(manifest.single.sha384, sri(encoded));
+
+    const sigRaw = await readFile(join(dir, 'ibis_office_app_bg.manifest.json.sig.json'));
+    const sigEnv = JSON.parse(sigRaw.toString('utf8'));
+    assert.equal(sigEnv.schema, 'sorane-viewer-signature/1');
+    assert.equal(sigEnv.manifest_sha384, sri(manifestRaw));
+    assert.equal(sigEnv.signatures.length, 2);
+
+    const edSpkiB64 = ed.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const mlSpkiB64 = ml.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+
+    let tamperManifest = false;
+    let stripSha384 = false;
+    globalThis.fetch = async (url) => {
+      const name = new URL(url).pathname.split('/').pop();
+      if (name === 'ibis_office_app_bg.manifest.json.sig.json') {
+        return new Response(sigRaw);
+      }
+      if (name === 'ibis_office_app_bg.manifest.json') {
+        if (tamperManifest) {
+          return new Response(Buffer.concat([manifestRaw, Buffer.from(' ')]));
+        }
+        if (stripSha384) {
+          const copy = structuredClone(manifest);
+          delete copy.sha384;
+          return Response.json(copy);
+        }
+        return new Response(manifestRaw);
+      }
+      if (name.endsWith('.wasm')) return new Response(bytes);
+      return new Response(await readFile(join(dir, name)));
+    };
+
+    const url = new URL('https://example.test/pkg/ibis_office_app_bg.manifest.json');
+    const loadedEd = await loadWasm(url, () => {}, {
+      expectedManifestSha384: sri(manifestRaw),
+      trustedPublicKeys: [{ keyId: 'docs-ed-1', alg: 'Ed25519', publicKeySpkiB64: edSpkiB64 }],
+      requireSha384: true,
+    });
+    assert.ok(loadedEd instanceof WebAssembly.Module);
+
+    const loadedMl = await loadWasm(url, () => {}, {
+      trustedPublicKeys: [{ keyId: 'docs-ml-1', alg: 'ML-DSA-87', publicKeySpkiB64: mlSpkiB64 }],
+      requireSha384: true,
+      customVerify: (_alg, payload, sig, spkiDer) => {
+        const key = createPublicKey({ key: Buffer.from(spkiDer), format: 'der', type: 'spki' });
+        return cryptoVerify(null, Buffer.from(payload), key, Buffer.from(sig));
+      },
+    });
+    assert.ok(loadedMl instanceof WebAssembly.Module);
+
+    // Wrong expectedManifestSha384 rejected
+    await assert.rejects(() => loadWasm(url, () => {}, {
+      expectedManifestSha384: `sha384-${'A'.repeat(64)}`,
+    }), /SHA-384 mismatch/);
+
+    // Untrusted key rejected
+    const otherEd = generateKeyPairSync('ed25519');
+    await assert.rejects(() => loadWasm(url, () => {}, {
+      trustedPublicKeys: [{
+        alg: 'Ed25519',
+        publicKeySpkiB64: otherEd.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+      }],
+    }), /No Wasm manifest signature matched/);
+
+    // Tampered manifest rejected
+    tamperManifest = true;
+    await assert.rejects(() => loadWasm(url, () => {}, {
+      trustedPublicKeys: [{ keyId: 'docs-ed-1', alg: 'Ed25519', publicKeySpkiB64: edSpkiB64 }],
+    }), /SHA-384 mismatch/);
+    tamperManifest = false;
+
+    // Missing sha384 rejected when requireSha384 is true
+    stripSha384 = true;
+    await assert.rejects(() => loadWasm(url, () => {}, { requireSha384: true }), /missing required SHA-384/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -6,6 +6,8 @@
 //! Japanese civic/identity claims (`civ_dc`), W3C `ecdsa-sd-2023`,
 //! P-256 point arithmetic (`p256_point`), and sandbox `demo_*_key` fixtures.
 
+#![forbid(unsafe_code)]
+
 pub mod civ_dc;
 pub mod ecdsa_sd_2023;
 pub mod p256_point;

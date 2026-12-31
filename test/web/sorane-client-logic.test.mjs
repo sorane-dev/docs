@@ -9,6 +9,7 @@ import {
   buildLiveToolResponseMessage,
   bytesToBase64,
   createLiveDocumentController,
+  inspectAiOutboundContent,
   selectPreferredLiveModel,
 } from '../../www/sorane-gemini-live.js';
 import {
@@ -150,4 +151,52 @@ test('sorane-gemini-live.ts pure message builders and document controller error/
 test('sorane-webcrypto-vc.ts rejects invalid JWKs and malformed signatures', async () => {
   await assert.rejects(() => computeP256JwkThumbprintFull({ kty: 'RSA', crv: 'P-256' }), /EC P-256/);
   await assert.rejects(() => verifyEs256({ kty: 'EC', crv: 'P-256', x: 'a', y: 'b' }, 'x', new Uint8Array(10)));
+});
+
+test('inspectAiOutboundContent blocks restricted, internal-only, secrets, and personal numbers', () => {
+  assert.deepEqual(inspectAiOutboundContent('# 公開資料\n通常の本文です。'), { allowed: true, reasons: [] });
+  assert.ok(inspectAiOutboundContent('---\nclassification: restricted\n---').reasons.includes('restricted_classification'));
+  assert.ok(inspectAiOutboundContent('Shared under TLP:RED').reasons.includes('restricted_classification'));
+  assert.ok(inspectAiOutboundContent(':::internal-only\nsecret\n:::').reasons.includes('internal_only_block'));
+  assert.ok(inspectAiOutboundContent('-----BEGIN RSA PRIVATE KEY-----').reasons.includes('private_key'));
+  const syntheticPat = ['tok', 'en=', 'ghp', '_', '1234567890abcdef1234'].join('');
+  assert.ok(inspectAiOutboundContent(syntheticPat).reasons.includes('secret_token'));
+  assert.ok(inspectAiOutboundContent('番号: 1234-5678-9012').reasons.includes('personal_number'));
+});
+
+test('createLiveDocumentController blocks sensitive reads and requires approval before mutation', async () => {
+  let docText = '---\nclassification: restricted\n---\nsecret';
+  const sensitiveCtrl = createLiveDocumentController({
+    getOpenedFile: () => ({ id: 'f-secret', name: 'secret.md' }),
+    readFileText: async () => docText,
+    saveFileText: async ({ content }) => { docText = content; },
+    requireApproval: true,
+    confirmEdit: () => false,
+  });
+  const blocked = await sensitiveCtrl.executeToolCall({ name: 'read_active_document', args: {} });
+  assert.equal(blocked.error, 'sensitive_content_blocked');
+
+  docText = 'hello world';
+  let approved = false;
+  const approvalCtrl = createLiveDocumentController({
+    getOpenedFile: () => ({ id: 'f-ok', name: 'ok.md' }),
+    readFileText: async () => docText,
+    saveFileText: async ({ content }) => { docText = content; },
+    requireApproval: true,
+    confirmEdit: () => approved,
+  });
+  const rejected = await approvalCtrl.executeToolCall({
+    name: 'replace_document_text',
+    args: { expected: 'world', replacement: 'sorane' },
+  });
+  assert.equal(rejected.error, 'user_rejected_edit');
+  assert.equal(docText, 'hello world');
+
+  approved = true;
+  const applied = await approvalCtrl.executeToolCall({
+    name: 'replace_document_text',
+    args: { expected: 'world', replacement: 'sorane' },
+  });
+  assert.equal(applied.ok, true);
+  assert.equal(docText, 'hello sorane');
 });

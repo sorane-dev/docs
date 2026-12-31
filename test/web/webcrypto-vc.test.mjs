@@ -5,10 +5,13 @@ import {
   buildHolderPasskeyBindingPayload,
   computeP256JwkThumbprintFull,
   createCrossDeviceVcSession,
+  decryptCrossDeviceHybridPayload,
   decryptCrossDevicePayload,
+  encryptCrossDeviceHybridPayload,
   encryptCrossDevicePayload,
   generateRandomNonceBase64Url,
   isDigitalCredentialsSupported,
+  registerCrossDevicePqcKemProvider,
   registerPqcJwsVerifier,
   verifyEs256,
   verifyJwsWithPublicJwk,
@@ -59,18 +62,48 @@ test("cross-device ECDH P-256 + AES-256-GCM envelope encrypts and decrypts VC pa
 
   const sdJwtSample = "eyJhbGciOiJFUzI1NiJ9.eyJfc2QiOlsiYWJjIl19.sig~WyJzYWx0IiwibmFtZSIsIlx1NTMzYSJd~";
   const envelope = await encryptCrossDevicePayload(session.publicJwk, sdJwtSample);
-  assert.equal(envelope.v, 2);
+  assert.equal(envelope.v, 3);
   assert.equal(envelope.alg, "ECDH-ES+A256GCM");
+  assert.ok(typeof envelope.salt === "string" && envelope.salt.length >= 43);
 
   const decrypted = await decryptCrossDevicePayload(session.privateKey, envelope);
   assert.equal(decrypted, sdJwtSample);
 
-  // Downgrading v: 2 envelope to v: 1 (raw ECDH key) must fail decryption due to HKDF domain separation
+  // Downgrading v: 3 envelope to v: 2 or v: 1 must fail decryption due to HKDF-SHA-384 + random salt + AAD
+  await assert.rejects(() => decryptCrossDevicePayload(session.privateKey, { ...envelope, v: 2 }));
   await assert.rejects(() => decryptCrossDevicePayload(session.privateKey, { ...envelope, v: 1 }));
 
-  // Tampering with ciphertext must fail AES-GCM authentication tag
+  // Tampering with ciphertext or salt must fail AES-GCM authentication tag
   const tampered = { ...envelope, ct: envelope.ct.slice(0, -2) + "AA" };
   await assert.rejects(() => decryptCrossDevicePayload(session.privateKey, tampered));
+  const badSalt = { ...envelope, salt: envelope.salt.slice(0, -2) + "AA" };
+  await assert.rejects(() => decryptCrossDevicePayload(session.privateKey, badSalt));
+});
+
+test("cross-device X-Wing+A256GCM hybrid PQC envelope roundtrips via registered KEM provider", async () => {
+  const shared = new Uint8Array(32).fill(0x42);
+  const ctBytes = new Uint8Array(64).fill(0x7a);
+  registerCrossDevicePqcKemProvider({
+    alg: "X-Wing+A256GCM",
+    encapsulate: () => ({ cipherText: ctBytes, sharedSecret: shared }),
+    decapsulate: (kemCt) => {
+      assert.deepEqual(kemCt, ctBytes);
+      return shared;
+    },
+  });
+  try {
+    const env = await encryptCrossDeviceHybridPayload(new Uint8Array(32), "vc-pqc-payload");
+    assert.equal(env.v, 3);
+    assert.equal(env.alg, "X-Wing+A256GCM");
+    assert.ok(env.salt && env.kemCt);
+    const pt = await decryptCrossDeviceHybridPayload(new Uint8Array(32), env);
+    assert.equal(pt, "vc-pqc-payload");
+    await assert.rejects(() =>
+      decryptCrossDeviceHybridPayload(new Uint8Array(32), { ...env, ct: env.ct.slice(0, -2) + "AA" })
+    );
+  } finally {
+    registerCrossDevicePqcKemProvider(null);
+  }
 });
 
 test("isDigitalCredentialsSupported returns false in Node without DigitalCredential", () => {
