@@ -207,17 +207,22 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
     const wasmPath = join(dir, 'ibis_office_app_bg.wasm');
     await writeFile(wasmPath, bytes);
     const ed = generateKeyPairSync('ed25519');
-    const ml = generateKeyPairSync('ml-dsa-87');
+    let ml = null;
+    try {
+      ml = generateKeyPairSync('ml-dsa-87');
+    } catch (err) {
+      if (err?.code !== 'ERR_INVALID_ARG_VALUE') throw err;
+    }
     const edPemPath = join(dir, 'ed25519.pem');
-    const mlPemPath = join(dir, 'mldsa87.pem');
     await writeFile(edPemPath, ed.privateKey.export({ type: 'pkcs8', format: 'pem' }));
-    await writeFile(mlPemPath, ml.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const signArgs = ['--sign-key', edPemPath, '--sign-key-id', 'docs-ed-1'];
+    if (ml) {
+      const mlPemPath = join(dir, 'mldsa87.pem');
+      await writeFile(mlPemPath, ml.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+      signArgs.push('--sign-key', mlPemPath, '--sign-key-id', 'docs-ml-1');
+    }
 
-    execFileSync('python3', [
-      'scripts/split-web-wasm.py', wasmPath,
-      '--sign-key', edPemPath, '--sign-key-id', 'docs-ed-1',
-      '--sign-key', mlPemPath, '--sign-key-id', 'docs-ml-1',
-    ]);
+    execFileSync('python3', ['scripts/split-web-wasm.py', wasmPath, ...signArgs]);
 
     const manifestRaw = await readFile(join(dir, 'ibis_office_app_bg.manifest.json'));
     const manifest = JSON.parse(manifestRaw.toString('utf8'));
@@ -231,10 +236,10 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
     const sigEnv = JSON.parse(sigRaw.toString('utf8'));
     assert.equal(sigEnv.schema, 'sorane-viewer-signature/1');
     assert.equal(sigEnv.manifest_sha384, sri(manifestRaw));
-    assert.equal(sigEnv.signatures.length, 2);
+    assert.equal(sigEnv.signatures.length, ml ? 2 : 1);
 
     const edSpkiB64 = ed.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-    const mlSpkiB64 = ml.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const mlSpkiB64 = ml ? ml.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') : null;
 
     let tamperManifest = false;
     let stripSha384 = false;
@@ -266,15 +271,17 @@ test('split-web-wasm emits SHA-384 SRI and detached Ed25519 + ML-DSA-87 manifest
     });
     assert.ok(loadedEd instanceof WebAssembly.Module);
 
-    const loadedMl = await loadWasm(url, () => {}, {
-      trustedPublicKeys: [{ keyId: 'docs-ml-1', alg: 'ML-DSA-87', publicKeySpkiB64: mlSpkiB64 }],
-      requireSha384: true,
-      customVerify: (_alg, payload, sig, spkiDer) => {
-        const key = createPublicKey({ key: Buffer.from(spkiDer), format: 'der', type: 'spki' });
-        return cryptoVerify(null, Buffer.from(payload), key, Buffer.from(sig));
-      },
-    });
-    assert.ok(loadedMl instanceof WebAssembly.Module);
+    if (mlSpkiB64) {
+      const loadedMl = await loadWasm(url, () => {}, {
+        trustedPublicKeys: [{ keyId: 'docs-ml-1', alg: 'ML-DSA-87', publicKeySpkiB64: mlSpkiB64 }],
+        requireSha384: true,
+        customVerify: (_alg, payload, sig, spkiDer) => {
+          const key = createPublicKey({ key: Buffer.from(spkiDer), format: 'der', type: 'spki' });
+          return cryptoVerify(null, Buffer.from(payload), key, Buffer.from(sig));
+        },
+      });
+      assert.ok(loadedMl instanceof WebAssembly.Module);
+    }
 
     // Wrong expectedManifestSha384 rejected
     await assert.rejects(() => loadWasm(url, () => {}, {

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 
 const home = readFileSync(new URL('../../www/index.html', import.meta.url), 'utf8');
 const editor = readFileSync(new URL('../../www/editor.html', import.meta.url), 'utf8');
+const appCss = readFileSync(new URL('../../www/app.css', import.meta.url), 'utf8');
 const startScript = readFileSync(new URL('../../www/sorane-start.js', import.meta.url), 'utf8');
 
 test('index.html boots the WASM app directly with start-view and GitHub repo integration', () => {
@@ -17,8 +18,9 @@ test('index.html boots the WASM app directly with start-view and GitHub repo int
 });
 
 test('index.html and editor.html disable pointer events on the hidden IME textarea', () => {
-  assert.match(home, /body\s*>\s*textarea\s*\{[^}]*pointer-events:\s*none/);
-  assert.match(editor, /body\s*>\s*textarea\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(home, /<link rel="stylesheet" href="\.\/app\.css">/);
+  assert.match(editor, /<link rel="stylesheet" href="\.\/app\.css">/);
+  assert.match(appCss, /body\s*>\s*textarea\s*\{[^}]*pointer-events:\s*none/);
 });
 
 test('sorane-start.js configures the featured samples and all bundled files exist', () => {
