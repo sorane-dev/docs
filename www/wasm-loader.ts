@@ -222,7 +222,6 @@ export async function loadWasm(
       manifest.chunks.reduce((sum, c) => sum + c.size, 0) !== manifest.size) {
     throw new Error('Invalid Wasm manifest');
   }
-  const manifestSha384 = await sha384Sri(manifestBytes).catch(() => undefined);
   const single = manifest.single;
   if (single && Number.isSafeInteger(single.size) && single.size > 0 && single.size <= 25 * 1024 * 1024 && /^[a-f0-9]{64}$/.test(single.sha256)) {
     try {
