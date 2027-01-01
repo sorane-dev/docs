@@ -148,9 +148,11 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   assert.equal(sessJson.authenticated, true);
   assert.equal(sessJson.email, 'tanaka@city.example.lg.jp');
   assert.equal(sessJson.org_domain, 'city.example.lg.jp');
+  assert.ok(typeof sessJson.csrf === 'string' && sessJson.csrf.length >= 16);
+  const csrf = sessJson.csrf;
 
-  // 4. Initialize soraneDocs folder on Google Drive
-  const initRes = await dispatchGoogleVault(
+  // Rejects missing CSRF or cross-origin mutations on cookie-authenticated endpoints
+  const noCsrfRes = await dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/drive/vault/init', {
       method: 'POST',
       headers: { cookie: sessionCookie, 'content-type': 'application/json' },
@@ -159,7 +161,55 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
     env,
     { fetchImpl: mockFetch },
   );
+  assert.equal(noCsrfRes.status, 403);
+  assert.equal((await noCsrfRes.json()).error, 'invalid_csrf');
+
+  const crossOriginRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/drive/vault/init', {
+      method: 'POST',
+      headers: {
+        cookie: sessionCookie,
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+        'x-sorane-csrf': csrf,
+      },
+      body: JSON.stringify({ folder_name: 'soraneDocs' }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(crossOriginRes.status, 403);
+  assert.equal((await crossOriginRes.json()).error, 'invalid_origin');
+
+  const crossSiteRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/drive/vault/init', {
+      method: 'POST',
+      headers: {
+        cookie: sessionCookie,
+        'content-type': 'application/json',
+        'sec-fetch-site': 'cross-site',
+        'x-sorane-csrf': csrf,
+      },
+      body: JSON.stringify({ folder_name: 'soraneDocs' }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(crossSiteRes.status, 403);
+  assert.equal((await crossSiteRes.json()).error, 'cross_site_request_blocked');
+
+  // 4. Initialize soraneDocs folder on Google Drive (and confirm 24h session TTL)
+  const initRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/drive/vault/init', {
+      method: 'POST',
+      headers: { cookie: sessionCookie, 'content-type': 'application/json', 'x-sorane-csrf': csrf },
+      body: JSON.stringify({ folder_name: 'soraneDocs' }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
   assert.equal(initRes.status, 200);
+  assert.match(initRes.headers.get('set-cookie') ?? '', /Max-Age=86400\b/);
   const initJson = await initRes.json();
   assert.equal(initJson.folder_id, 'folder-1');
   sessionCookie = extractCookiesFromSetCookie(initRes.headers);
@@ -168,7 +218,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   const putRes = await dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/drive/file?name=roster.md&mime_type=text%2Fmarkdown', {
       method: 'PUT',
-      headers: { cookie: sessionCookie },
+      headers: { cookie: sessionCookie, 'x-sorane-csrf': csrf },
       body: '# 避難者名簿',
     }),
     env,
@@ -196,13 +246,16 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
     { fetchImpl: mockFetch },
   );
   assert.equal(getRes.status, 200);
+  assert.equal(getRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(getRes.headers.get('content-disposition'), 'attachment');
+  assert.equal(getRes.headers.get('content-security-policy'), "sandbox; default-src 'none'");
   assert.equal(await getRes.text(), '# 避難者名簿');
 
   // 6. Gemini API proxy uses session Bearer token and rejects invalid model path
   const geminiRes = await dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/gemini/generate', {
       method: 'POST',
-      headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+      headers: { cookie: sessionCookie, 'content-type': 'application/json', 'x-sorane-csrf': csrf },
       body: JSON.stringify({
         model: 'gemini-2.5-flash',
         request: { contents: [{ parts: [{ text: '要約して' }] }] },
@@ -218,13 +271,33 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   const badModelRes = await dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/gemini/generate', {
       method: 'POST',
-      headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+      headers: { cookie: sessionCookie, 'content-type': 'application/json', 'x-sorane-csrf': csrf },
       body: JSON.stringify({ model: '../evil', request: {} }),
     }),
     env,
     { fetchImpl: mockFetch },
   );
   assert.equal(badModelRes.status, 400);
+
+  // Upstream Gemini errors are redacted (no raw upstream body leak)
+  const upstreamErrRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/generate', {
+      method: 'POST',
+      headers: { cookie: sessionCookie, 'content-type': 'application/json', 'x-sorane-csrf': csrf },
+      body: JSON.stringify({
+        model: 'gemini-2.5-flash',
+        request: { contents: [{ parts: [{ text: 'x' }] }] },
+      }),
+    }),
+    env,
+    {
+      fetchImpl: async () => new Response('sensitive upstream secret=ya29.leak', { status: 500 }),
+    },
+  );
+  assert.equal(upstreamErrRes.status, 502);
+  const errBody = await upstreamErrRes.text();
+  assert.ok(!errBody.includes('ya29.leak'));
+  assert.ok(!errBody.includes('sensitive upstream'));
 });
 
 test('createGoogleVaultClient integrates with /api/google/* endpoints cleanly', async () => {
@@ -567,6 +640,21 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   );
   assert.equal(noScopeModels.status, 403);
   assert.equal((await noScopeModels.json()).error, 'gemini_scope_required');
+  const noScopeGen = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/generate', {
+      method: 'POST',
+      headers: {
+        cookie: noGeminiCookie,
+        'content-type': 'application/json',
+        'x-sorane-csrf': noScopeSess.csrf,
+      },
+      body: JSON.stringify({ model: 'gemini-2.5-flash', request: { contents: [] } }),
+    }),
+    env,
+    { fetchImpl: async () => new Response('should not be called', { status: 500 }) },
+  );
+  assert.equal(noScopeGen.status, 403);
+  assert.equal((await noScopeGen.json()).error, 'gemini_scope_required');
 
   // Logged in WITH Gemini scope -> models + SSE stream work
   const geminiCookie = await loginAndGetCookie(true);
@@ -631,7 +719,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   const streamRes = await dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/gemini/stream', {
       method: 'POST',
-      headers: { cookie: geminiCookie, 'content-type': 'application/json' },
+      headers: { cookie: geminiCookie, 'content-type': 'application/json', 'x-sorane-csrf': modelsJson.csrf },
       body: JSON.stringify({
         messages: [
           { role: 'user', content: 'こんにちは' },
@@ -722,6 +810,11 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
     },
   );
   const cookie = extractCookiesFromSetCookie(cbRes.headers);
+  const sessForCsrf = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/auth/session', { headers: { cookie } }),
+    env,
+  );
+  const { csrf } = await sessForCsrf.json();
 
   let seenBody = null;
   const mockFetch = async (_url, init) => {
@@ -735,7 +828,7 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
   const res = await dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/gemini/stream', {
       method: 'POST',
-      headers: { cookie, 'content-type': 'application/json' },
+      headers: { cookie, 'content-type': 'application/json', 'x-sorane-csrf': csrf },
       body: JSON.stringify({
         model: 'gemini-2.5-flash',
         tools: [{
@@ -777,7 +870,7 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
   const exchange = (messages, fetchImpl) => dispatchGoogleVault(
     new Request('https://docs.sorane.dev/api/google/gemini/stream', {
       method: 'POST',
-      headers: { cookie, 'content-type': 'application/json' },
+      headers: { cookie, 'content-type': 'application/json', 'x-sorane-csrf': csrf },
       body: JSON.stringify({ messages }),
     }),
     env,

@@ -51,14 +51,14 @@ jobs:
     env:
       RUST_MIN_STACK: 16777216
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-10-28
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Markdown unit and regression tests
         run: |
           cargo test --locked -p ibis-formats --lib markdown::tests
@@ -123,7 +123,7 @@ jobs:
           cargo test --locked -p ibis-formats --test office_to_markdown_roundtrip -- --nocapture
       - name: Upload failures report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: markdown-compat-failures
           path: |

@@ -23,7 +23,8 @@ sorane-pki = { path = "crates/sorane-pki" }
 sorane-vc = { path = "crates/sorane-vc" }
 sorane-identity = { path = "crates/sorane-identity" }
 sorane-github = { path = "crates/sorane-github" }
-sorane-workspace = { path = "crates/sorane-workspace" }
+sorane-gov = { git = "https://github.com/sorane-dev/xml.git", tag = "sorane-gov-v0.2.0" }
+sorane-workspace = { package = "sorane-docs-workspace", path = "crates/sorane-workspace" }
 ibis-lawtext = { path = "crates/ibis-lawtext" }
 ibis-test-support = { path = "crates/ibis-test-support" }
 ibis-pdf = { path = "crates/ibis-pdf" }

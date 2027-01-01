@@ -4,56 +4,11 @@
 //! Unified, bounded HTTP transport abstraction for soraneDocs across desktop
 //! (`ureq` + `rustls`) and WASM (`fetch`).
 
-#[derive(Debug, Clone)]
-pub struct HttpRequest<'a> {
-    pub method: &'a str,
-    pub url: &'a str,
-    pub headers: &'a [(&'a str, &'a str)],
-    pub body: Option<&'a [u8]>,
-    pub timeout_secs: u64,
-    pub max_response_bytes: usize,
-}
+#![forbid(unsafe_code)]
 
-impl<'a> HttpRequest<'a> {
-    pub fn get(url: &'a str) -> Self {
-        Self {
-            method: "GET",
-            url,
-            headers: &[],
-            body: None,
-            timeout_secs: 15,
-            max_response_bytes: 1024 * 1024,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpResponse {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
-
-/// Synchronous HTTP transport implemented by desktop clients and mock test doubles.
-pub trait SyncHttpTransport {
-    fn send(&self, req: &HttpRequest<'_>) -> Result<HttpResponse, String>;
-}
-
-/// Percent-encode a single URL query component per RFC 3986 unreserved characters.
-pub fn percent_encode_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-    }
-    out
-}
+pub use sorane_gov::http::{
+    HttpRequest, HttpResponse, SyncHttpTransport, percent_encode_component,
+};
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Default, Clone, Copy)]

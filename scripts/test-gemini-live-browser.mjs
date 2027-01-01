@@ -64,7 +64,13 @@ try {
     };
   });
 
-  const open = () => page.evaluate(() => liveTest.open());
+  const open = async () => {
+    await page.evaluate(() => liveTest.open());
+    const connectBtn = page.getByRole('button', { name: '会話開始' });
+    assert.equal(await connectBtn.isDisabled(), true, 'connect button must stay disabled until ZDR consent is checked');
+    await page.locator('input[data-zdr-consent]').check();
+    assert.equal(await connectBtn.isDisabled(), false, 'connect button must enable after ZDR consent is checked');
+  };
   const requestMic = async (count) => {
     await page.getByRole('button', { name: '会話開始' }).click();
     await page.waitForFunction(count => liveTest.requests.length === count, count);

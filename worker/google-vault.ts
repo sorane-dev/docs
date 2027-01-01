@@ -23,6 +23,7 @@ import {
   sealCookiePayload,
   unsealCookiePayload,
 } from './oauth-client.js';
+import { base64UrlEncodeBytes } from './base64url.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 
 export interface GoogleVaultEnv {
@@ -67,7 +68,7 @@ const MOBILE_PREFIX = '/api/google/mobile/';
 const MOBILE_CALLBACK = 'dev.sorane.docs://google-oauth/callback';
 const GEMINI_SCOPE = 'https://www.googleapis.com/auth/generative-language.retriever';
 const PKCE_VALUE = /^[A-Za-z0-9_-]{43}$/;
-const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
+const SESSION_MAX_AGE = 60 * 60 * 24; // 24 hours (SEC-DATA-04 / Appendix B.8)
 const MAX_DRIVE_UPLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_GEMINI_REQ_BYTES = 1024 * 1024;
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -114,6 +115,34 @@ async function sealCookie(secret: string, payload: unknown): Promise<string> {
 
 async function unsealCookie<T>(secret: string, token: string | undefined): Promise<T | null> {
   return unsealCookiePayload<T>(GOOGLE_COOKIE_KDF_DOMAIN, secret, token, 'dot');
+}
+
+async function deriveGoogleCsrfToken(session: GoogleSessionPayload, secret: string): Promise<string> {
+  const data = new TextEncoder().encode(`sorane-google-csrf:${secret}:${session.email}:${session.iat}`);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  return base64UrlEncodeBytes(hash.slice(0, 24));
+}
+
+function constantTimeStringEq(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
+    .replace(/\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{12,}/g, '[REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '[REDACTED]');
+}
+
+function isStateChangingMethod(method: string): boolean {
+  return method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH';
 }
 
 function getSessionSecret(env: GoogleVaultEnv): string {
@@ -377,19 +406,35 @@ export async function dispatchGoogleVault(
     return new Response(null, { status: 302, headers });
   }
 
+  const cookies = parseCookies(request.headers.get('cookie'));
   if (url.pathname === '/api/google/auth/logout' && request.method === 'POST') {
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) {
+      return json({ error: 'invalid_origin' }, 403);
+    }
+    if (request.headers.get('Sec-Fetch-Site') === 'cross-site') {
+      return json({ error: 'cross_site_request_blocked' }, 403);
+    }
+    const logoutSession = secret
+      ? await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
+      : null;
+    if (logoutSession && logoutSession.exp > nowSec) {
+      const expectedCsrf = await deriveGoogleCsrfToken(logoutSession, secret);
+      const suppliedCsrf = request.headers.get('X-Sorane-CSRF')?.trim() ?? '';
+      if (!suppliedCsrf || !constantTimeStringEq(suppliedCsrf, expectedCsrf)) {
+        return json({ error: 'invalid_csrf' }, 403);
+      }
+    }
     return json(
       { ok: true },
       200,
       { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(request)}` },
     );
   }
-
-  const cookies = parseCookies(request.headers.get('cookie'));
   if (url.pathname.startsWith(MOBILE_PREFIX) && !mobileApi) {
     return json({ error: 'not_found' }, 404);
   }
-  const bearer = request.headers.get('Authorization')?.match(/^Bearer ((?:v2\.)?[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
+  const bearer = request.headers.get('Authorization')?.match(/^Bearer (v3\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:v2\.)?[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
   const bearerSessionAuth = mobileApi || (Boolean(bearer) && (url.pathname.startsWith('/api/google/drive/') || url.pathname === '/api/google/gemini/live'));
   const session = secret
     ? bearerSessionAuth
@@ -470,6 +515,7 @@ export async function dispatchGoogleVault(
         has_refresh_token: false,
       }));
     }
+    const csrf = await deriveGoogleCsrfToken(activeSession, secret);
     return withRefreshedCookie(json({
       authenticated: true,
       configured: isConfigured(env),
@@ -480,6 +526,7 @@ export async function dispatchGoogleVault(
       has_id_token: Boolean(activeSession.idTokenVerified || activeSession.idToken),
       has_refresh_token: Boolean(activeSession.refreshToken),
       include_gemini: Boolean(activeSession.hasGeminiScope),
+      csrf,
     }));
   }
 
@@ -490,6 +537,21 @@ export async function dispatchGoogleVault(
       );
     }
     return withRefreshedCookie(json({ error: 'unauthorized' }, 401));
+  }
+
+  if (!bearerSessionAuth && isStateChangingMethod(request.method)) {
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) {
+      return withRefreshedCookie(json({ error: 'invalid_origin' }, 403));
+    }
+    if (request.headers.get('Sec-Fetch-Site') === 'cross-site') {
+      return withRefreshedCookie(json({ error: 'cross_site_request_blocked' }, 403));
+    }
+    const expectedCsrf = await deriveGoogleCsrfToken(activeSession, secret);
+    const suppliedCsrf = request.headers.get('X-Sorane-CSRF')?.trim() ?? '';
+    if (!suppliedCsrf || !constantTimeStringEq(suppliedCsrf, expectedCsrf)) {
+      return withRefreshedCookie(json({ error: 'invalid_csrf' }, 403));
+    }
   }
 
   const response = await (async (): Promise<Response> => {
@@ -574,6 +636,9 @@ export async function dispatchGoogleVault(
       status: 200,
       headers: {
         'content-type': res.headers.get('content-type') ?? 'application/octet-stream',
+        'x-content-type-options': 'nosniff',
+        'content-disposition': 'attachment',
+        'content-security-policy': "sandbox; default-src 'none'",
         'cache-control': 'no-store',
       },
     });
@@ -713,26 +778,28 @@ export async function dispatchGoogleVault(
           const defaultModel = listed.find((m) => m.key === DEFAULT_GEMINI_MODEL.key)
             ?? listed.find((m) => m.fast)
             ?? listed[0];
+          const csrf = await deriveGoogleCsrfToken(activeSession, secret);
           return json({
             models: listed,
             default_model: defaultModel.key,
             completion_model: defaultModel.key,
             live_models: liveModelsOut,
             default_live_model: defaultLiveModel.key,
-            csrf: '',
+            csrf,
           });
         }
       }
     } catch {
       // Fall back to curated Gemini models on transient catalog fetch errors.
     }
+    const csrf = await deriveGoogleCsrfToken(activeSession, secret);
     return json({
       models: [DEFAULT_GEMINI_MODEL],
       default_model: DEFAULT_GEMINI_MODEL.key,
       completion_model: DEFAULT_GEMINI_MODEL.key,
       live_models: [DEFAULT_GEMINI_LIVE_MODEL],
       default_live_model: DEFAULT_GEMINI_LIVE_MODEL.key,
-      csrf: '',
+      csrf,
     });
   }
 
@@ -899,14 +966,14 @@ export async function dispatchGoogleVault(
       },
     );
     if (!geminiRes.ok) {
-      const detail = await geminiRes.text().catch(() => '');
+      const detail = redactSecrets(await geminiRes.text().catch(() => '')).slice(0, 240);
       if (geminiRes.status === 401 || geminiRes.status === 403) {
-        return json({ error: 'gemini_scope_required', detail: detail.slice(0, 240) }, 403);
+        return json({ error: 'gemini_scope_required', detail }, 403);
       }
       if (geminiRes.status === 429) {
-        return json({ error: 'rate_limited', detail: detail.slice(0, 240) }, 429);
+        return json({ error: 'rate_limited', detail }, 429);
       }
-      return json({ error: 'ai_failed', detail: detail.slice(0, 240) || `HTTP ${geminiRes.status}` }, 502);
+      return json({ error: 'ai_failed', detail: detail || `HTTP ${geminiRes.status}` }, 502);
     }
     if (!geminiRes.body) {
       return json({ error: 'ai_failed' }, 502);
@@ -1005,6 +1072,9 @@ export async function dispatchGoogleVault(
   }
 
   if (url.pathname === '/api/google/gemini/generate' && request.method === 'POST') {
+    if (activeSession.hasGeminiScope === false) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
     const body = await readJsonObject(request, MAX_GEMINI_REQ_BYTES).catch((err) => {
       if (err instanceof BodyTooLargeError) return 'too_large' as const;
       throw err;
@@ -1029,6 +1099,15 @@ export async function dispatchGoogleVault(
       },
       body: JSON.stringify(payload),
     });
+    if (!geminiRes.ok) {
+      if (geminiRes.status === 401 || geminiRes.status === 403) {
+        return json({ error: 'gemini_scope_required' }, 403);
+      }
+      if (geminiRes.status === 429) {
+        return json({ error: 'rate_limited' }, 429);
+      }
+      return json({ error: 'ai_failed', status: geminiRes.status }, 502);
+    }
     const text = await geminiRes.text();
     return new Response(text, {
       status: geminiRes.status,

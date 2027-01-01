@@ -2,7 +2,13 @@
 //! Adapter bridging `soraneDocs` (`ibis-formats::key_handoff`) with `sorane-dev/send`
 //! (`send-client`, `send-crypto`, `send-types`) for PQC/agility-enabled eDelivery.
 
+#![forbid(unsafe_code)]
+
 use base64ct::{Base64UrlUnpadded, Encoding};
+use ibis_formats::compliance::{
+    COMPLIANCE_RECEIPT_SCHEMA, ComplianceProofStage, ComplianceReceiptRecord,
+    ComplianceSubmissionBinding, SORANESEND_COMPLIANCE_CONTENT_TYPE,
+};
 use ibis_formats::key_handoff::{
     KeyHandoffEnvelope, SORANESEND_KEY_HANDOFF_CONTENT_TYPE, to_soranesend_submission,
 };
@@ -99,9 +105,137 @@ pub fn open_key_handoff_from_send(
         .map_err(|e| format!("invalid key handoff JSON payload: {e}"))
 }
 
+/// Seals a [`ComplianceSubmissionBinding`] (pinning evidence bundle manifest SHA-256,
+/// ruleset version/profile, schema hash, validation outcome, and proof stage) into a
+/// `soraneSend` COSE Sign-then-Encrypt envelope under `policy` (#645).
+pub fn seal_compliance_submission_for_send<S: CoseSigner + ?Sized>(
+    binding: &ComplianceSubmissionBinding,
+    thread_id: Option<&str>,
+    sender_signing_key: &S,
+    recipient_manifest: &EndpointManifest,
+    policy: &AgilityPolicy,
+    now_sec: u64,
+) -> Result<(EnvelopeId, Vec<u8>), String> {
+    let bytes = serde_json::to_vec(binding)
+        .map_err(|e| format!("failed to serialize compliance submission binding: {e}"))?;
+    let payload = DeliveryPayload {
+        kind: SORANESEND_COMPLIANCE_CONTENT_TYPE.to_string(),
+        filename: Some(format!("{}.compliance-binding.json", binding.submission_id)),
+        body: DeliveryBody::Inline {
+            bytes_b64: Base64UrlUnpadded::encode_string(&bytes),
+        },
+        call_id: thread_id.map(str::to_string),
+        expires_at: None,
+        act: None,
+    };
+    let opts = SealEnvelopeOptions {
+        doc_sha256: Some(&binding.bundle_manifest_sha256),
+        call_id: thread_id,
+        now_sec,
+        agility_policy: Some(policy),
+    };
+    seal_delivery_envelope_with_options(
+        sender_signing_key,
+        recipient_manifest,
+        &binding.submission_id,
+        SORANESEND_COMPLIANCE_CONTENT_TYPE,
+        &payload,
+        &opts,
+    )
+    .map_err(|e| format!("failed to seal compliance soraneSend envelope: {e}"))
+}
+
+/// Opens and verifies a compliance `soraneSend` COSE envelope under `policy`,
+/// ensuring `bundle_manifest_sha256` matches the COSE header `doc_sha256` binding (#645).
+pub fn open_compliance_submission_from_send(
+    cose_bytes: &[u8],
+    recipient_keys: &[&EncryptionPrivateKey],
+    expected_recipient_did: &DidJwk,
+    sender_manifest: &EndpointManifest,
+    expected_manifest_sha256: Option<&str>,
+    call_id: Option<&str>,
+    policy: &AgilityPolicy,
+    now_sec: u64,
+) -> Result<(EnvelopeId, ComplianceSubmissionBinding), String> {
+    let opts = OpenEnvelopeOptions {
+        sender_manifest: Some(sender_manifest),
+        recipient_aliases: &[],
+        recipient_submission_policy: None,
+        required_action: None,
+        doc_sha256: expected_manifest_sha256,
+        call_id,
+        now_sec,
+        now_ms: Some(now_sec.saturating_mul(1000)),
+        agility_policy: Some(policy),
+    };
+    let opened = open_delivery_envelope_with_manifest(
+        cose_bytes,
+        recipient_keys,
+        expected_recipient_did,
+        &opts,
+    )
+    .map_err(|e| format!("failed to open compliance soraneSend envelope: {e}"))?;
+    if opened.envelope.payload.kind != SORANESEND_COMPLIANCE_CONTENT_TYPE {
+        return Err(format!("unexpected payload kind: {}", opened.envelope.payload.kind));
+    }
+    let DeliveryBody::Inline { bytes_b64 } = opened.envelope.payload.body else {
+        return Err("expected inline delivery body for compliance submission".to_string());
+    };
+    let bytes = Base64UrlUnpadded::decode_vec(&bytes_b64)
+        .map_err(|e| format!("invalid base64url compliance body: {e}"))?;
+    let binding: ComplianceSubmissionBinding = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid compliance submission JSON payload: {e}"))?;
+    if let Some(expected) = expected_manifest_sha256 {
+        if binding.bundle_manifest_sha256 != expected {
+            return Err(format!(
+                "compliance binding manifest hash ({}) does not match expected ({expected})",
+                binding.bundle_manifest_sha256
+            ));
+        }
+    }
+    Ok((opened.envelope.envelope_id, binding))
+}
+
+/// Construct a stage-explicit [`ComplianceReceiptRecord`] preserving the pinned
+/// ruleset version, schema hash, validation outcome, and attested [`ComplianceProofStage`]
+/// without conflating transport receipt, validation, and formal submission (#645).
+pub fn issue_compliance_receipt(
+    envelope_id: &EnvelopeId,
+    binding: &ComplianceSubmissionBinding,
+    attested_stage: ComplianceProofStage,
+    recorded_at: &str,
+    issuer_did: &DidJwk,
+) -> ComplianceReceiptRecord {
+    ComplianceReceiptRecord {
+        schema: COMPLIANCE_RECEIPT_SCHEMA.to_string(),
+        envelope_id: envelope_id.to_string(),
+        submission_id: binding.submission_id.clone(),
+        bundle_manifest_sha256: binding.bundle_manifest_sha256.clone(),
+        ruleset_baseline: binding.ruleset_baseline.clone(),
+        ruleset_version: binding.ruleset_version.clone(),
+        ruleset_profile: binding.ruleset_profile.clone(),
+        ruleset_sha256: binding.ruleset_sha256.clone(),
+        schema_url: binding.schema_url.clone(),
+        schema_sha256: binding.schema_sha256.clone(),
+        validation_executed_at: binding.validation_executed_at.clone(),
+        validation_passed_schema: binding.validation_passed_schema,
+        validation_passed_rules: binding.validation_passed_rules,
+        proof_stage: attested_stage,
+        recorded_at: recorded_at.to_string(),
+        issuer_did: issuer_did.as_str().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ibis_formats::compliance::{
+        EvidenceBundleInputs, EvidenceItem, EvidenceMode, FEDRAMP_CR26_SDR_SCHEMA_URL,
+        ImplementationStatus, OverviewDocument, build_evidence_bundle_manifest,
+        build_submission_binding, export_fedramp_sdr_json, fedramp_cr26_sdr_schema,
+        generate_sdr_skeleton, import_cr26_profile, render_sdr_markdown, sha256_hex,
+        synthetic_cr26_20x_class_a_fixture, validate_sdr_two_layer,
+    };
     use ibis_formats::key_handoff::{
         DeliveryMode, KeyHandoffRecipient, KeyHandoffRequest, build_key_handoff_envelope,
     };
@@ -225,5 +359,136 @@ mod tests {
         assert_eq!(opened["schema"], "sorane.send.docs_submission.v1");
         assert_eq!(opened["payload"]["handoff_id"], env.handoff_id);
         assert_eq!(opened["recipient_did"], recipient_sig.did().as_str());
+    }
+
+    #[test]
+    fn seals_opens_and_issues_stage_separated_cr26_compliance_receipt_under_cnsa2() {
+        let now_sec = 1_765_000_000;
+        let sender_sig = SigningKeyPair::generate_ml_dsa_87().expect("sender ML-DSA-87");
+        let sender_enc = EncryptionPrivateKey::generate_ml_kem_1024("sender-kem");
+        let sender_manifest = signed_manifest(&sender_sig, &sender_enc, now_sec);
+
+        let assessor_sig = SigningKeyPair::generate_ml_dsa_87().expect("assessor ML-DSA-87");
+        let assessor_enc = EncryptionPrivateKey::generate_ml_kem_1024("assessor-kem");
+        let assessor_manifest = signed_manifest(&assessor_sig, &assessor_enc, now_sec);
+
+        let fixture = synthetic_cr26_20x_class_a_fixture();
+        let ruleset = import_cr26_profile(
+            &fixture.manifest,
+            &fixture.profile_bytes,
+            &fixture.ruleset_schema_bytes,
+            "2026-12-31T00:00:00Z",
+        )
+        .expect("import synthetic CR26.v33");
+
+        let mut sdr = generate_sdr_skeleton(
+            &ruleset,
+            "1.0.0",
+            "2026-12-31T01:00:00Z",
+            "synthetic-secops@example.invalid",
+            FEDRAMP_CR26_SDR_SCHEMA_URL,
+        );
+        for d in &mut sdr.decisions {
+            d.implementation_status = ImplementationStatus::Implemented;
+            d.implementation_notes = "Verified in synthetic CI pipeline.".to_string();
+            d.evidence_uris
+                .push(format!("https://example.invalid/evidence/{}.json", d.rule_id));
+        }
+
+        let overview = OverviewDocument {
+            system_name: "Synthetic Sorane Demo".to_string(),
+            system_id: "SYN-20X-0001".to_string(),
+            summary: "Synthetic FedRAMP CR26.v33 submission binding test.".to_string(),
+            contact_uri: "https://example.invalid/security".to_string(),
+        };
+        let md = render_sdr_markdown(&sdr, &overview, "2026-12-31T02:00:00Z").expect("markdown");
+        let sdr_schema = fedramp_cr26_sdr_schema();
+        let sdr_schema_bytes = serde_json::to_vec_pretty(&sdr_schema).expect("schema bytes");
+        let sdr_json = export_fedramp_sdr_json(&sdr).expect("sdr json");
+        let sdr_bytes = serde_json::to_vec_pretty(&sdr_json).expect("sdr bytes");
+        let overview_bytes = serde_json::to_vec_pretty(&overview).expect("overview bytes");
+        let validation = validate_sdr_two_layer(
+            &sdr,
+            &sdr_json,
+            &sdr_schema,
+            &ruleset,
+            "2026-12-31T02:00:00Z",
+        );
+        assert!(validation.schema_valid && validation.rule_completeness_valid);
+
+        let bundle_manifest = build_evidence_bundle_manifest(EvidenceBundleInputs {
+            generated_at: "2026-12-31T02:01:00Z",
+            ruleset: &ruleset,
+            ruleset_json_bytes: &fixture.profile_bytes,
+            ruleset_schema_bytes: &fixture.ruleset_schema_bytes,
+            sdr: &sdr,
+            sdr_json_bytes: &sdr_bytes,
+            sdr_schema_url: FEDRAMP_CR26_SDR_SCHEMA_URL,
+            sdr_schema_bytes: &sdr_schema_bytes,
+            overview_json_bytes: &overview_bytes,
+            human_readable_markdown: &md,
+            evidence_mode: EvidenceMode::UriReference,
+            evidence_items: vec![EvidenceItem {
+                uri: "https://example.invalid/evidence/CR26-IAM-01.json".to_string(),
+                fetched_at: "2026-12-31T01:55:00Z".to_string(),
+                sha256: Some(sha256_hex(b"synthetic-evidence")),
+                content_type: "application/json".to_string(),
+                embedded_base64: None,
+            }],
+            validation: &validation,
+            web_audit: None,
+            tool_name: "soraneDocs",
+            tool_version: env!("CARGO_PKG_VERSION"),
+        })
+        .expect("build manifest");
+
+        let binding = build_submission_binding(
+            "sub-cr26-cnsa2-001",
+            &bundle_manifest,
+            ComplianceProofStage::Validated,
+            "2026-12-31T02:02:00Z",
+        )
+        .expect("build binding");
+
+        let policy = AgilityPolicy::cnsa2_strict();
+        let (sealed_env_id, cose_bytes) = seal_compliance_submission_for_send(
+            &binding,
+            Some("thread-cr26-1"),
+            &sender_sig,
+            &assessor_manifest,
+            &policy,
+            now_sec,
+        )
+        .expect("seal compliance binding under CNSA 2.0");
+
+        let (opened_env_id, opened_binding) = open_compliance_submission_from_send(
+            &cose_bytes,
+            &[&assessor_enc],
+            assessor_sig.did(),
+            &sender_manifest,
+            Some(&binding.bundle_manifest_sha256),
+            Some("thread-cr26-1"),
+            &policy,
+            now_sec,
+        )
+        .expect("open compliance binding under CNSA 2.0");
+
+        assert_eq!(opened_env_id, sealed_env_id);
+        assert_eq!(opened_binding, binding);
+
+        // Receipt explicitly attests transport Receipt without conflating with formal Submission.
+        let receipt = issue_compliance_receipt(
+            &opened_env_id,
+            &opened_binding,
+            ComplianceProofStage::Received,
+            "2026-12-31T02:03:00Z",
+            assessor_sig.did(),
+        );
+        assert_eq!(receipt.proof_stage, ComplianceProofStage::Received);
+        assert_eq!(receipt.ruleset_version, "CR26.v33");
+        assert_eq!(receipt.ruleset_profile, "20x Class A");
+        assert_eq!(receipt.bundle_manifest_sha256, binding.bundle_manifest_sha256);
+        assert!(receipt.validation_passed_schema);
+        assert!(receipt.validation_passed_rules);
     }
 }

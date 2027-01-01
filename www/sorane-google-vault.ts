@@ -11,6 +11,7 @@ export interface GoogleSession {
   display_name?: string | null;
   org_domain: string | null;
   vault_folder_id: string | null;
+  csrf?: string;
 }
 
 export interface GoogleDriveFile {
@@ -89,6 +90,10 @@ type WindowWithOptions = Window & {
 };
 
 export function createGoogleVaultClient(fetchImpl: typeof fetch = fetch) {
+  let csrfToken = '';
+  const csrfHeaders = (extra: Record<string, string> = {}): Record<string, string> => (
+    csrfToken ? { ...extra, 'x-sorane-csrf': csrfToken } : { ...extra }
+  );
   const fetchJson = async <T = Record<string, unknown>>(url: string, init: RequestInit = {}): Promise<T> => {
     const res = await fetchImpl(url, { credentials: 'same-origin', ...init });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -99,6 +104,9 @@ export function createGoogleVaultClient(fetchImpl: typeof fetch = fetch) {
       err.status = res.status;
       if (data.detail) err.detail = data.detail;
       throw err;
+    }
+    if (typeof data.csrf === 'string' && data.csrf) {
+      csrfToken = data.csrf;
     }
     return data as T;
   };
@@ -115,12 +123,12 @@ export function createGoogleVaultClient(fetchImpl: typeof fetch = fetch) {
       return url.pathname + url.search;
     },
     logout(): Promise<Record<string, unknown>> {
-      return fetchJson('/api/google/auth/logout', { method: 'POST' });
+      return fetchJson('/api/google/auth/logout', { method: 'POST', headers: csrfHeaders() });
     },
     initVault(folderName = 'soraneDocs'): Promise<{ folder_id: string }> {
       return fetchJson<{ folder_id: string }>('/api/google/drive/vault/init', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: csrfHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ folder_name: folderName }),
       });
     },
@@ -143,7 +151,7 @@ export function createGoogleVaultClient(fetchImpl: typeof fetch = fetch) {
       if (folderId) params.set('folder_id', folderId);
       return fetchJson<{ id?: string; name?: string }>(`/api/google/drive/file?${params.toString()}`, {
         method: 'PUT',
-        headers: { 'content-type': mimeType },
+        headers: csrfHeaders({ 'content-type': mimeType }),
         body: content,
       });
     },
@@ -153,24 +161,32 @@ export function createGoogleVaultClient(fetchImpl: typeof fetch = fetch) {
         : promptOrRequest;
       return fetchJson('/api/google/gemini/generate', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: csrfHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ model, request: requestBody }),
       });
     },
     async getGeminiModels(): Promise<string> {
       const res = await fetchImpl('/api/google/gemini/models', { credentials: 'same-origin' });
+      const text = await res.text();
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        let data: Record<string, unknown> = {};
+        try { data = JSON.parse(text) as Record<string, unknown>; } catch {}
         const code = (typeof data.error === 'string' && data.error) || (res.status === 401 ? 'google_login_required' : 'ai_failed');
         throw new Error(data.detail ? `${code}: ${String(data.detail)}` : code);
       }
-      return res.text();
+      try {
+        const parsed = JSON.parse(text) as { csrf?: unknown };
+        if (typeof parsed.csrf === 'string' && parsed.csrf) {
+          csrfToken = parsed.csrf;
+        }
+      } catch {}
+      return text;
     },
     async streamGeminiChat(bodyJson: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
       const res = await fetchImpl('/api/google/gemini/stream', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
+        headers: csrfHeaders({ 'content-type': 'application/json' }),
         body: bodyJson,
         signal,
       });
@@ -415,11 +431,17 @@ async function initBrowserGoogleVault(): Promise<void> {
       geminiLabel.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer';
       const geminiCheck = document.createElement('input');
       geminiCheck.type = 'checkbox';
-      geminiCheck.checked = true;
+      geminiCheck.checked = false;
       const geminiText = document.createElement('span');
-      geminiText.textContent = 'アシスタント機能で Gemini AI も連携する（API キー不要）';
+      geminiText.textContent = 'アシスタント機能で Gemini AI も連携する（明示的に許可した内容のみ送信）';
       geminiLabel.append(geminiCheck, geminiText);
       form.append(geminiLabel);
+
+      const geminiNotice = document.createElement('div');
+      geminiNotice.style.cssText = 'font-size:11px;color:#475569;line-height:1.45';
+      geminiNotice.textContent =
+        '注意: Gemini API は外部 AI サービスです。ZDR（学習不使用）契約のない環境では、機密区分 RESTRICTED・個人情報・秘密鍵を含む文書を送信しないでください。';
+      form.append(geminiNotice);
 
       const hdInput = document.createElement('input');
       hdInput.type = 'text';

@@ -131,6 +131,7 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnImeEnter();
     public static native void nativeOnBack();
     public static native boolean nativeOnImeKey(int keyCode, int unicode);
+    public static native boolean nativeOnKeyBeforeIme(int keyCode, boolean ctrl, boolean shift, boolean alt, boolean meta, boolean composing);
     public static native void nativeOnGeminiLiveEvent(String eventJson);
     public static native void nativeOnSpeechEvent(String eventJson);
 
@@ -1665,10 +1666,27 @@ public class IbisActivity extends NativeActivity {
     }
 
     private static final class ImeBridgeView extends View {
+        private boolean composing = false;
+
         ImeBridgeView(Context context) {
             super(context);
             setFocusable(true);
             setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && nativeOnKeyBeforeIme(
+                        keyCode,
+                        event.isCtrlPressed(),
+                        event.isShiftPressed(),
+                        event.isAltPressed(),
+                        event.isMetaPressed(),
+                        composing)) {
+                return true;
+            }
+            return super.onKeyPreIme(keyCode, event);
         }
 
         @Override
@@ -1683,18 +1701,21 @@ public class IbisActivity extends NativeActivity {
             return new BaseInputConnection(this, false) {
                 @Override
                 public boolean commitText(CharSequence text, int newCursorPosition) {
+                    composing = false;
                     nativeOnImeCommit(text != null ? text.toString() : "");
                     return true;
                 }
 
                 @Override
                 public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                    composing = text != null && text.length() > 0;
                     nativeOnImeComposing(text != null ? text.toString() : "");
                     return true;
                 }
 
                 @Override
                 public boolean finishComposingText() {
+                    composing = false;
                     nativeOnImeFinishComposing();
                     return true;
                 }

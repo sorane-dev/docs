@@ -8,6 +8,8 @@
 //! so both core `ibis-formats` and standalone domain crates can depend on it
 //! without pulling in `ibis-doc-model` or heavy format parsers.
 
+#![forbid(unsafe_code)]
+
 /// Test the expanded name at the document root without decoding or parsing
 /// the rest of a text file (or trying to interpret an unrelated binary file).
 pub fn matches_xml_root(data: &[u8], matches: impl FnOnce(&str, &str) -> bool) -> bool {

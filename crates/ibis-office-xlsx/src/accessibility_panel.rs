@@ -5,8 +5,6 @@
 //! 共通規則エンジン (`ibis_formats::accessibility`) でワークブック全体を検査し、
 //! 該当シート・セル・オブジェクトへのフォーカスを支援する。
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::sheet::CellRange;
 use ibis_doc_model::sheet_calc::sheet_of_slide;
@@ -17,6 +15,11 @@ pub(crate) use ibis_formats::accessibility::{
     fix_contrast_theme_ref, required_text_contrast,
 };
 
+use crate::shell::accessibility_panel::{
+    self, AccessibilityCardAction, AccessibilityIssueCard, AccessibilityPanelConfig,
+    AccessibilityPanelState, MAX_ACCESSIBILITY_CARDS, fix_type_for_rule,
+};
+pub use crate::shell::accessibility_panel::IssueFixType;
 use crate::shell::chrome::SidebarPanel;
 use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
@@ -35,35 +38,21 @@ pub struct AccessibilityIssue {
     pub title: String,
     pub target_name: String,
     pub(crate) description: String,
+    pub fix_type: IssueFixType,
 }
 
 /// ワークブックのアクセシビリティ検査結果
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AccessibilityReport {
-    pub errors: Vec<AccessibilityIssue>,
-    pub warnings: Vec<AccessibilityIssue>,
-    pub tips: Vec<AccessibilityIssue>,
-    pub truncated: bool,
-}
-
-impl AccessibilityReport {
-    pub(crate) fn is_clean(&self) -> bool {
-        self.errors.is_empty() && self.warnings.is_empty()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn total_issues(&self) -> usize {
-        self.errors.len() + self.warnings.len() + self.tips.len()
-    }
-}
+pub type AccessibilityReport =
+    crate::shell::accessibility_panel::AccessibilityReport<AccessibilityIssue>;
 
 /// ワークブック全体を共通エンジン (`ibis_formats::accessibility`) でスキャンする (#417 L4)。
 pub(crate) fn check_accessibility(p: &ibis_doc_model::Presentation) -> AccessibilityReport {
     let shared = ibis_formats::accessibility::check_xlsx_accessibility(p);
     let fallback_slide = p.slides.first().map(|s| s.id).unwrap_or(SlideId(0));
-    let mut errors = Vec::new();
-    let mut warnings = Vec::new();
-    let mut tips = Vec::new();
+    let mut report = AccessibilityReport {
+        truncated: shared.truncated,
+        ..Default::default()
+    };
 
     for item in shared.issues {
         let (sheet_id, sheet_index, sheet_name, shape_id, cell) = match item.location {
@@ -85,40 +74,35 @@ pub(crate) fn check_accessibility(p: &ibis_doc_model::Presentation) -> Accessibi
             title,
             target_name,
             description: text(item.rule.desc_key()).to_string(),
+            fix_type: fix_type_for_rule(item.rule),
         };
-        match item.severity {
-            IssueSeverity::Error => errors.push(issue),
-            IssueSeverity::Warning => warnings.push(issue),
-            IssueSeverity::Notice => tips.push(issue),
-        }
+        report.push(item.severity, issue);
     }
 
-    AccessibilityReport { errors, warnings, tips, truncated: shared.truncated }
+    report
 }
 
 /// サイドバーに表示するアクセシビリティ チェック パネル
-pub struct AccessibilityPanel {
-    pub report: AccessibilityReport,
-    pub selected_issue: Option<usize>,
-    pub(crate) message: String,
-}
+pub type AccessibilityPanel = AccessibilityPanelState<AccessibilityIssue>;
 
 #[ibis_office_macros::editor_ext(AccessibilityPanelExt)]
 impl BaseEditor {
     /// アクセシビリティ チェック パネルを開く
     pub fn open_xlsx_accessibility_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let report = check_accessibility(self.presentation());
-        let panel = AccessibilityPanel {
-            report,
-            selected_issue: None,
-            message: String::new(),
-        };
+        let panel = AccessibilityPanel::new(report);
 
         let state = self.wb_mut();
         state.close_settings();
         state.panels.accessibility = Some(panel);
         self.sidebar_open = true;
         self.promote_right_pane("xlsx_accessibility_panel");
+        cx.notify();
+    }
+
+    /// アクセシビリティ チェック パネルを閉じる
+    pub fn close_xlsx_accessibility_panel(&mut self, cx: &mut Context<Self>) {
+        self.wb_mut().panels.accessibility = None;
         cx.notify();
     }
 
@@ -143,10 +127,7 @@ impl BaseEditor {
     ) -> Option<usize> {
         let p = self.wb().panels.accessibility.as_ref()?;
         p.report
-            .errors
             .iter()
-            .chain(p.report.warnings.iter())
-            .chain(p.report.tips.iter())
             .position(|i| i.sheet_id == sheet_id && i.cell == cell && i.shape_id == shape_id && i.rule == rule)
     }
 
@@ -154,23 +135,22 @@ impl BaseEditor {
     pub fn recheck_xlsx_accessibility(&mut self, cx: &mut Context<Self>) {
         let report = check_accessibility(self.presentation());
         if let Some(p) = self.wb_mut().panels.accessibility.as_mut() {
-            p.report = report;
-            p.selected_issue = None;
-            p.message = text("xlsx.accessibility.recheck-done").to_string();
+            p.update_report(report, text("xlsx.accessibility.recheck-done").to_string());
             cx.notify();
         }
     }
 
     /// 問題のあるシートおよびセル・図形にジャンプ（フォーカス）
     pub fn jump_to_xlsx_accessibility_issue(&mut self, issue_idx: usize, cx: &mut Context<Self>) {
-        let issue = {
-            let Some(p) = self.wb().panels.accessibility.as_ref() else { return };
-            let all: Vec<_> = p.report.errors.iter().chain(p.report.warnings.iter()).chain(p.report.tips.iter()).cloned().collect();
-            if issue_idx < all.len() {
-                all[issue_idx].clone()
-            } else {
-                return;
-            }
+        let Some(issue) = self
+            .wb()
+            .panels
+            .accessibility
+            .as_ref()
+            .and_then(|p| p.report.get(issue_idx))
+            .cloned()
+        else {
+            return;
         };
 
         // シートの切り替え
@@ -195,18 +175,47 @@ impl BaseEditor {
         cx.notify();
     }
 
+    /// 特定のアクセシビリティ問題のシート上図形を装飾用としてマークし、再検査する (#608)
+    pub fn mark_xlsx_accessibility_issue_decorative(&mut self, issue_idx: usize, cx: &mut Context<Self>) -> bool {
+        let Some(issue) = self
+            .wb()
+            .panels
+            .accessibility
+            .as_ref()
+            .and_then(|p| p.report.get(issue_idx))
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(shape_id) = issue.shape_id else {
+            return false;
+        };
+        self.jump_to_xlsx_accessibility_issue(issue_idx, cx);
+        self.run(
+            vec![Command::SetShapeDecorative {
+                slide: issue.sheet_id,
+                shape: shape_id,
+                decorative: true,
+            }],
+            cx,
+        );
+        self.recheck_xlsx_accessibility(cx);
+        true
+    }
+
     /// コントラスト不足（セル文字色・セル罫線・図形テキスト/線）を WCAG 2.1 AA 基準へ 1 手で修正（Undo/Redo・テーマ色維持対応; #417 D8 / T39）
     pub fn fix_xlsx_accessibility_contrast(&mut self, issue_idx: usize, cx: &mut Context<Self>) -> bool {
-        let issue = {
-            let Some(p) = self.wb().panels.accessibility.as_ref() else { return false };
-            let all: Vec<_> = p.report.errors.iter().chain(p.report.warnings.iter()).chain(p.report.tips.iter()).cloned().collect();
-            let Some(item) = all.get(issue_idx).cloned() else { return false };
-            item
+        let Some(issue) = self
+            .wb()
+            .panels
+            .accessibility
+            .as_ref()
+            .and_then(|p| p.report.get(issue_idx))
+            .cloned()
+        else {
+            return false;
         };
-        if !matches!(
-            issue.rule,
-            AccessibilityRuleId::InsufficientContrast | AccessibilityRuleId::InsufficientNonTextContrast
-        ) {
+        if issue.fix_type != IssueFixType::FixContrast {
             return false;
         }
         self.jump_to_xlsx_accessibility_issue(issue_idx, cx);
@@ -367,6 +376,79 @@ impl BaseEditor {
         true
     }
 
+    /// アクセシビリティ チェック項目カードの右クリック コンテキストメニュー項目 (#608)
+    pub fn xlsx_accessibility_issue_context_menu_entries(
+        &self,
+        issue_idx: usize,
+    ) -> Vec<crate::shell::chrome::MenuEntry> {
+        use crate::shell::chrome::{MenuEntry, MenuItem};
+        let Some(issue) = self
+            .wb()
+            .panels
+            .accessibility
+            .as_ref()
+            .and_then(|p| p.report.get(issue_idx))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+
+        let mut entries: Vec<MenuEntry> = vec![
+            MenuItem::tr("_shell.view")
+                .icon("visibility")
+                .on(move |e, _, cx| e.jump_to_xlsx_accessibility_issue(issue_idx, cx))
+                .into(),
+        ];
+
+        match issue.fix_type {
+            IssueFixType::AddAltText | IssueFixType::MarkDecorative if issue.shape_id.is_some() => {
+                entries.push(MenuEntry::Separator);
+                entries.push(
+                    MenuItem::tr("pptx.alt-text.decorative")
+                        .icon("check_circle")
+                        .on(move |e, _, cx| {
+                            e.mark_xlsx_accessibility_issue_decorative(issue_idx, cx);
+                        })
+                        .into(),
+                );
+            }
+            IssueFixType::FixContrast => {
+                entries.push(MenuEntry::Separator);
+                entries.push(
+                    MenuItem::tr("a11y.fix.contrast")
+                        .icon("contrast")
+                        .on(move |e, _, cx| {
+                            e.fix_xlsx_accessibility_contrast(issue_idx, cx);
+                        })
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+
+        entries.extend([
+            MenuEntry::Separator,
+            MenuItem::tr("xlsx.accessibility.recheck")
+                .icon("refresh")
+                .on(|e, _, cx| e.recheck_xlsx_accessibility(cx))
+                .into(),
+        ]);
+        entries
+    }
+
+    /// アクセシビリティ チェック項目カード上の右クリック メニューを開く (#608)
+    pub fn open_xlsx_accessibility_issue_context_menu(
+        &mut self,
+        issue_idx: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_to_xlsx_accessibility_issue(issue_idx, cx);
+        let entries = self.xlsx_accessibility_issue_context_menu_entries(issue_idx);
+        self.open_popup_entries(entries, position, window, cx);
+    }
+
     /// サイドバーのアクセシビリティ チェック パネル UI 要素
     pub fn xlsx_accessibility_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let panel = self.wb().panels.accessibility.as_ref()?;
@@ -374,229 +456,121 @@ impl BaseEditor {
         let selected_idx = panel.selected_issue;
         let msg = panel.message.clone();
 
-        let header = v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text("xlsx.accessibility.desc").to_string()),
-            );
-
+        let all_issues = report.all_issues();
+        let total_issues = all_issues.len();
+        let truncated = report.truncated || total_issues > MAX_ACCESSIBILITY_CARDS;
         let is_clean = report.is_clean();
 
-        let clean_box = is_clean.then(|| {
-            let passed_label = text("xlsx.accessibility.passed");
-            v_flex()
-                .id("xlsx-accessibility-passed")
-                .role(gpui_kit::Role::Status)
-                .aria_label(passed_label.clone())
-                .p_3()
-                .gap_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().primary.opacity(0.3))
-                .bg(cx.theme().primary.opacity(0.08))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_sm()
-                        .text_color(cx.theme().primary)
-                        .child(passed_label.to_string()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text("xlsx.accessibility.passed-sub").to_string()),
-                )
-        });
-
-        let mut issues_list = v_flex()
-            .id("xlsx-accessibility-items")
-            .role(gpui_kit::Role::List)
-            .aria_label(text("xlsx.accessibility.title"))
-            .accessibility_id("xlsx-accessibility-items")
-            .gap_2();
-
-        let all_issues: Vec<_> = report.errors.iter().chain(report.warnings.iter()).chain(report.tips.iter()).cloned().collect();
-        let total_issues = all_issues.len();
-        let truncated = report.truncated || total_issues > 200;
-
-        for (ix, issue) in all_issues.iter().take(200).enumerate() {
-            let is_selected = selected_idx == Some(ix);
-            let is_error = issue.severity == IssueSeverity::Error;
-            let is_warning = issue.severity == IssueSeverity::Warning;
-            let title = issue.title.clone();
-            let target_name = issue.target_name.clone();
-            let desc = issue.description.clone();
-
-            let border_color = if is_selected {
-                cx.theme().primary
-            } else if is_error {
-                cx.theme().danger.opacity(0.4)
-            } else if is_warning {
-                cx.theme().warning.opacity(0.4)
-            } else {
-                cx.theme().border
-            };
-
-            let bg_color = if is_selected {
-                cx.theme().primary.opacity(0.08)
-            } else if is_error {
-                cx.theme().danger.opacity(0.04)
-            } else {
-                cx.theme().background
-            };
-
-            let can_fix_contrast = matches!(
-                issue.rule,
-                AccessibilityRuleId::InsufficientContrast | AccessibilityRuleId::InsufficientNonTextContrast
-            );
-            let sev_label = text(issue.severity.i18n_key());
-            let card_aria_label = if target_name.is_empty() {
-                format!("{sev_label}: {title}")
-            } else {
-                format!("{sev_label}: {title} — {target_name}")
-            };
-            let card_aria_desc = desc.clone();
-            let has_target = !target_name.is_empty();
-            let item = v_flex().w_full().min_w_0().overflow_hidden()
-                .id(("xlsx-acc-issue", ix))
-                .role(gpui_kit::Role::ListItem)
-                .aria_label(card_aria_label)
-                .aria_description(card_aria_desc)
-                .accessibility_id(format!("xlsx-acc-issue-{ix}"))
-                .p_2()
-                .gap_1()
-                .rounded_md()
-                .border_1()
-                .border_color(border_color)
-                .bg(bg_color)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    this.jump_to_xlsx_accessibility_issue(ix, cx);
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_sm()
-                        .text_color(if is_error {
-                            cx.theme().danger
-                        } else if is_warning {
-                            cx.theme().warning
-                        } else {
-                            cx.theme().foreground
-                        })
-                        .child(title),
-                )
-                .when(has_target, |el| {
-                    el.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(target_name),
-                    )
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .min_w_0().overflow_hidden().child(desc),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .gap_1()
-                        .items_center()
-                        .pt(px(2.))
-                        .when(can_fix_contrast, |el| {
-                            el.child(
-                                crate::shell::chrome::action_button(("xlsx-acc-fix-contrast", ix))
-                                    .label(text("a11y.fix.contrast"))
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        cx.stop_propagation();
-                                        this.fix_xlsx_accessibility_contrast(ix, cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            crate::shell::chrome::action_button(("jump-issue", ix))
-                                .label(text("_shell.view"))
-                                .small()
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.jump_to_xlsx_accessibility_issue(ix, cx);
-                                })),
-                        ),
-                );
-
-            issues_list = issues_list.child(item);
-        }
-
-        let bottom_actions = crate::shell::chrome::action_bar()
-            .action(
-                crate::shell::chrome::ActionDefinition::new("access-recheck", "", crate::shell::chrome::ActionButtonKind::Normal)
-                    .label(text("xlsx.accessibility.recheck"))
-                    .on_click(cx.listener(|this, _, _, cx| this.recheck_xlsx_accessibility(cx))),
-            );
-
-        let content = crate::shell::chrome::navigable_panel_list(
-            v_flex()
-                .id("xlsx-accessibility-list")
-                .p_4()
-                .gap_3()
-                .p_0(),
-            cx,
-            total_issues,
-            |this, delta, count| {
-                if let Some(p) = this.wb_mut().panels.accessibility.as_mut() {
-                    p.selected_issue = crate::shell::chrome::step_list_index(p.selected_issue, delta, count);
+        let cards = all_issues
+            .into_iter()
+            .take(MAX_ACCESSIBILITY_CARDS)
+            .enumerate()
+            .map(|(ix, issue)| {
+                let mut actions = Vec::new();
+                match issue.fix_type {
+                    IssueFixType::AddAltText | IssueFixType::MarkDecorative
+                        if issue.shape_id.is_some() =>
+                    {
+                        actions.push(AccessibilityCardAction {
+                            id: ("xlsx-acc-mark-decorative", ix).into(),
+                            label: text("pptx.alt-text.decorative"),
+                            stop_propagation: true,
+                            on_click: Box::new(move |this, _, cx| {
+                                this.mark_xlsx_accessibility_issue_decorative(ix, cx);
+                            }),
+                        });
+                    }
+                    IssueFixType::FixContrast => {
+                        actions.push(AccessibilityCardAction {
+                            id: ("xlsx-acc-fix-contrast", ix).into(),
+                            label: text("a11y.fix.contrast"),
+                            stop_propagation: true,
+                            on_click: Box::new(move |this, _, cx| {
+                                this.fix_xlsx_accessibility_contrast(ix, cx);
+                            }),
+                        });
+                    }
+                    _ => {}
                 }
-            },
-            move |this, cx| {
-                let idx = this
-                    .wb()
-                    .panels
-                    .accessibility
-                    .as_ref()
-                    .and_then(|p| p.selected_issue)
-                    .unwrap_or(0)
-                    .min(total_issues - 1);
-                this.jump_to_xlsx_accessibility_issue(idx, cx);
-            },
-        )
-            .child(header)
-            .when(!msg.is_empty(), |el| {
-                el.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().primary.opacity(0.1))
-                        .text_sm()
-                        .text_color(cx.theme().primary)
-                        .child(msg),
-                )
-            })
-            .when(truncated, |el| {
-                el.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text("a11y.truncated").to_string()),
-                )
-            })
-            .children(clean_box)
-            .child(issues_list)
-            .child(div().h_2());
+                actions.push(AccessibilityCardAction {
+                    id: ("jump-issue", ix).into(),
+                    label: text("_shell.view"),
+                    stop_propagation: false,
+                    on_click: Box::new(move |this, _, cx| {
+                        this.jump_to_xlsx_accessibility_issue(ix, cx);
+                    }),
+                });
 
-        let panel_terminal_actions = bottom_actions;
-        Some(SidebarPanel::with_footer(text("xlsx.accessibility.title"), content.into_any_element(), panel_terminal_actions))
+                AccessibilityIssueCard {
+                    card_id: ("xlsx-acc-issue", ix).into(),
+                    accessibility_id: format!("xlsx-acc-issue-{ix}"),
+                    severity: issue.severity,
+                    title: issue.title,
+                    target_name: issue.target_name,
+                    description: issue.description,
+                    selected: selected_idx == Some(ix),
+                    show_severity_icon: false,
+                    on_click: Box::new(move |this, _, cx| {
+                        this.jump_to_xlsx_accessibility_issue(ix, cx);
+                    }),
+                    on_right_click: Some(Box::new(move |this, pos, window, cx| {
+                        this.open_xlsx_accessibility_issue_context_menu(ix, pos, window, cx);
+                    })),
+                    actions,
+                }
+            })
+            .collect();
+
+        let bottom_actions = crate::shell::chrome::action_bar().action(
+            crate::shell::chrome::ActionDefinition::new(
+                "access-recheck",
+                "",
+                crate::shell::chrome::ActionButtonKind::Normal,
+            )
+            .label(text("xlsx.accessibility.recheck"))
+            .on_click(cx.listener(|this, _, _, cx| this.recheck_xlsx_accessibility(cx))),
+        );
+
+        Some(accessibility_panel::render_accessibility_panel(
+            AccessibilityPanelConfig {
+                title: text("xlsx.accessibility.title"),
+                list_container_id: "xlsx-accessibility-list",
+                items_list_id: Some("xlsx-accessibility-items"),
+                list_aria_label: text("xlsx.accessibility.title"),
+                header_desc: Some(text("xlsx.accessibility.desc")),
+                summary_text: None,
+                message: msg,
+                truncated,
+                is_clean,
+                passed_id: "xlsx-accessibility-passed",
+                passed_title: text("xlsx.accessibility.passed"),
+                passed_subtitle: text("xlsx.accessibility.passed-sub"),
+                passed_with_icon: false,
+                total_issues,
+                cards,
+                on_step: |this, delta, count| {
+                    if let Some(p) = this.wb_mut().panels.accessibility.as_mut() {
+                        p.selected_issue =
+                            crate::shell::chrome::step_list_index(p.selected_issue, delta, count);
+                    }
+                },
+                on_activate: Box::new(move |this, cx| {
+                    if total_issues == 0 {
+                        return;
+                    }
+                    let idx = this
+                        .wb()
+                        .panels
+                        .accessibility
+                        .as_ref()
+                        .and_then(|p| p.selected_issue)
+                        .unwrap_or(0)
+                        .min(total_issues - 1);
+                    this.jump_to_xlsx_accessibility_issue(idx, cx);
+                }),
+                footer: Some(bottom_actions),
+            },
+            cx,
+        ))
     }
 }

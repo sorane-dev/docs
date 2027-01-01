@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local, read-only inspection of public PKI documents.
 
-pub mod age_crypto;
+#![forbid(unsafe_code)]
+
+pub use sorane_trust_artifacts::age_crypto;
 mod asn1;
 mod attestation;
 mod crypto_profile;

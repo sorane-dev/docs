@@ -38,12 +38,54 @@ export interface LiveToolResult {
   [key: string]: unknown;
 }
 
+export interface LiveEditApprovalProposal {
+  tool: string;
+  summary: string;
+  before: string;
+  after: string;
+}
+
 export interface LiveDocumentControllerOptions {
   getOpenedFile?: () => LiveOpenedFile | null;
   readFileText: (fileId: string) => Promise<string>;
   saveFileText: (params: { id?: string; name?: string; content: string }) => Promise<unknown>;
   onHydrate?: (name: string, content: string) => void;
   onEditRecorded?: (record: LiveEditRecord) => void;
+  requireApproval?: boolean;
+  confirmEdit?: (proposal: LiveEditApprovalProposal) => Promise<boolean> | boolean;
+}
+
+export function inspectAiOutboundContent(text: string): { allowed: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (
+    /classification\s*:\s*["']?restricted\b/i.test(text)
+    || /tlp\s*:\s*["']?(?:tlp:)?red\b/i.test(text)
+    || /\bTLP:RED\b/i.test(text)
+    || /\bTLP:AMBER\+STRICT\b/i.test(text)
+  ) {
+    reasons.push('restricted_classification');
+  }
+  if (/:::internal-only/i.test(text)) {
+    reasons.push('internal_only_block');
+  }
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) {
+    reasons.push('private_key');
+  }
+  if (
+    /\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{12,}\b/.test(text)
+    || /\bsk-[A-Za-z0-9_-]{20,}\b/.test(text)
+    || /\bAKIA[0-9A-Z]{16}\b/.test(text)
+    || /\bAIza[0-9A-Za-z_-]{35}\b/.test(text)
+  ) {
+    reasons.push('secret_token');
+  }
+  if (
+    /\b\d{4}-\d{4}-\d{4}\b/.test(text)
+    || /(?:個人番号|マイナンバー)[^\d]{0,12}\d{12}/.test(text)
+  ) {
+    reasons.push('personal_number');
+  }
+  return { allowed: reasons.length === 0, reasons };
 }
 
 export interface OpenGeminiLiveModalOptions extends Omit<LiveDocumentControllerOptions, 'onEditRecorded'> {
@@ -313,6 +355,8 @@ export function createLiveDocumentController({
   saveFileText,
   onHydrate,
   onEditRecorded,
+  requireApproval = false,
+  confirmEdit,
 }: LiveDocumentControllerOptions) {
   let cachedFileId = '';
   let cachedText: string | null = null;
@@ -348,11 +392,28 @@ export function createLiveDocumentController({
   };
 
   const applyReplace = async (
+    tool: string,
     expected: string,
     replacement: string,
     beforeContent: string,
     summary: string,
   ): Promise<LiveToolResult> => {
+    const previewAfter = expected === ''
+      ? replacement
+      : (() => {
+          const match = findUniqueMatch(beforeContent, expected);
+          if ('error' in match) return replacement;
+          return beforeContent.slice(0, match.index) + replacement + beforeContent.slice(match.index + match.length);
+        })();
+    if (requireApproval) {
+      const approved = confirmEdit
+        ? await confirmEdit({ tool, summary, before: beforeContent, after: previewAfter })
+        : false;
+      if (!approved) {
+        return { error: 'user_rejected_edit', message: 'ユーザーが AI による文書変更を承認しませんでした。' };
+      }
+    }
+
     if (typeof window !== 'undefined' && typeof window.ibisOfficeLiveToolCall === 'function') {
       try {
         const delegated = (await window.ibisOfficeLiveToolCall('replace_document_text', { expected, replacement })) as LiveToolResult | null | undefined;
@@ -470,6 +531,14 @@ export function createLiveDocumentController({
       }
 
       if (name === 'read_active_document') {
+        const check = inspectAiOutboundContent(doc.content);
+        if (!check.allowed) {
+          return {
+            error: 'sensitive_content_blocked',
+            reasons: check.reasons,
+            message: '機密区分 RESTRICTED・内部限定・秘密鍵または個人番号が検出されたため、外部 AI への送信を遮断しました。',
+          };
+        }
         const startLine = typeof args.start_line === 'number' ? args.start_line : 1;
         const lineCount = typeof args.line_count === 'number' ? args.line_count : 200;
         const formatted = formatNumberedLines(doc.content, startLine, lineCount);
@@ -488,7 +557,7 @@ export function createLiveDocumentController({
         const summary = expected
           ? `置換 (${expected.slice(0, 24).replace(/\n/g, ' ')} → ${replacement.slice(0, 24).replace(/\n/g, ' ')})`
           : `初期テキスト設定 (${replacement.length}文字)`;
-        return applyReplace(expected, replacement, doc.content, summary);
+        return applyReplace(name, expected, replacement, doc.content, summary);
       }
 
       if (name === 'append_document_text') {
@@ -500,7 +569,7 @@ export function createLiveDocumentController({
         const anchor = findUniqueTrailingAnchor(doc.content);
         const replacement = anchor ? `${anchor}${sep}${text}` : text;
         const summary = `末尾追記 (${text.slice(0, 28).replace(/\n/g, ' ')})`;
-        return applyReplace(anchor, replacement, doc.content, summary);
+        return applyReplace(name, anchor, replacement, doc.content, summary);
       }
 
       return { error: 'unknown_tool', message: `未対応のツールです: ${name}` };
@@ -593,7 +662,14 @@ export function openGeminiLiveModal({
   const connectBtn = document.createElement('button');
   connectBtn.type = 'button';
   connectBtn.textContent = '会話開始';
+  connectBtn.disabled = true;
   connectBtn.style.cssText = 'border:0;background:#1a73e8;color:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;font-weight:600';
+
+  const shareDocBtn = document.createElement('button');
+  shareDocBtn.type = 'button';
+  shareDocBtn.textContent = '現在の文書を共有';
+  shareDocBtn.disabled = true;
+  shareDocBtn.style.cssText = 'border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit';
 
   const muteBtn = document.createElement('button');
   muteBtn.type = 'button';
@@ -607,8 +683,24 @@ export function openGeminiLiveModal({
   stopBtn.disabled = true;
   stopBtn.style.cssText = 'border:1px solid #fecaca;background:#fff5f5;color:#b91c1c;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit';
 
-  controls.append(modelSelect, connectBtn, muteBtn, stopBtn, modelInput);
+  controls.append(modelSelect, connectBtn, shareDocBtn, muteBtn, stopBtn, modelInput);
   panel.append(controls);
+
+  const zdrConsentLabel = document.createElement('label');
+  zdrConsentLabel.style.cssText = 'display:flex;align-items:flex-start;gap:6px;font-size:11px;color:#334155;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 8px;cursor:pointer';
+  const zdrConsentCheck = document.createElement('input');
+  zdrConsentCheck.type = 'checkbox';
+  zdrConsentCheck.dataset.zdrConsent = '';
+  zdrConsentCheck.checked = false;
+  const zdrConsentText = document.createElement('span');
+  zdrConsentText.textContent = '機密区分 RESTRICTED・個人情報を含まず、外部 AI（Google Gemini API）送信条件・学習不使用ポリシーを確認しました';
+  zdrConsentLabel.append(zdrConsentCheck, zdrConsentText);
+  panel.append(zdrConsentLabel);
+  zdrConsentCheck.onchange = () => {
+    const connected = Boolean(ws && ws.readyState === WebSocket.OPEN);
+    connectBtn.disabled = !zdrConsentCheck.checked || connected;
+    shareDocBtn.disabled = !zdrConsentCheck.checked || !connected;
+  };
 
   const meterRow = document.createElement('div');
   meterRow.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;color:#64748b';
@@ -699,6 +791,10 @@ export function openGeminiLiveModal({
     readFileText,
     saveFileText,
     onHydrate,
+    requireApproval: true,
+    confirmEdit: ({ tool, summary }) => window.confirm(
+      `AI ツール (${tool}) による文書変更を適用しますか？\n${summary}`,
+    ),
     onEditRecorded: ({ summary, undoDepth }) => {
       undoBtn.disabled = undoDepth === 0;
       if (summary) appendLog('tool', `📝 ${summary}`);
@@ -778,7 +874,8 @@ export function openGeminiLiveModal({
       try { ws.close(); } catch {}
       ws = null;
     }
-    connectBtn.disabled = false;
+    connectBtn.disabled = !zdrConsentCheck.checked;
+    shareDocBtn.disabled = true;
     stopBtn.disabled = true;
     textInput.disabled = true;
     sendBtn.disabled = true;
@@ -803,16 +900,48 @@ export function openGeminiLiveModal({
     appendLog('system', 'セッションを終了しました。');
   };
 
+  shareDocBtn.onclick = async () => {
+    if (!zdrConsentCheck.checked || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const initialCtx = await docController.readInitialContext().catch(() => null);
+    if (!initialCtx) {
+      appendLog('system', '共有できる文書が開かれていません。');
+      return;
+    }
+    const check = inspectAiOutboundContent(initialCtx.preview);
+    if (!check.allowed) {
+      appendLog('system', `送信を遮断しました (${check.reasons.join(', ')})。RESTRICTED・内部限定・秘密鍵・個人番号は外部 AI へ送信できません。`);
+      return;
+    }
+    const ctxSummary = [
+      `現在開いている文書: ${initialCtx.name} (${initialCtx.source}, ${initialCtx.length}文字)`,
+      initialCtx.truncated ? '以下は冒頭4000文字のプレビューです:' : '現在の内容:',
+      '```markdown',
+      initialCtx.preview,
+      '```',
+    ].join('\n');
+    ws.send(JSON.stringify(buildLiveTextTurnMessage(ctxSummary, false)));
+    appendLog('system', `文書コンテキストを明示的に共有しました (${initialCtx.name})`);
+  };
+
   textForm.onsubmit = (e) => {
     e.preventDefault();
     const text = textInput.value.trim();
     if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const check = inspectAiOutboundContent(text);
+    if (!check.allowed) {
+      appendLog('system', `送信を遮断しました (${check.reasons.join(', ')})。RESTRICTED・内部限定・秘密鍵・個人番号は送信できません。`);
+      return;
+    }
     ws.send(JSON.stringify(buildLiveTextTurnMessage(text, true)));
     appendLog('user', `あなた: ${text}`);
     textInput.value = '';
   };
 
   connectBtn.onclick = async () => {
+    if (!zdrConsentCheck.checked) {
+      appendLog('system', '外部 AI（Google Gemini API）送信条件・学習不使用ポリシーの確認チェックをオンにしてください。');
+      return;
+    }
     cleanup();
     const currentSession = session;
     const isCurrent = () => session === currentSession;
@@ -867,24 +996,11 @@ export function openGeminiLiveModal({
         if (msg.setupComplete) {
           statusLine.textContent = '状態: 接続中（話しかけてください）';
           muteBtn.disabled = false;
+          shareDocBtn.disabled = !zdrConsentCheck.checked;
           stopBtn.disabled = false;
           textInput.disabled = false;
           sendBtn.disabled = false;
-          appendLog('system', 'Live API に接続しました。マイクで話しかけられます。');
-
-          const initialCtx = await docController.readInitialContext().catch(() => null);
-          if (!isCurrent()) return;
-          if (initialCtx && socket.readyState === WebSocket.OPEN) {
-            const ctxSummary = [
-              `現在開いている文書: ${initialCtx.name} (${initialCtx.source}, ${initialCtx.length}文字)`,
-              initialCtx.truncated ? '以下は冒頭4000文字のプレビューです:' : '現在の内容:',
-              '```markdown',
-              initialCtx.preview,
-              '```',
-            ].join('\n');
-            socket.send(JSON.stringify(buildLiveTextTurnMessage(ctxSummary, false)));
-            appendLog('system', `文書コンテキストを共有しました (${initialCtx.name})`);
-          }
+          appendLog('system', 'Live API に接続しました。文書内容は自動送信されません（必要な場合のみ「現在の文書を共有」を押してください）。');
 
           micSource = context.createMediaStreamSource(stream);
           micProcessor = context.createScriptProcessor(4096, 1, 1);

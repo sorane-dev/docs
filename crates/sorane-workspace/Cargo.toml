@@ -1,10 +1,13 @@
 [package]
-name = "sorane-workspace"
+name = "sorane-docs-workspace"
 description = "Obsidian-style multi-pane desktop workspace shell hosting ibisOffice SlideEditor engines."
 license = "AGPL-3.0-only"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[lib]
+name = "sorane_workspace"
 
 [dependencies]
 gpui-kit.workspace = true
