@@ -9320,6 +9320,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "harper-brill"
 version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10329,14 +10342,13 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-wgpu",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "skera",
  "skrifa 0.50.0",
- "ttf-parser",
  "write-fonts 0.56.0",
 ]
 
@@ -10366,6 +10378,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gherkin",
  "glam",
+ "harfrust 0.16.2",
  "hdf5-pure",
  "ibis-calc",
  "ibis-doc-model",
@@ -10399,12 +10412,12 @@ dependencies = [
  "quick-xml 0.42.0",
  "roxmltree 0.21.1",
  "rusqlite",
- "rustybuzz",
  "serde",
  "serde-saphyr 2.2.0",
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
+ "skrifa 0.50.0",
  "sorane-format-kit",
  "sorane-mark",
  "sorane-pki",
@@ -10416,12 +10429,12 @@ dependencies = [
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
- "ttf-parser",
  "unicode-linebreak",
  "unicode-segmentation",
  "url",
  "wait-timeout",
  "wavedrom",
+ "write-fonts 0.56.0",
  "x509-cert 0.2.5",
 ]
 
@@ -10588,7 +10601,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "gpui-pre-windows",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-doc-service",
@@ -10631,13 +10644,12 @@ dependencies = [
  "resvg 0.46.0",
  "roxmltree 0.21.1",
  "serde_json",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "sorane-workspace",
  "subsetter",
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
- "ttf-parser",
  "unicode-vo",
  "unicode-width 0.2.2",
  "ureq",
@@ -10735,7 +10747,7 @@ dependencies = [
  "ibis-xdw",
  "ibis-xps",
  "image",
- "ttf-parser",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
@@ -10766,7 +10778,7 @@ dependencies = [
  "event-listener",
  "futures",
  "gpui-kit",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-emf",
@@ -10783,9 +10795,8 @@ dependencies = [
  "memmap2",
  "moxcms",
  "objc",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "smallvec",
- "ttf-parser",
  "unicode-bidi",
  "unicode-segmentation",
  "unicode-vo",
@@ -10876,6 +10887,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "similar",
+ "skrifa 0.50.0",
  "sorane-egov-filing",
  "sorane-egov-law",
  "sorane-etax",
@@ -10887,7 +10899,6 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
- "ttf-parser",
  "turso_core",
  "url",
  "usvg 0.46.0",
@@ -10959,7 +10970,6 @@ dependencies = [
  "serde_json",
  "sorane-vc",
  "tempfile",
- "ttf-parser",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "zeroize",
@@ -11013,7 +11023,7 @@ dependencies = [
  "rustls-webpki",
  "sha1 0.10.7",
  "sha2 0.10.9",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "slh-dsa",
  "x509-cert 0.2.5",
  "x509-ocsp 0.2.1",

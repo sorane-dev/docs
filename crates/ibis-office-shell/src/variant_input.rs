@@ -201,16 +201,19 @@ impl Face {
             };
             // `resolve_font` may silently return a different fallback when the
             // named family cannot load. Never treat that as the target font.
-            let Ok(face) = ttf_parser::Face::parse(&data, index) else {
+            let Some(font) = skrifa::Font::new(
+                skrifa::font::Blob::Shared(data.clone()),
+                index,
+            ) else {
                 continue;
             };
-            if !face
-                .names()
+            let names = font.names();
+            let has_name = [skrifa::raw::types::NameId::FAMILY_NAME, skrifa::raw::types::NameId::TYPOGRAPHIC_FAMILY_NAME]
                 .into_iter()
-                .filter(|n| matches!(n.name_id, 1 | 16))
-                .filter_map(|n| n.to_string())
-                .any(|actual| actual == *name)
-            {
+                .filter_map(|id| names.get(id))
+                .flat_map(|entry| entry.iter())
+                .any(|loc| loc.name().chars().collect::<String>() == *name);
+            if !has_name {
                 continue;
             }
             return Some(Face {
@@ -222,17 +225,15 @@ impl Face {
         None
     }
     pub fn has_ivs(&self, base: char, selector: char) -> bool {
-        ttf_parser::Face::parse(&self.data, self.index)
-            .ok()
-            .and_then(|face| face.glyph_variation_index(base, selector))
-            .is_some_and(|id| id.0 != 0)
+        skrifa::Font::new(skrifa::font::Blob::Shared(self.data.clone()), self.index)
+            .and_then(|font| font.charmap().map_unicode_variant(base, selector))
+            .is_some()
     }
 
     pub fn has(&self, c: char) -> bool {
-        ttf_parser::Face::parse(&self.data, self.index)
-            .ok()
-            .and_then(|f| f.glyph_index(c))
-            .is_some_and(|id| id.0 != 0)
+        skrifa::Font::new(skrifa::font::Blob::Shared(self.data.clone()), self.index)
+            .and_then(|font| font.charmap().map_unicode(c))
+            .is_some()
     }
 }
 pub fn is_one_character(value: &str) -> bool {

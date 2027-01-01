@@ -2341,31 +2341,43 @@ fn apply_patches(data: &mut [u8], patches: &[(usize, [u8; 2])]) {
     }
 }
 
-/// The advances of a font's glyphs, in ems (`hmtx`); empty when they
+/// The advances of a font's glyphs, in ems (`hmtx`/`HMTX`); empty when they
 /// cannot be read.
 fn glyph_advances(data: &[u8], index: u32, variations: &Variations) -> Vec<f32> {
-    use skrifa::MetadataProvider as _;
-    let Ok(font) = skrifa::FontRef::from_index(data, index) else { return Vec::new() };
-    // At the variable font's axis values (the default instance when it is not variable).
-    let location = font.axes().location(variations.iter().map(|(tag, value)| (skrifa::Tag::new(tag), *value)));
-    let metrics = font.glyph_metrics(skrifa::instance::Size::unscaled(), &location);
-    let em = font.metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()).units_per_em.max(1) as f32;
-    (0..glyph_count(data, index)).map(|g| metrics.advance_width(skrifa::GlyphId::new(g)).unwrap_or(em) / em).collect()
+    let Some(base) = skrifa::Font::new(data.to_vec(), index) else { return Vec::new() };
+    let font = if variations.is_empty() {
+        base
+    } else {
+        base.instance_builder()
+            .variations(variations.iter().map(|(tag, value)| (skrifa::Tag::new(tag), *value)))
+            .build()
+    };
+    let metrics = font.glyph_metrics();
+    let em = f32::from(font.units_per_em()).max(1.0);
+    (0..font.num_glyphs())
+        .map(|g| metrics.h_advance(skrifa::GlyphId::new(g)) / em)
+        .collect()
 }
 
-/// How many glyphs a font has.
+/// How many glyphs a font has (supports both `maxp` and OFF 2026 `MAXP`).
 fn glyph_count(data: &[u8], index: u32) -> u32 {
     use skrifa::raw::TableProvider as _;
-    skrifa::FontRef::from_index(data, index).ok().and_then(|font| font.maxp().ok()).map_or(0, |maxp| u32::from(maxp.num_glyphs()))
+    skrifa::FontRef::from_index(data, index)
+        .ok()
+        .and_then(|font| font.selected_maxp().ok())
+        .map_or(0, |maxp| maxp.num_glyphs())
 }
 
 /// A font's PostScript name, for messages.
 pub(crate) fn font_name(data: &[u8], index: u32) -> String {
-    use skrifa::MetadataProvider as _;
-    skrifa::FontRef::from_index(data, index)
-        .ok()
-        .and_then(|font| font.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME).english_or_first())
-        .map_or_else(|| "?".to_string(), |name| name.to_string())
+    skrifa::Font::new(data.to_vec(), index)
+        .and_then(|font| {
+            font.names()
+                .get(skrifa::raw::types::NameId::POSTSCRIPT_NAME)
+                .and_then(|n| n.english_or_first())
+                .map(|loc| loc.name().chars().collect::<String>())
+        })
+        .unwrap_or_else(|| "?".to_string())
 }
 
 /// The character a glyph is copied as. Several characters often share a
@@ -2375,9 +2387,8 @@ pub(crate) fn font_name(data: &[u8], index: u32) -> String {
 /// lose to the rest, and the lowest code wins among equals. (Found by
 /// pdftotext on the exported coverage files docx-DREF-04 and 05.)
 fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
-    use skrifa::MetadataProvider as _;
     let mut out: HashMap<u32, (u32, char)> = HashMap::new();
-    let Ok(font) = skrifa::FontRef::from_index(data, index) else { return HashMap::new() };
+    let Some(font) = skrifa::Font::new(data.to_vec(), index) else { return HashMap::new() };
     let penalty = |code: u32| -> u32 {
         match code {
             // The control characters (U+0000, U+0009, U+000D ...): a CFF font (Yu Gothic, Hiragino) maps them to the space's glyph as well, and the smallest code won, so a space was copied as U+0000 (GitHub issue #363).
@@ -2385,7 +2396,7 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => 3,
             // BMP and Supplementary Private Use Areas (Planes 15–16): in Bunsen/IPAmj OTC Face 0,
             // MJ backward-compatibility PUP codepoints (U+101000..=U+104295) share glyphs with
-            // standard kanji and cmap format 14 IVS sequences; penalizing PUA lets standard Unicode
+            // standard kanji and cmap format 14/15 IVS sequences; penalizing PUA lets standard Unicode
             // and IVS win in PDF /ToUnicode while PUP-only GJ/combining glyphs still keep theirs.
             0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD => 3,
             // Kangxi radicals and the radicals supplement (⼤ for 大, ⻄ for 西:
@@ -2396,7 +2407,8 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             _ => 0,
         }
     };
-    for (code, glyph) in font.charmap().mappings() {
+    let charmap = font.charmap();
+    for (code, glyph) in charmap.unicodes() {
         let Some(c) = char::from_u32(code) else { continue };
         let candidate = (penalty(code), c);
         out.entry(glyph.to_u32())
@@ -2407,8 +2419,8 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             })
             .or_insert(candidate);
     }
-    use skrifa::raw::{TableProvider as _, tables::gsub::{SingleSubst, SubstitutionSubtables}};
-    if let Ok(gsub) = font.gsub()
+    use skrifa::raw::{TableProvider as _, tables::gsub::{LigatureSubst, SingleSubst, SubstitutionSubtables}};
+    if let Ok(gsub) = font.tables().gsub()
         && let Ok(lookups) = gsub.lookup_list()
     {
         for lookup in lookups.lookups().iter().flatten() {
@@ -2435,52 +2447,102 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
                                 }
                             }
                         }
+                        SingleSubst::Format3(f3) => {
+                            let delta = f3.delta_glyph_id().to_i32();
+                            if let Ok(cov) = f3.coverage() {
+                                for src in cov.iter() {
+                                    let dst = (src.to_u32() as i32).wrapping_add(delta) as u32 & 0x00FF_FFFF;
+                                    if let Some(&cand) = out.get(&src.to_u32()) {
+                                        out.entry(dst).or_insert(cand);
+                                    }
+                                }
+                            }
+                        }
+                        SingleSubst::Format4(f4) => {
+                            if let Ok(cov) = f4.coverage() {
+                                for (src, dst) in cov.iter().zip(f4.substitute_glyph_ids()) {
+                                    if let Some(&cand) = out.get(&src.to_u32()) {
+                                        out.entry(dst.get().to_u32()).or_insert(cand);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
     let mut out: HashMap<u32, String> = out.into_iter().map(|(g, (_, c))| (g, c.to_string())).collect();
-    // A glyph only a variation sequence reaches (an IVS of the cmap's format 14: 葛 + U+E0100) is copied as the base and its selector, so that
+    // A glyph only a variation sequence reaches (an IVS of the cmap's format 14/15 or DMAP: 葛 + U+E0100) is copied as the base and its selector, so that
     // the text copied from the PDF is the pair, not the plain kanji or nothing (GitHub issue #158). A glyph that a plain character also reaches
     // keeps that character unless it is one of the odd ones (compatibility ideographs, private use).
-    {
-        use skrifa::charmap::MapVariant;
-        for (base, selector, variant) in font.charmap().variant_mappings() {
-            let MapVariant::Variant(glyph) = variant else { continue };
-            let (Some(base), Some(selector)) = (char::from_u32(base), char::from_u32(selector)) else { continue };
-            let odd = out.get(&glyph.to_u32()).is_none_or(|t| t.chars().next().is_none_or(|c| penalty(c as u32) > 0));
-            if odd {
-                out.insert(glyph.to_u32(), format!("{base}{selector}"));
-            }
+    for (base, selector, glyph) in charmap.unicode_variants() {
+        if charmap.map_unicode(base) == Some(glyph) {
+            continue;
+        }
+        let (Some(base), Some(selector)) = (char::from_u32(base), char::from_u32(selector)) else { continue };
+        let odd = out.get(&glyph.to_u32()).is_none_or(|t| t.chars().next().is_none_or(|c| penalty(c as u32) > 0));
+        if odd {
+            out.insert(glyph.to_u32(), format!("{base}{selector}"));
         }
     }
     // A glyph the font's GSUB makes of several (a ligature, or か + U+309A as か゚: no character of the font's cmap is that glyph) is copied as
     // the characters of the glyphs it replaces, in order (GitHub issue #163: the PDF's text for か゚ and the like was empty).
-    if let Ok(gsub) = font.gsub()
+    if let Ok(gsub) = font.tables().gsub()
         && let Ok(lookups) = gsub.lookup_list()
     {
         for lookup in lookups.lookups().iter().flatten() {
             if let Ok(SubstitutionSubtables::Ligature(subs)) = lookup.subtables() {
                 for sub in subs.iter().flatten() {
-                    let Ok(cov) = sub.coverage() else { continue };
-                    for (first, set) in cov.iter().zip(sub.ligature_sets().iter()) {
-                        let Ok(set) = set else { continue };
-                        for lig in set.ligatures().iter().flatten() {
-                            let target = lig.ligature_glyph().to_u32();
-                            if out.contains_key(&target) {
-                                continue;
-                            }
-                            let mut text = String::new();
-                            let known = std::iter::once(first.to_u32()).chain(lig.component_glyph_ids().iter().map(|g| g.get().to_u32())).all(|g| match out.get(&g) {
-                                Some(c) => {
-                                    text.push_str(c);
-                                    true
+                    match sub {
+                        LigatureSubst::Format1(f1) => {
+                            let Ok(cov) = f1.coverage() else { continue };
+                            for (first, set) in cov.iter().zip(f1.ligature_sets().iter()) {
+                                let Ok(set) = set else { continue };
+                                for lig in set.ligatures().iter().flatten() {
+                                    let target = lig.ligature_glyph().to_u32();
+                                    if out.contains_key(&target) {
+                                        continue;
+                                    }
+                                    let mut text = String::new();
+                                    let known = std::iter::once(first.to_u32())
+                                        .chain(lig.component_glyph_ids().iter().map(|g| g.get().to_u32()))
+                                        .all(|g| match out.get(&g) {
+                                            Some(c) => {
+                                                text.push_str(c);
+                                                true
+                                            }
+                                            None => false,
+                                        });
+                                    if known {
+                                        out.insert(target, text);
+                                    }
                                 }
-                                None => false,
-                            });
-                            if known {
-                                out.insert(target, text);
+                            }
+                        }
+                        LigatureSubst::Format2(f2) => {
+                            let Ok(cov) = f2.coverage() else { continue };
+                            for (first, set) in cov.iter().zip(f2.ligature_sets().iter()) {
+                                let Ok(set) = set else { continue };
+                                for lig in set.ligatures().iter().flatten() {
+                                    let target = lig.ligature_glyph().to_u32();
+                                    if out.contains_key(&target) {
+                                        continue;
+                                    }
+                                    let mut text = String::new();
+                                    let known = std::iter::once(first.to_u32())
+                                        .chain(lig.component_glyph_ids().iter().map(|g| g.get().to_u32()))
+                                        .all(|g| match out.get(&g) {
+                                            Some(c) => {
+                                                text.push_str(c);
+                                                true
+                                            }
+                                            None => false,
+                                        });
+                                    if known {
+                                        out.insert(target, text);
+                                    }
+                                }
                             }
                         }
                     }

@@ -188,7 +188,7 @@ fn glyph_pair(
     c: char,
 ) -> Option<(gpui_kit::GlyphId, gpui_kit::GlyphId)> {
     use std::{collections::HashMap, rc::Rc, sync::Arc};
-    type FontData = Rc<(Arc<Vec<u8>>, harfrust::ShaperData)>;
+    type FontData = Rc<(Arc<Vec<u8>>, harfrust::Font)>;
     ibis_tls::thread_local! {
         static FONTS:std::cell::RefCell<HashMap<(usize,u32),FontData>>=std::cell::RefCell::new(HashMap::new());
         static GLYPHS:std::cell::RefCell<HashMap<(usize,u32,char),Option<(gpui_kit::GlyphId,gpui_kit::GlyphId)>>>=std::cell::RefCell::new(HashMap::new());
@@ -198,39 +198,41 @@ fn glyph_pair(
     if let Some(found) = GLYPHS.with(|cache| cache.borrow().get(&key).copied()) {
         return found;
     }
-    let font = harfrust::FontRef::from_index(&data, index).ok()?;
-    let cached = FONTS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((key.0, key.1))
-            .or_insert_with(|| Rc::new((data.clone(), harfrust::ShaperData::new(&font))))
-            .clone()
-    });
+    let cached = FONTS.with(|cache| -> Option<FontData> {
+        let mut map = cache.borrow_mut();
+        if let Some(existing) = map.get(&(key.0, key.1)) {
+            return Some(existing.clone());
+        }
+        let font = harfrust::Font::new(harfrust::font::Blob::Shared(data.clone()), index)?;
+        let entry = Rc::new((data.clone(), font));
+        map.insert((key.0, key.1), entry.clone());
+        Some(entry)
+    })?;
     // Keep the data alive in FONTS: pointer keys cannot be reused by another
     // text system, including a headless clipboard-image renderer.
-    let shaper = cached.1.shaper(&font).build();
-    let mut buffer = harfrust::UnicodeBuffer::new();
+    let shaper = harfrust::ShaperFont::new(&cached.1);
+    let mut buffer = harfrust::Buffer::new();
     buffer.push_str(&c.to_string());
     buffer.set_direction(harfrust::Direction::TopToBottom);
-    buffer.set_script(harfrust::script::HAN);
+    buffer.set_script(Some(harfrust::Script::HAN));
     buffer.guess_segment_properties();
     let features = [
         harfrust::Feature::new(harfrust::Tag::new(b"vert"), 1, ..),
         harfrust::Feature::new(harfrust::Tag::new(b"vrt2"), 1, ..),
     ];
-    let shaped = shaper.shape(buffer, &features);
-    let found = shaped
+    let _ = harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new().features(&features));
+    let found = buffer
         .glyph_infos()
         .first()
         .filter(|g| g.glyph_id != 0)
         .map(|g| gpui_kit::GlyphId(g.glyph_id));
-    let mut regular = harfrust::UnicodeBuffer::new();
+    let mut regular = harfrust::Buffer::new();
     regular.push_str(&c.to_string());
     regular.set_direction(harfrust::Direction::LeftToRight);
-    regular.set_script(harfrust::script::HAN);
+    regular.set_script(Some(harfrust::Script::HAN));
     regular.guess_segment_properties();
-    let regular = shaper
-        .shape(regular, &[])
+    let _ = harfrust::shape(&shaper, &mut regular, harfrust::ShapeOptions::new());
+    let regular = regular
         .glyph_infos()
         .first()
         .filter(|g| g.glyph_id != 0)
@@ -563,20 +565,20 @@ mod tests {
             .filter_map(char::from_u32)
             .filter(|&c| vertical_glyph(c))
             .collect();
-        let shape_one = |shaper: &harfrust::Shaper<'_>, c: char, tags: &[&[u8; 4]]| -> Option<u32> {
-            let mut buf = harfrust::UnicodeBuffer::new();
+        let shape_one = |shaper: &harfrust::ShaperFont<'_, '_>, c: char, tags: &[&[u8; 4]]| -> Option<u32> {
+            let mut buf = harfrust::Buffer::new();
             buf.push_str(&c.to_string());
             buf.set_direction(if tags.is_empty() { harfrust::Direction::LeftToRight } else { harfrust::Direction::TopToBottom });
-            buf.set_script(harfrust::script::HAN);
+            buf.set_script(Some(harfrust::Script::HAN));
             buf.guess_segment_properties();
             let feats: Vec<harfrust::Feature> = tags.iter().map(|t| harfrust::Feature::new(harfrust::Tag::new(t), 1, ..)).collect();
-            shaper.shape(buf, &feats).glyph_infos().first().filter(|g| g.glyph_id != 0).map(|g| g.glyph_id)
+            harfrust::shape(shaper, &mut buf, harfrust::ShapeOptions::new().features(&feats)).ok()?;
+            buf.glyph_infos().first().filter(|g| g.glyph_id != 0).map(|g| g.glyph_id)
         };
         for &(name, path, index) in candidates {
             let Ok(bytes) = std::fs::read(path) else { continue };
-            let Ok(font) = harfrust::FontRef::from_index(&bytes, index) else { continue };
-            let data = harfrust::ShaperData::new(&font);
-            let shaper = data.shaper(&font).build();
+            let Some(font) = harfrust::Font::new(bytes, index) else { continue };
+            let shaper = harfrust::ShaperFont::new(&font);
             let (mut total_present, mut vert_eq_both, mut vrt2_only_diff, mut ascii_rotated_by_vrt2) = (0usize, 0usize, 0usize, 0usize);
             for &c in &vchars {
                 let Some(reg) = shape_one(&shaper, c, &[]) else { continue };

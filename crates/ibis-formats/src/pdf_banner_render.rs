@@ -49,6 +49,7 @@ mod imp {
         family: String,
         bytes: Arc<Vec<u8>>,
         index: u32,
+        hr_font: harfrust::Font,
     }
 
     static REGISTERED_FONTS: RwLock<Vec<Arc<CachedFont>>> = RwLock::new(Vec::new());
@@ -73,15 +74,18 @@ mod imp {
     ];
 
     fn validate_font_candidate(family_name: String, bytes: Vec<u8>, index: u32) -> Option<(Arc<CachedFont>, bool)> {
-        let face = rustybuzz::Face::from_slice(&bytes, index)?;
-        if !face.is_outline_embedding_allowed()
-            || !face.is_subsetting_allowed()
-            || face.permissions() == Some(rustybuzz::ttf_parser::Permissions::Restricted)
-        {
-            return None;
-        }
-        let covers_cjk = face_covers_text(&face, CJK_PROBE);
         let arc_bytes = Arc::new(bytes);
+        let hr_font = harfrust::Font::new(harfrust::font::Blob::Shared(arc_bytes.clone()), index)?;
+        if let Ok(os2) = skrifa::raw::TableProvider::os2(&hr_font.tables()) {
+            let fs_type = os2.fs_type();
+            let restricted = (fs_type & 0x000F) == 0x0002;
+            let no_subsetting = (fs_type & 0x0100) != 0;
+            let bitmap_only = (fs_type & 0x0200) != 0;
+            if restricted || no_subsetting || bitmap_only {
+                return None;
+            }
+        }
+        let covers_cjk = face_covers_text(&hr_font, CJK_PROBE);
         // Verify krilla accepts this font face/index before caching.
         Font::new(arc_bytes.clone().into(), index)?;
         Some((
@@ -89,6 +93,7 @@ mod imp {
                 family: family_name,
                 bytes: arc_bytes,
                 index,
+                hr_font,
             }),
             covers_cjk,
         ))
@@ -181,12 +186,15 @@ mod imp {
         })
     }
 
-    fn face_covers_text(face: &rustybuzz::Face<'_>, text: &str) -> bool {
-        let mut buf = rustybuzz::UnicodeBuffer::new();
+    fn face_covers_text(font: &harfrust::Font, text: &str) -> bool {
+        let shaper = harfrust::ShaperFont::new(font);
+        let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
-        let shaped = rustybuzz::shape(face, &[], buf);
-        !shaped
+        if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
+            return false;
+        }
+        !buf
             .glyph_infos()
             .iter()
             .any(|g| g.glyph_id == 0)
@@ -199,46 +207,43 @@ mod imp {
             .collect();
         if let Ok(guard) = REGISTERED_FONTS.read() {
             for cand in guard.iter() {
-                let Some(face) = rustybuzz::Face::from_slice(&cand.bytes, cand.index) else {
-                    continue;
-                };
-                if non_ws.is_empty() || face_covers_text(&face, &non_ws) {
+                if non_ws.is_empty() || face_covers_text(&cand.hr_font, &non_ws) {
                     return Some(Arc::clone(cand));
                 }
             }
         }
         #[cfg(not(target_family = "wasm"))]
         for cand in load_candidate_fonts() {
-            let Some(face) = rustybuzz::Face::from_slice(&cand.bytes, cand.index) else {
-                continue;
-            };
-            if non_ws.is_empty() || face_covers_text(&face, &non_ws) {
+            if non_ws.is_empty() || face_covers_text(&cand.hr_font, &non_ws) {
                 return Some(Arc::clone(cand));
             }
         }
         None
     }
 
-    fn measure_text_width(face: &rustybuzz::Face<'_>, text: &str, font_size: f32) -> f32 {
+    fn measure_text_width(font: &harfrust::Font, text: &str, font_size: f32) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
-        let mut buf = rustybuzz::UnicodeBuffer::new();
+        let shaper = harfrust::ShaperFont::new(font);
+        let mut buf = harfrust::Buffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
-        let shaped = rustybuzz::shape(face, &[], buf);
-        let units: f32 = shaped
+        if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
+            return 0.0;
+        }
+        let units: f32 = buf
             .glyph_positions()
             .iter()
             .map(|p| p.x_advance as f32)
             .sum();
-        units * (font_size / face.units_per_em().max(1) as f32)
+        units * (font_size / font.units_per_em().max(1) as f32)
     }
 
     /// Shrink font size down to `min_size` to fit `max_width`; if still wider,
     /// truncate with `…` (when supported by the font) or `...`.
     fn fit_single_line(
-        face: &rustybuzz::Face<'_>,
+        face: &harfrust::Font,
         text: &str,
         base_size: f32,
         min_size: f32,
@@ -334,16 +339,16 @@ mod imp {
         let Some(cached) = pick_font_for_text(&combined) else {
             return Ok(None);
         };
-        let face = rustybuzz::Face::from_slice(&cached.bytes, cached.index)
-            .ok_or_else(|| "failed to parse cached banner font".to_string())?;
+        let face = &cached.hr_font;
         let font = Font::new(cached.bytes.clone().into(), cached.index)
             .ok_or_else(|| "failed to construct krilla font".to_string())?;
 
         let base_size = spec.font_size_pt.clamp(6.5, 16.0);
         let footer_base_size = (base_size - 0.5).clamp(6.0, 13.0);
         let upem = face.units_per_em().max(1) as f32;
-        let asc_ratio = (face.ascender() as f32 / upem).clamp(0.6, 1.1);
-        let desc_ratio = ((-face.descender()) as f32 / upem).clamp(0.1, 0.4);
+        let hhea = face.metrics().hhea_line.unwrap_or_default();
+        let asc_ratio = (hhea.ascender.to_f32() / upem).clamp(0.6, 1.1);
+        let desc_ratio = ((-hhea.descender.to_f32()) / upem).clamp(0.1, 0.4);
 
         let mut doc = Document::new();
         for &(raw_w, raw_h) in page_sizes {
@@ -473,14 +478,14 @@ mod imp {
         let Some(cached) = pick_font_for_text(&combined) else {
             return Ok(None);
         };
-        let face = rustybuzz::Face::from_slice(&cached.bytes, cached.index)
-            .ok_or_else(|| "failed to parse cached banner font".to_string())?;
+        let face = &cached.hr_font;
         let font = Font::new(cached.bytes.clone().into(), cached.index)
             .ok_or_else(|| "failed to construct krilla font".to_string())?;
 
         let upem = face.units_per_em().max(1) as f32;
-        let asc_ratio = (face.ascender() as f32 / upem).clamp(0.6, 1.1);
-        let desc_ratio = ((-face.descender()) as f32 / upem).clamp(0.1, 0.4);
+        let hhea = face.metrics().hhea_line.unwrap_or_default();
+        let asc_ratio = (hhea.ascender.to_f32() / upem).clamp(0.6, 1.1);
+        let desc_ratio = ((-hhea.descender.to_f32()) / upem).clamp(0.1, 0.4);
 
         let mut doc = Document::new();
         for (raw_w, raw_h, boxes) in pages {
@@ -567,11 +572,12 @@ mod imp {
 
         let cached_opt = pick_font_for_text(&combined);
         let font_resources = cached_opt.as_ref().and_then(|cached| {
-            let face = rustybuzz::Face::from_slice(&cached.bytes, cached.index)?;
+            let face = &cached.hr_font;
             let font = Font::new(cached.bytes.clone().into(), cached.index)?;
             let upem = face.units_per_em().max(1) as f32;
-            let asc_ratio = (face.ascender() as f32 / upem).clamp(0.6, 1.1);
-            let desc_ratio = ((-face.descender()) as f32 / upem).clamp(0.1, 0.4);
+            let hhea = face.metrics().hhea_line.unwrap_or_default();
+            let asc_ratio = (hhea.ascender.to_f32() / upem).clamp(0.6, 1.1);
+            let desc_ratio = ((-hhea.descender.to_f32()) / upem).clamp(0.1, 0.4);
             Some((cached.family.as_str(), face, font, asc_ratio, desc_ratio))
         });
 

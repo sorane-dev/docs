@@ -187,8 +187,8 @@ fn k0068_collection_is_still_split() {
         assert!(matches!(&font[..4], [0, 1, 0, 0] | b"OTTO" | b"true"), "a font file, not the collection");
         let count = u16::from_be_bytes([font[4], font[5]]) as usize;
         assert!(count >= 10, "its tables are there: {count}");
-        let face = ttf_parser::Face::parse(font, 0).expect("it parses as a font");
-        assert!(face.number_of_glyphs() > 100);
+        let face = skrifa::Font::new(font.clone().into_owned(), 0).expect("it parses as a font");
+        assert!(face.num_glyphs() > 100);
     }
 }
 
@@ -207,10 +207,14 @@ fn k0068_collection_is_mapped_zero_copy_on_non_macos() {
     assert_eq!(fonts.len(), 1, "zero-copy mmap returns the collection slice directly");
     assert!(matches!(fonts[0], std::borrow::Cow::Borrowed(_)), "expected Cow::Borrowed mmap slice");
     assert_eq!(fonts[0].get(..4), Some(&b"ttcf"[..]));
-    assert_eq!(ttf_parser::fonts_in_collection(&fonts[0]), Some(2));
+    let col_len = match skrifa::raw::FileRef::new(&fonts[0]) {
+        Ok(skrifa::raw::FileRef::Collection(col)) => Some(col.len()),
+        _ => None,
+    };
+    assert_eq!(col_len, Some(2));
     for idx in 0..2 {
-        let face = ttf_parser::Face::parse(&fonts[0], idx).expect("collection face parses");
-        assert!(face.number_of_glyphs() > 100);
+        let face = skrifa::Font::new(fonts[0].as_ref().to_vec(), idx).expect("collection face parses");
+        assert!(face.num_glyphs() > 100);
     }
     assert!(big < 4 << 20, "{big} bytes of big allocations: collection was copied into the heap");
 }

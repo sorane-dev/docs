@@ -25,8 +25,8 @@ unicode-segmentation = "1.13"
 lyon_tessellation = "1.0"
 # The pictures drawn (the desktop reads gif, jpeg and tiff too; the browser only png: see below).
 log = "0.4"
-harfrust = "=0.5.2"
-ttf-parser = "0.25"
+harfrust = "0.16"
+skrifa = "0.50"
 # Pictures read at the size they are shown at (`shrink_decode`, #323 (b)): the code is in ibis-pixels; the browser reads them the same way (one path).
 ibis-pixels.workspace = true
 # The four planes of a CMYK JPEG (`cmyk_jpeg.rs`), in every build, the browser's too: the version resvg (of GPUI) already brings (MIT OR Apache-2.0 OR Zlib).
@@ -37,7 +37,6 @@ zune-core = "=0.4.12"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The ICC profile inside a CMYK JPEG (pure Rust, BSD-3-Clause OR Apache-2.0; the same 0.8 as ibis-office-shell).
 moxcms = { version = "0.8", optional = true }
-skrifa = { version = "=0.42.1", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff", "bmp"] }
 # The frames a picture made small by `shrink_decode` is given to GPUI as (the same package GPUI has).
 smallvec = "1"
@@ -55,7 +54,6 @@ windows = { version = "0.61.3", features = ["Foundation", "Graphics_DirectX_Dire
 [target.'cfg(target_family = "wasm")'.dependencies]
 futures = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
-skrifa = "=0.42.1"
 zune-jpeg = "=0.4.21"
 zune-core = "=0.4.12"
 moxcms = "0.8"
@@ -68,7 +66,7 @@ js-sys = "0.3"
 [features]
 default = []
 # The headless export (cfg(headless_export), set by build.rs) and what it decodes: ibis-office-app's `export` turns it on.
-export = ["dep:skrifa", "dep:moxcms"]
+export = ["dep:moxcms"]
 # The scenario tests' extras (the chart scenarios' drawing probes).
 scenarios = []
 

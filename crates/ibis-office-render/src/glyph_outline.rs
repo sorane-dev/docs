@@ -10,36 +10,31 @@
 /// axis coordinates `variations`, from its origin on the baseline, y down.
 /// `None` when the outline cannot be read (the web build reads the bytes of the
 /// fonts it carries, `font_data` of gpui-pre-wgpu, with skrifa as the desktop does).
-#[cfg(any(all(any(target_os = "macos", target_os = "linux", windows), feature = "export"), target_family = "wasm"))]
 pub(crate) fn glyph_polygons(data: &[u8], index: u32, glyph: u32, size: f32, variations: &[([u8; 4], f32)]) -> Option<Vec<Vec<(f32, f32)>>> {
-    use skrifa::MetadataProvider as _;
-    use skrifa::instance::Size;
-    use skrifa::outline::DrawSettings;
-    let font = skrifa::FontRef::from_index(data, index).ok()?;
-    let location = font.axes().location(variations.iter().map(|(tag, value)| (skrifa::Tag::new(tag), *value)));
-    let outlines = font.outline_glyphs();
-    let outline = outlines.get(skrifa::GlyphId::new(glyph))?;
+    let base = skrifa::Font::new(data.to_vec(), index)?;
+    let font = if variations.is_empty() {
+        base
+    } else {
+        base.instance_builder()
+            .variations(variations.iter().map(|(tag, value)| (skrifa::Tag::new(tag), *value)))
+            .build()
+    };
+    let scaler = skrifa::ScalerFont::unhinted(font, Some(size));
+    let outline = scaler.outline(skrifa::GlyphId::new(glyph))?;
     let mut pen = Flatten::default();
-    outline.draw(DrawSettings::unhinted(Size::new(size), &location), &mut pen).ok()?;
+    outline.draw(skrifa::DrawMemory::Scratch, &mut pen).ok()?;
     pen.close_contour();
     Some(pen.contours)
 }
 
-#[cfg(not(any(all(any(target_os = "macos", target_os = "linux", windows), feature = "export"), target_family = "wasm")))]
-pub(crate) fn glyph_polygons(_data: &[u8], _index: u32, _glyph: u32, _size: f32, _variations: &[([u8; 4], f32)]) -> Option<Vec<Vec<(f32, f32)>>> {
-    None
-}
-
 /// Collects a glyph's contours as polygons, curves cut into short lines,
 /// y turned down.
-#[cfg(any(all(any(target_os = "macos", target_os = "linux", windows), feature = "export"), target_family = "wasm"))]
 #[derive(Default)]
 struct Flatten {
     contours: Vec<Vec<(f32, f32)>>,
     current: Vec<(f32, f32)>,
 }
 
-#[cfg(any(all(any(target_os = "macos", target_os = "linux", windows), feature = "export"), target_family = "wasm"))]
 impl Flatten {
     fn close_contour(&mut self) {
         if self.current.len() >= 3 {
@@ -55,11 +50,9 @@ impl Flatten {
 }
 
 /// Lines a curve is cut into.
-#[cfg(any(all(any(target_os = "macos", target_os = "linux", windows), feature = "export"), target_family = "wasm"))]
 const STEPS: usize = 8;
 
-#[cfg(any(all(any(target_os = "macos", target_os = "linux", windows), feature = "export"), target_family = "wasm"))]
-impl skrifa::outline::OutlinePen for Flatten {
+impl skrifa::PathSink for Flatten {
     fn move_to(&mut self, x: f32, y: f32) {
         self.close_contour();
         self.current.push((x, -y));
@@ -122,14 +115,12 @@ mod tests {
     /// coordinates rather than staying fixed at `LocationRef::default()`.
     #[test]
     fn k0192_t24_glyph_polygons_reflect_variable_weight_and_width() {
-        use skrifa::MetadataProvider as _;
-
         let fonts = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_else(|| std::path::PathBuf::from("C:/Windows/Fonts"));
         let bahn = std::fs::read(fonts.join("bahnschrift.ttf")).expect("Bahnschrift installed on Windows");
-        let font = skrifa::FontRef::from_index(&bahn, 0).expect("parse Bahnschrift");
+        let font = skrifa::Font::new(bahn.clone(), 0).expect("parse Bahnschrift");
 
         for ch in ['H', 'O', 'M', 'A'] {
-            let gid = font.charmap().map(ch).expect("glyph in Bahnschrift").to_u32();
+            let gid = font.charmap().map_unicode(ch).expect("glyph in Bahnschrift").to_u32();
             let poly_default = glyph_polygons(&bahn, 0, gid, 72.0, &[]).expect("default polygons");
             let poly_400 = glyph_polygons(&bahn, 0, gid, 72.0, &[(*b"wght", 400.0)]).expect("wght=400 polygons");
             let poly_700 = glyph_polygons(&bahn, 0, gid, 72.0, &[(*b"wght", 700.0)]).expect("wght=700 polygons");
@@ -149,7 +140,7 @@ mod tests {
         }
 
         // Width axis (`wdth=75` Condensed) must produce a narrower horizontal bounding box than `wdth=100`.
-        let gid_m = font.charmap().map('M').unwrap().to_u32();
+        let gid_m = font.charmap().map_unicode('M').unwrap().to_u32();
         let bbox_w = |polys: &[Vec<(f32, f32)>]| {
             let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
             for c in polys {
@@ -166,8 +157,8 @@ mod tests {
 
         // Static font regression check (Calibri): passing variations does not break outline extraction.
         let calibri = std::fs::read(fonts.join("calibri.ttf")).expect("Calibri installed on Windows");
-        let cal_ref = skrifa::FontRef::from_index(&calibri, 0).unwrap();
-        let gid_h = cal_ref.charmap().map('H').unwrap().to_u32();
+        let cal_font = skrifa::Font::new(calibri.clone(), 0).unwrap();
+        let gid_h = cal_font.charmap().map_unicode('H').unwrap().to_u32();
         assert_eq!(
             glyph_polygons(&calibri, 0, gid_h, 72.0, &[(*b"wght", 700.0)]),
             glyph_polygons(&calibri, 0, gid_h, 72.0, &[]),

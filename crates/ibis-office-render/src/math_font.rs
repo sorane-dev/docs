@@ -11,11 +11,13 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use ttf_parser::{Face, GlyphId};
+use skrifa::raw::TableProvider as _;
+use skrifa::raw::tables::math::{GlyphPartRecord, PartFlags};
+use skrifa::{Font, GlyphId};
 
 /// The font's constants, in em (of its size), and the face they were read from.
 pub(crate) struct MathMetrics {
-    face: Option<Face<'static>>,
+    face: Option<Font>,
     pub script: f32,
     pub axis: f32,
     pub rule: f32,
@@ -138,19 +140,27 @@ pub(crate) fn web_font_loaded() -> bool {
 /// Register the bundled face before selecting its metrics for Web layout.
 #[cfg(target_family = "wasm")]
 pub(crate) fn register_web_font(cx: &gpui_kit::App, bytes: Vec<u8>) -> bool {
-    let has_math = Face::parse(&bytes, 0)
+    let has_math = skrifa::raw::FontRef::from_index(&bytes, 0)
         .ok()
-        .and_then(|face| face.tables().math?.constants)
+        .and_then(|f| f.math().ok())
+        .and_then(|m| m.math_constants().ok())
         .is_some();
     if web_font_loaded() || !has_math || !crate::shape_view::add_fonts_now(cx, vec![bytes.clone()]) {
         return false;
     }
     WEB_METRICS.get_or_init(|| {
-        let data = Box::leak(bytes.into_boxed_slice());
-        let face = Face::parse(data, 0).expect("validated math face");
-        MathMetrics::read(face).expect("validated MATH constants")
+        let font = Font::new(bytes, 0).expect("validated math face");
+        MathMetrics::read(font).expect("validated MATH constants")
     });
     true
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collection_len(data: &[u8]) -> u32 {
+    match skrifa::raw::FileRef::new(data) {
+        Ok(skrifa::raw::FileRef::Collection(col)) => col.len(),
+        _ => 1,
+    }
 }
 
 /// A font file given to the text system: kept when it is a maths font, to take the numbers from (ahead of the system's).
@@ -163,7 +173,7 @@ pub(crate) fn offer_font(data: &[u8]) {
 
 #[cfg(not(target_family = "wasm"))]
 fn has_math_table(data: &[u8]) -> bool {
-    (0..ttf_parser::fonts_in_collection(data).unwrap_or(1)).any(|i| Face::parse(data, i).is_ok_and(|f| f.tables().math.is_some()))
+    (0..collection_len(data)).any(|i| skrifa::raw::FontRef::from_index(data, i).is_ok_and(|f| f.math().is_ok()))
 }
 
 /// The maths font's numbers (read once).
@@ -190,10 +200,20 @@ pub fn metrics() -> &'static MathMetrics {
             candidates.extend(std::fs::read(path).ok());
         }
         for data in candidates {
-            let data: &'static [u8] = Box::leak(data.into_boxed_slice());
-            for index in 0..ttf_parser::fonts_in_collection(data).unwrap_or(1) {
-                if let Ok(face) = Face::parse(data, index)
-                    && let Some(read) = MathMetrics::read(face)
+            let count = {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    collection_len(&data)
+                }
+                #[cfg(target_family = "wasm")]
+                {
+                    1u32
+                }
+            };
+            let shared: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(data);
+            for index in 0..count {
+                if let Some(font) = Font::new(skrifa::font::Blob::Shared(shared.clone()), index)
+                    && let Some(read) = MathMetrics::read(font)
                 {
                     return read;
                 }
@@ -203,88 +223,183 @@ pub fn metrics() -> &'static MathMetrics {
     })
 }
 
+fn glyph_bbox(face: &Font, g: GlyphId) -> Option<(f32, f32, f32, f32)> {
+    let ext = face.glyph_metrics().extents(g)?;
+    Some((ext.x_bearing, ext.x_bearing + ext.width, ext.y_bearing - ext.height, ext.y_bearing))
+}
+
+fn italics_correction_value(face: &Font, g: GlyphId) -> Option<i16> {
+    let math = face.tables().math().ok()?;
+    let info = math.math_glyph_info().ok()?;
+    let ic = info.math_italics_correction_info()?.ok()?;
+    let idx = ic.coverage().ok()?.get(g)?;
+    ic.italics_correction().get(idx as usize).map(|r| r.value().to_i16())
+}
+
+fn top_accent_value(face: &Font, g: GlyphId) -> Option<i16> {
+    let math = face.tables().math().ok()?;
+    let info = math.math_glyph_info().ok()?;
+    let ta = info.math_top_accent_attachment()?.ok()?;
+    let idx = ta.top_accent_coverage().ok()?.get(g)?;
+    ta.top_accent_attachment().get(idx as usize).map(|r| r.value().to_i16())
+}
+
 impl MathMetrics {
-    fn read(face: Face<'static>) -> Option<Self> {
-        let math = face.tables().math?;
-        let c = math.constants?;
-        let upm = f32::from(face.units_per_em());
-        let em = |v: i16| f32::from(v) / upm;
+    fn read(face: Font) -> Option<Self> {
+        let (
+            script,
+            axis,
+            rule,
+            num_up,
+            den_down,
+            frac_gap,
+            sup_up,
+            sup_up_cramped,
+            sub_down,
+            sub_top_max,
+            sup_bottom_min,
+            sup_drop,
+            sub_drop,
+            sub_sup_gap,
+            script_space,
+            rad_gap,
+            rad_rule,
+            upper_rise,
+            lower_drop,
+            upper_gap,
+            lower_gap,
+            leading,
+            ascent,
+            descent,
+            display_operator_min,
+            accent_base_height,
+            delimited_min,
+            overbar_gap,
+            overbar_rule,
+            overbar_extra,
+            underbar_gap,
+            underbar_rule,
+            underbar_extra,
+            family,
+        ) = {
+            let math = face.tables().math().ok()?;
+            let c = math.math_constants().ok()?;
+            let upem = f32::from(face.units_per_em());
+            let em = |v: i16| f32::from(v) / upem;
+            let hhea = face.metrics().hhea_line.unwrap_or_default();
+            let family = face
+                .names()
+                .get(skrifa::raw::types::NameId::FAMILY_NAME)
+                .and_then(|n| n.english_or_first())
+                .map(|loc| loc.name().chars().collect::<String>());
+            (
+                f32::from(c.script_percent_scale_down()) / 100.0,
+                em(c.axis_height().value().to_i16()),
+                em(c.fraction_rule_thickness().value().to_i16()),
+                em(c.fraction_numerator_display_style_shift_up().value().to_i16()),
+                em(c.fraction_denominator_display_style_shift_down().value().to_i16()),
+                em(c.fraction_num_display_style_gap_min().value().to_i16()),
+                em(c.superscript_shift_up().value().to_i16()),
+                em(c.superscript_shift_up_cramped().value().to_i16()),
+                em(c.subscript_shift_down().value().to_i16()),
+                em(c.subscript_top_max().value().to_i16()),
+                em(c.superscript_bottom_min().value().to_i16()),
+                em(c.superscript_baseline_drop_max().value().to_i16()),
+                em(c.subscript_baseline_drop_min().value().to_i16()),
+                em(c.sub_superscript_gap_min().value().to_i16()),
+                em(c.space_after_script().value().to_i16()),
+                em(c.radical_vertical_gap().value().to_i16()),
+                em(c.radical_rule_thickness().value().to_i16()),
+                em(c.upper_limit_baseline_rise_min().value().to_i16()),
+                em(c.lower_limit_baseline_drop_min().value().to_i16()),
+                em(c.upper_limit_gap_min().value().to_i16()),
+                em(c.lower_limit_gap_min().value().to_i16()),
+                em(c.math_leading().value().to_i16()),
+                hhea.ascender.to_f32() / upem,
+                -hhea.descender.to_f32() / upem,
+                f32::from(c.display_operator_min_height().to_u16()) / upem,
+                em(c.accent_base_height().value().to_i16()),
+                f32::from(c.delimited_sub_formula_min_height().to_u16()) / upem,
+                em(c.overbar_vertical_gap().value().to_i16()),
+                em(c.overbar_rule_thickness().value().to_i16()),
+                em(c.overbar_extra_ascender().value().to_i16()),
+                em(c.underbar_vertical_gap().value().to_i16()),
+                em(c.underbar_rule_thickness().value().to_i16()),
+                em(c.underbar_extra_descender().value().to_i16()),
+                family,
+            )
+        };
         Some(Self {
-            script: f32::from(c.script_percent_scale_down()) / 100.0,
-            axis: em(c.axis_height().value),
-            rule: em(c.fraction_rule_thickness().value),
-            num_up: em(c.fraction_numerator_display_style_shift_up().value),
-            den_down: em(c.fraction_denominator_display_style_shift_down().value),
-            frac_gap: em(c.fraction_num_display_style_gap_min().value),
-            sup_up: em(c.superscript_shift_up().value),
-            sup_up_cramped: em(c.superscript_shift_up_cramped().value),
-            sub_down: em(c.subscript_shift_down().value),
-            sub_top_max: em(c.subscript_top_max().value),
-            sup_bottom_min: em(c.superscript_bottom_min().value),
-            sup_drop: em(c.superscript_baseline_drop_max().value),
-            sub_drop: em(c.subscript_baseline_drop_min().value),
-            sub_sup_gap: em(c.sub_superscript_gap_min().value),
-            script_space: em(c.space_after_script().value),
-            rad_gap: em(c.radical_vertical_gap().value),
-            rad_rule: em(c.radical_rule_thickness().value),
-            upper_rise: em(c.upper_limit_baseline_rise_min().value),
-            lower_drop: em(c.lower_limit_baseline_drop_min().value),
-            upper_gap: em(c.upper_limit_gap_min().value),
-            lower_gap: em(c.lower_limit_gap_min().value),
-            leading: em(c.math_leading().value),
-            ascent: f32::from(face.ascender()) / upm,
-            descent: -f32::from(face.descender()) / upm,
-            display_operator_min: f32::from(c.display_operator_min_height()) / upm,
-            accent_base_height: em(c.accent_base_height().value),
-            delimited_min: f32::from(c.delimited_sub_formula_min_height()) / upm,
-            overbar_gap: em(c.overbar_vertical_gap().value),
-            overbar_rule: em(c.overbar_rule_thickness().value),
-            overbar_extra: em(c.overbar_extra_ascender().value),
-            underbar_gap: em(c.underbar_vertical_gap().value),
-            underbar_rule: em(c.underbar_rule_thickness().value),
-            underbar_extra: em(c.underbar_extra_descender().value),
-            family: face.names().into_iter().filter(|n| n.name_id == ttf_parser::name_id::FAMILY && n.is_unicode()).find_map(|n| n.to_string()),
+            script,
+            axis,
+            rule,
+            num_up,
+            den_down,
+            frac_gap,
+            sup_up,
+            sup_up_cramped,
+            sub_down,
+            sub_top_max,
+            sup_bottom_min,
+            sup_drop,
+            sub_drop,
+            sub_sup_gap,
+            script_space,
+            rad_gap,
+            rad_rule,
+            upper_rise,
+            lower_drop,
+            upper_gap,
+            lower_gap,
+            leading,
+            ascent,
+            descent,
+            display_operator_min,
+            accent_base_height,
+            delimited_min,
+            overbar_gap,
+            overbar_rule,
+            overbar_extra,
+            underbar_gap,
+            underbar_rule,
+            underbar_extra,
+            family,
             face: Some(face),
         })
     }
 
-    fn glyph(&self, c: char) -> Option<(&Face<'static>, GlyphId)> {
+    fn glyph(&self, c: char) -> Option<(&Font, GlyphId)> {
         let face = self.face.as_ref()?;
-        Some((face, face.glyph_index(c)?))
+        Some((face, face.charmap().map_unicode(c)?))
     }
 
     /// How far the ink of `c` reaches below and above the baseline (em), when the font has the glyph.
     pub fn ink(&self, c: char) -> Option<(f32, f32)> {
         let (face, g) = self.glyph(c)?;
-        let r = face.glyph_bounding_box(g)?;
+        let (_, _, y_min, y_max) = glyph_bbox(face, g)?;
         let upm = f32::from(face.units_per_em());
-        Some((-f32::from(r.y_min) / upm, f32::from(r.y_max) / upm))
+        Some((-y_min / upm, y_max / upm))
     }
 
     /// How far the ink of `c` reaches left and right of its origin (em), when the font has the glyph.
     pub(crate) fn ink_x(&self, c: char) -> Option<(f32, f32)> {
         let (face, g) = self.glyph(c)?;
-        let r = face.glyph_bounding_box(g)?;
+        let (x_min, x_max, _, _) = glyph_bbox(face, g)?;
         let upm = f32::from(face.units_per_em());
-        Some((f32::from(r.x_min) / upm, f32::from(r.x_max) / upm))
+        Some((x_min / upm, x_max / upm))
     }
 
     /// The advance of `c` (em), when the font has the glyph.
     pub fn advance(&self, c: char) -> Option<f32> {
         let (face, g) = self.glyph(c)?;
-        Some(f32::from(face.glyph_hor_advance(g)?) / f32::from(face.units_per_em()))
+        Some(face.glyph_metrics().h_advance(g) / f32::from(face.units_per_em()))
     }
 
     /// How far the slant of `c` leans over what follows it (em; the MATH table's italic correction).
     pub(crate) fn italic_correction(&self, c: char) -> f32 {
         let Some((face, g)) = self.glyph(c) else { return 0.0 };
         let upm = f32::from(face.units_per_em());
-        face.tables()
-            .math
-            .and_then(|m| m.glyph_info)
-            .and_then(|i| i.italic_corrections)
-            .and_then(|v| v.get(g))
-            .map_or(0.0, |v| f32::from(v.value) / upm)
+        italics_correction_value(face, g).map_or(0.0, |v| f32::from(v) / upm)
     }
 
     /// Where an accent is attached over the glyph `c` (em from its origin): the MATH table's `TopAccentAttachment` of it, else the middle of its ink (#398: a slanted letter's accent
@@ -292,10 +407,10 @@ impl MathMetrics {
     pub(crate) fn top_accent_x(&self, c: char) -> Option<f32> {
         let (face, g) = self.glyph(c)?;
         let upm = f32::from(face.units_per_em());
-        let table = face.tables().math.and_then(|m| m.glyph_info).and_then(|i| i.top_accent_attachments).and_then(|v| v.get(g)).map(|v| f32::from(v.value) / upm);
+        let table = top_accent_value(face, g).map(|v| f32::from(v) / upm);
         table.or_else(|| {
-            let r = face.glyph_bounding_box(g)?;
-            Some((f32::from(r.x_min) + f32::from(r.x_max)) / 2.0 / upm)
+            let (x_min, x_max, _, _) = glyph_bbox(face, g)?;
+            Some((x_min + x_max) / 2.0 / upm)
         })
     }
 
@@ -304,12 +419,19 @@ impl MathMetrics {
     pub(crate) fn delimiter_scale(&self, c: char, height: f32) -> Option<f32> {
         let (face, g) = self.glyph(c)?;
         let upm = f32::from(face.units_per_em());
-        let base = face.glyph_bounding_box(g)?;
-        let base_h = f32::from(base.y_max - base.y_min) / upm;
-        let construction = face.tables().math?.variants?.vertical_constructions.get(g)?;
-        let variant = construction.variants.into_iter().find(|v| f32::from(v.advance_measurement) >= height * upm).or_else(|| construction.variants.into_iter().last())?;
-        let r = face.glyph_bounding_box(variant.variant_glyph)?;
-        Some(f32::from(r.y_max - r.y_min) / upm / base_h)
+        let (_, _, base_ymin, base_ymax) = glyph_bbox(face, g)?;
+        let base_h = (base_ymax - base_ymin) / upm;
+        let math = face.tables().math().ok()?;
+        let variants = math.math_variants().ok()?;
+        let idx = variants.vert_glyph_coverage()?.ok()?.get(g)?;
+        let construction = variants.vert_glyph_constructions().get(idx as usize).ok()?;
+        let records = construction.math_glyph_variant_records();
+        let variant = records
+            .iter()
+            .find(|v| f32::from(v.advance_measurement().to_u16()) >= height * upm)
+            .or_else(|| records.last())?;
+        let (_, _, y_min, y_max) = glyph_bbox(face, GlyphId::from(variant.variant_glyph()))?;
+        Some((y_max - y_min) / upm / base_h)
     }
 
     /// How the large operator `c` is drawn in display style from the font's OpenType MATH `VertGlyphConstruction`
@@ -317,26 +439,28 @@ impl MathMetrics {
     pub(crate) fn big_operator(&self, c: char) -> Option<BigOperator> {
         let (face, g) = self.glyph(c)?;
         let upm = f32::from(face.units_per_em());
-        let construction = face.tables().math?.variants?.vertical_constructions.get(g)?;
+        let math = face.tables().math().ok()?;
+        let variants = math.math_variants().ok()?;
+        let idx = variants.vert_glyph_coverage()?.ok()?.get(g)?;
+        let construction = variants.vert_glyph_constructions().get(idx as usize).ok()?;
         // PowerPoint takes the variant at least 1.5 times the font's display-operator height (measured on its formulas).
         let min = self.display_operator_min * upm * 1.5;
-        let variant = construction.variants.into_iter().find(|v| f32::from(v.advance_measurement) >= min).or_else(|| construction.variants.into_iter().last())?;
-        let vg = variant.variant_glyph;
-        let r = face.glyph_bounding_box(vg)?;
-        let variant_advance = face.glyph_hor_advance(vg).map_or(f32::from(r.x_max) / upm, |a| f32::from(a) / upm);
-        let variant_italic_correction = face
-            .tables()
-            .math
-            .and_then(|m| m.glyph_info)
-            .and_then(|i| i.italic_corrections)
-            .and_then(|ic| ic.get(vg))
-            .map_or(0.0, |v| f32::from(v.value) / upm);
+        let records = construction.math_glyph_variant_records();
+        let variant = records
+            .iter()
+            .find(|v| f32::from(v.advance_measurement().to_u16()) >= min)
+            .or_else(|| records.last())?;
+        let vg = GlyphId::from(variant.variant_glyph());
+        let (_, x_max, y_min, y_max) = glyph_bbox(face, vg)?;
+        let adv_units = face.glyph_metrics().h_advance(vg);
+        let variant_advance = if adv_units > 0.0 { adv_units / upm } else { x_max / upm };
+        let variant_italic_correction = italics_correction_value(face, vg).map_or(0.0, |v| f32::from(v) / upm);
         Some(BigOperator {
-            variant_glyph: vg.0,
+            variant_glyph: variant.variant_glyph().to_u16(),
             variant_advance,
             variant_italic_correction,
-            variant_below: -f32::from(r.y_min) / upm,
-            variant_above: f32::from(r.y_max) / upm,
+            variant_below: -y_min / upm,
+            variant_above: y_max / upm,
         })
     }
 
@@ -344,9 +468,9 @@ impl MathMetrics {
     #[cfg(test)]
     pub(crate) fn glyph_ink(&self, glyph: u16) -> Option<(f32, f32, f32, f32)> {
         let face = self.face.as_ref()?;
-        let r = face.glyph_bounding_box(GlyphId(glyph))?;
+        let (x_min, x_max, y_min, y_max) = glyph_bbox(face, GlyphId::new(u32::from(glyph)))?;
         let upm = f32::from(face.units_per_em());
-        Some((f32::from(r.x_min) / upm, f32::from(r.x_max) / upm, -f32::from(r.y_min) / upm, f32::from(r.y_max) / upm))
+        Some((x_min / upm, x_max / upm, -y_min / upm, y_max / upm))
     }
 
     /// The family of the face, to draw its glyphs by number with; `None`: no face was read (the accents are drawn as characters).
@@ -356,7 +480,7 @@ impl MathMetrics {
 
     /// The number of glyphs of the face (a face drawn by another name is not this one when the numbers differ).
     pub(crate) fn glyph_count(&self) -> Option<u16> {
-        self.face.as_ref().map(|f| f.number_of_glyphs())
+        self.face.as_ref().and_then(|f| u16::try_from(f.num_glyphs()).ok())
     }
 
     /// The accent `c` grown to cover `target` (em of the size; OpenType MATH, MathVariants and GlyphAssembly): the widest of the
@@ -367,58 +491,79 @@ impl MathMetrics {
         let (face, g) = self.glyph(c)?;
         let upm = f32::from(face.units_per_em());
         let target = target * upm;
-        let variants = face.tables().math.and_then(|m| m.variants);
-        let construction = variants.and_then(|v| v.horizontal_constructions.get(g));
+        let math = face.tables().math().ok();
+        let variants = math.as_ref().and_then(|m| m.math_variants().ok());
+        let construction = variants.as_ref().and_then(|v| {
+            let idx = v.horiz_glyph_coverage()?.ok()?.get(g)?;
+            v.horiz_glyph_constructions().get(idx as usize).ok()
+        });
         let mut chosen = g;
         let mut widest = 0.0f32;
         if let Some(construction) = &construction {
-            for v in construction.variants {
-                let advance = f32::from(v.advance_measurement);
+            for v in construction.math_glyph_variant_records() {
+                let advance = f32::from(v.advance_measurement().to_u16());
                 if advance <= target {
-                    chosen = v.variant_glyph;
+                    chosen = GlyphId::from(v.variant_glyph());
                 }
                 widest = widest.max(advance);
             }
         }
-        let assembly = construction.as_ref().and_then(|c| c.assembly).filter(|_| target > widest).and_then(|a| {
-            assemble(&a.parts.into_iter().collect::<Vec<_>>(), f32::from(variants?.min_connector_overlap), target)
-        });
+        let assembly = construction
+            .as_ref()
+            .and_then(|c| c.glyph_assembly()?.ok())
+            .filter(|_| target > widest)
+            .and_then(|a| {
+                let min_overlap = f32::from(variants.as_ref()?.min_connector_overlap().to_u16());
+                assemble(a.part_records(), min_overlap, target)
+            });
         let parts: Vec<(GlyphId, f32)> = assembly.unwrap_or_else(|| vec![(chosen, 0.0)]);
         let (mut x0, mut x1, mut below, mut above) = (f32::MAX, f32::MIN, f32::MIN, f32::MIN);
         for (glyph, at) in &parts {
-            if let Some(r) = face.glyph_bounding_box(*glyph) {
-                x0 = x0.min(at + f32::from(r.x_min));
-                x1 = x1.max(at + f32::from(r.x_max));
-                below = below.max(-f32::from(r.y_min));
-                above = above.max(f32::from(r.y_max));
+            if let Some((x_min, x_max, y_min, y_max)) = glyph_bbox(face, *glyph) {
+                x0 = x0.min(at + x_min);
+                x1 = x1.max(at + x_max);
+                below = below.max(-y_min);
+                above = above.max(y_max);
             }
         }
         if x0 > x1 {
             return None;
         }
         let attach = if parts.len() == 1 {
-            face.tables().math.and_then(|m| m.glyph_info).and_then(|i| i.top_accent_attachments).and_then(|v| v.get(parts[0].0)).map_or((x0 + x1) / 2.0, |v| f32::from(v.value))
+            top_accent_value(face, parts[0].0).map_or((x0 + x1) / 2.0, f32::from)
         } else {
             (x0 + x1) / 2.0
         };
-        Some(AccentGlyphs { parts: parts.iter().map(|(g, at)| (g.0, at / upm)).collect(), x0: x0 / upm, x1: x1 / upm, below: below / upm, above: above / upm, attach: attach / upm })
+        Some(AccentGlyphs {
+            parts: parts.iter().map(|(g, at)| (g.to_u32() as u16, at / upm)).collect(),
+            x0: x0 / upm,
+            x1: x1 / upm,
+            below: below / upm,
+            above: above / upm,
+            attach: attach / upm,
+        })
     }
 }
-
 
 /// The glyphs of an assembly `parts` (font units) made `target` long, with where each one's origin is; `None` when even the
 /// fewest repeats of its extenders, overlapped as much as they may be, make it longer than `target`, or when no number of them
 /// reaches it.
-fn assemble(parts: &[ttf_parser::math::GlyphPart], min_overlap: f32, target: f32) -> Option<Vec<(GlyphId, f32)>> {
+fn assemble(parts: &[GlyphPartRecord], min_overlap: f32, target: f32) -> Option<Vec<(GlyphId, f32)>> {
     // A loop over the number of repeats (a font's assembly reaches any length in a few).
     for repeats in 0..64usize {
         // limit-ok: at most 64 repeats of the font's parts (the loop's bound)
-        let row: Vec<&ttf_parser::math::GlyphPart> = parts.iter().flat_map(|p| std::iter::repeat_n(p, if p.part_flags.extender() { repeats } else { 1 })).collect();
+        let row: Vec<&GlyphPartRecord> = parts
+            .iter()
+            .flat_map(|p| std::iter::repeat_n(p, if p.part_flags().contains(PartFlags::EXTENDER_FLAG) { repeats } else { 1 }))
+            .collect();
         if row.is_empty() {
             continue;
         }
-        let advance: f32 = row.iter().map(|p| f32::from(p.full_advance)).sum();
-        let joins: Vec<f32> = row.windows(2).map(|w| f32::from(w[0].end_connector_length.min(w[1].start_connector_length))).collect();
+        let advance: f32 = row.iter().map(|p| f32::from(p.full_advance().to_u16())).sum();
+        let joins: Vec<f32> = row
+            .windows(2)
+            .map(|w| f32::from(w[0].end_connector_length().to_u16().min(w[1].start_connector_length().to_u16())))
+            .collect();
         let longest = advance - min_overlap * joins.len() as f32;
         if longest < target {
             continue;
@@ -432,8 +577,8 @@ fn assemble(parts: &[ttf_parser::math::GlyphPart], min_overlap: f32, target: f32
         let mut at = 0.0;
         let mut out = Vec::with_capacity(row.len());
         for (i, p) in row.iter().enumerate() {
-            out.push((p.glyph_id, at));
-            at += f32::from(p.full_advance) - joins.get(i).map_or(0.0, |j| overlap.clamp(min_overlap, j.max(min_overlap)));
+            out.push((GlyphId::from(p.glyph_id()), at));
+            at += f32::from(p.full_advance().to_u16()) - joins.get(i).map_or(0.0, |j| overlap.clamp(min_overlap, j.max(min_overlap)));
         }
         return Some(out);
     }

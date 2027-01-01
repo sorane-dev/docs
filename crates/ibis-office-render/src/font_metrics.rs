@@ -2099,16 +2099,16 @@ const YUGOTHIC_KERN_TSV: &str = include_str!("../data/yugothic_kern.tsv");
 
 /// Windows' 游ゴシック (`bold`: its Bold face) as a font file (`YuGothR.ttc`, `YuGothB.ttc` of the Fonts folder of the system), parsed once; `None` where the PC does not have it. The file is kept for
 /// the life of the process (a font is the process's, and the parsed face borrows it).
-fn installed_yugothic(face: YuFace) -> Option<&'static ttf_parser::Face<'static>> {
+fn installed_yugothic(face: YuFace) -> Option<&'static harfrust::Font> {
     use std::sync::OnceLock;
-    static FACES: OnceLock<[Option<ttf_parser::Face<'static>>; 9]> = OnceLock::new();
+    static FACES: OnceLock<[Option<harfrust::Font>; 9]> = OnceLock::new();
     FACES
         .get_or_init(|| {
             // `index` in the collection: 0 is Yu Gothic itself; Yu Gothic UI is in the same files: Regular YuGothM.ttc 1, Semilight YuGothR.ttc 1, Light YuGothL.ttc 1, Bold YuGothB.ttc 1, Semibold YuGothB.ttc 2 (names read with fontTools).
-            let load = |file: &str, index: u32| -> Option<ttf_parser::Face<'static>> {
+            let load = |file: &str, index: u32| -> Option<harfrust::Font> {
                 let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("Fonts");
-                let data: &'static [u8] = Box::leak(std::fs::read(dir.join(file)).ok()?.into_boxed_slice());
-                ttf_parser::Face::parse(data, index).ok()
+                let data = std::fs::read(dir.join(file)).ok()?;
+                harfrust::Font::new(data, index)
             };
             [load("YuGothR.ttc", 0), load("YuGothB.ttc", 0), load("YuGothM.ttc", 0), load("YuGothL.ttc", 0), load("YuGothM.ttc", 1), load("YuGothB.ttc", 1), load("YuGothR.ttc", 1), load("YuGothL.ttc", 1), load("YuGothB.ttc", 2)]
         })[face as usize]
@@ -2157,34 +2157,22 @@ impl YuFace {
     }
 }
 
-/// The pair adjustment of the advance (font units) that `face`'s GPOS `kern` feature gives `left` followed by `right`: the first subtable of its lookups that has the pair, as OpenType says.
-fn gpos_kern_units(face: &ttf_parser::Face<'_>, left: char, right: char) -> Option<i16> {
-    use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
-    let (a, b) = (face.glyph_index(left)?, face.glyph_index(right)?);
-    let gpos = face.tables().gpos?;
-    let feature = gpos.features.find(ttf_parser::Tag::from_bytes(b"kern"))?;
-    for index in feature.lookup_indices {
-        let lookup = gpos.lookups.get(index)?;
-        for at in 0..lookup.subtables.len() {
-            let Some(PositioningSubtable::Pair(pair)) = lookup.subtables.get::<PositioningSubtable>(at) else { continue };
-            match pair {
-                PairAdjustment::Format1 { coverage, sets } => {
-                    if let Some(set) = coverage.get(a).and_then(|i| sets.get(i))
-                        && let Some((first, _)) = set.get(b)
-                    {
-                        return Some(first.x_advance);
-                    }
-                }
-                PairAdjustment::Format2 { coverage, classes, matrix } => {
-                    if coverage.get(a).is_some() {
-                        let (first, _) = matrix.get((classes.0.get(a), classes.1.get(b)))?;
-                        return Some(first.x_advance);
-                    }
-                }
-            }
-        }
-    }
-    Some(0)
+/// The pair adjustment of the advance (font units) that `font`'s GPOS `kern` feature gives `left` followed by `right`.
+fn gpos_kern_units(font: &harfrust::Font, left: char, right: char) -> Option<i32> {
+    let shaper = harfrust::ShaperFont::new(font);
+    let mut text = String::with_capacity(8);
+    text.push(left);
+    text.push(right);
+    let advance = |kern: u32| -> Option<i32> {
+        let mut buf = harfrust::Buffer::new();
+        buf.push_str(&text);
+        buf.set_direction(harfrust::Direction::LeftToRight);
+        buf.guess_segment_properties();
+        let feats = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), kern, ..)];
+        harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new().features(&feats)).ok()?;
+        Some(buf.glyph_positions().iter().map(|p| p.x_advance).sum())
+    };
+    Some(advance(1)? - advance(0)?)
 }
 
 /// The kerning (in em, negative: the pair is drawn closer) that Windows' 游ゴシック (`bold`: its Bold face) gives the character `left` followed by `right`; 0 for a pair it does not move. Read from the
@@ -2196,7 +2184,7 @@ pub fn yugothic_kern_em(bold: bool, left: char, right: char) -> f32 {
 /// `yugothic_kern_em` of any face of the family. Where the PC has no font file the stand-in table of Regular or Bold is used (it has no Medium, Light or UI).
 pub fn yugothic_face_kern_em(face: YuFace, left: char, right: char) -> f32 {
     if let Some(font) = installed_yugothic(face) {
-        return gpos_kern_units(font, left, right).map_or(0.0, |units| f32::from(units) / f32::from(font.units_per_em()));
+        return gpos_kern_units(font, left, right).map_or(0.0, |units| units as f32 / f32::from(font.units_per_em()));
     }
     yugothic_kern_table_em(face.is_bold(), left, right)
 }

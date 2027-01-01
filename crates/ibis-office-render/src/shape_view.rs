@@ -1978,10 +1978,12 @@ impl Resources {
         let font = self.font(&TextStyle { font: Some(name.into()), ..TextStyle::default() });
         let id = self.text_system.resolve_font(&font);
         let (data, index) = self.text_system.font_data(id)?;
-        let face = ttf_parser::Face::parse(&data, index).ok()?;
+        let face = skrifa::Font::new(skrifa::font::Blob::Shared(data), index)?;
         let upem = f32::from(face.units_per_em());
-        let r = face.glyph_bounding_box(face.glyph_index(c)?)?;
-        Some((f32::from(r.y_min) / upem, f32::from(r.y_max) / upem))
+        let gid = face.charmap().map_unicode(c)?;
+        let ext = face.glyph_metrics().extents(gid)?;
+        let (y_min, y_max) = (ext.y_bearing - ext.height, ext.y_bearing);
+        Some((y_min / upem, y_max / upem))
     }
 
     /// The outline of the glyph `font` has for `c`, in ems from the glyph's origin on the baseline (y up): the commands of its contours, its advance, and whether the typeface's file is an italic one. `None` when the typeface's
@@ -1989,13 +1991,16 @@ impl Resources {
     pub fn glyph_outline(&self, font: &Font, c: char) -> Option<(Vec<GlyphCommand>, f32, bool)> {
         let id = self.text_system.resolve_font(font);
         let (data, index) = self.text_system.font_data(id)?;
-        let face = ttf_parser::Face::parse(&data, index).ok()?;
+        let face = skrifa::Font::new(skrifa::font::Blob::Shared(data), index)?;
         let upem = f32::from(face.units_per_em());
-        let glyph = face.glyph_index(c)?;
+        let glyph = face.charmap().map_unicode(c)?;
+        let scaler = skrifa::ScalerFont::unhinted(face.clone(), None);
         let mut builder = GlyphPath { upem, commands: Vec::new() };
-        face.outline_glyph(glyph, &mut builder)?;
-        let advance = face.glyph_hor_advance(glyph).map_or(1.0, |a| f32::from(a) / upem);
-        Some((builder.commands, advance, face.is_italic()))
+        scaler.outline(glyph)?.draw(skrifa::DrawMemory::Scratch, &mut builder).ok()?;
+        let adv_units = face.glyph_metrics().h_advance(glyph);
+        let advance = if adv_units > 0.0 { adv_units / upem } else { 1.0 };
+        let is_italic = !matches!(face.default_attributes().style, skrifa::font::attribute::Style::Normal);
+        Some((builder.commands, advance, is_italic))
     }
 
     /// The ascent, descent and line gap of `font`, in ems.
@@ -2596,12 +2601,12 @@ const LATIN_SERIF_FAMILIES: &[&str] = &[
 
 /// The tables the metrics of a font are read from (`font_metrics::font_file_*`: the units per em, the ascent and descent, the Windows rows, the underline, the code pages):
 /// the text system gives a font file reduced to these (`TextSystem::font_tables`) instead of the whole file, which is 25 MB for a Japanese typeface (K0068).
-const METRIC_TABLES: [[u8; 4]; 5] = [*b"head", *b"hhea", *b"OS/2", *b"post", *b"VDMX"];
+const METRIC_TABLES: [[u8; 4]; 6] = [*b"head", *b"hhea", *b"HHEA", *b"OS/2", *b"post", *b"VDMX"];
 
 /// The tables the shaping of a pair of characters is made from (`Resources::pair_kerning`, through harfrust: the glyphs and their advances, the layout tables of OpenType and the
 /// Apple ones, and the variation tables), not the outlines: a Japanese typeface's file is 25 MB and the outlines are most of it.
-pub const SHAPING_TABLES: [[u8; 4]; 19] = [
-    *b"head", *b"hhea", *b"maxp", *b"OS/2", *b"cmap", *b"hmtx", *b"GDEF", *b"GSUB", *b"GPOS", *b"kern", *b"fvar", *b"avar", *b"HVAR", *b"MVAR", *b"morx", *b"kerx", *b"ankr", *b"feat", *b"trak",
+pub const SHAPING_TABLES: [[u8; 4]; 28] = [
+    *b"head", *b"hhea", *b"HHEA", *b"maxp", *b"MAXP", *b"OS/2", *b"cmap", *b"DMAP", *b"hmtx", *b"HMTX", *b"vhea", *b"VHEA", *b"vmtx", *b"VMTX", *b"GDEF", *b"GSUB", *b"GPOS", *b"kern", *b"fvar", *b"avar", *b"HVAR", *b"VVAR", *b"MVAR", *b"morx", *b"kerx", *b"ankr", *b"feat", *b"trak",
 ];
 
 /// Fonts bundled with the desktop app (`fonts/carlito/`, OFL-1.1): Carlito,
@@ -10072,7 +10077,7 @@ ibis_tls::thread_local! {
     /// A font's shaping data, built once: building it (the font's tables,
     /// tens of milliseconds for a Japanese font) for every new pair made
     /// opening a 144-page Japanese document take 10 s.
-    static SHAPER_DATA: std::cell::RefCell<HashMap<FontId, Option<std::rc::Rc<(std::sync::Arc<Vec<u8>>, u32, harfrust::ShaperData)>>>> = std::cell::RefCell::new(HashMap::new());
+    static SHAPER_DATA: std::cell::RefCell<HashMap<FontId, Option<std::rc::Rc<harfrust::Font>>>> = std::cell::RefCell::new(HashMap::new());
 }
 
 impl Resources {
@@ -10086,16 +10091,15 @@ impl Resources {
     }
 
     /// The font file's shaping data of `id`, built once (`SHAPER_DATA`); `None` when its tables cannot be read.
-    fn shaper_entry(&self, id: FontId) -> Option<std::rc::Rc<(std::sync::Arc<Vec<u8>>, u32, harfrust::ShaperData)>> {
+    fn shaper_entry(&self, id: FontId) -> Option<std::rc::Rc<harfrust::Font>> {
         self.own_font_caches();
         SHAPER_DATA.with(|c| {
             c.borrow_mut()
                 .entry(id)
                 .or_insert_with(|| {
                     let (data, index) = self.text_system.font_tables(id, &SHAPING_TABLES)?;
-                    let font = harfrust::FontRef::from_index(&data, index).ok()?;
-                    let shaper_data = harfrust::ShaperData::new(&font);
-                    Some(std::rc::Rc::new((data, index, shaper_data)))
+                    let font = harfrust::Font::new(harfrust::font::Blob::Shared(data), index)?;
+                    Some(std::rc::Rc::new(font))
                 })
                 .clone()
         })
@@ -10125,20 +10129,18 @@ impl Resources {
         }
         let id = self.text_system.resolve_font(font);
         if let Some(entry) = self.shaper_entry(id) {
-            let (data, index, shaper_data) = &*entry;
-            if let Ok(face) = harfrust::FontRef::from_index(data, *index) {
-                let shaper = shaper_data.shaper(&face).build();
-                let mut buffer = harfrust::UnicodeBuffer::new();
-                buffer.push_str(text);
-                buffer.guess_segment_properties();
-                let shaped = shaper.shape(buffer, &[]);
+            let shaper = harfrust::ShaperFont::new(&entry);
+            let mut buffer = harfrust::Buffer::new();
+            buffer.push_str(text);
+            buffer.guess_segment_properties();
+            if harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new()).is_ok() {
                 // Only use the primary font file directly when every glyph is natively covered (no `.notdef`).
-                if !shaped.glyph_infos().is_empty() && shaped.glyph_infos().iter().all(|info| info.glyph_id != 0) {
-                    let upem = shaper.units_per_em().max(1) as f32;
+                if !buffer.glyph_infos().is_empty() && buffer.glyph_infos().iter().all(|info| info.glyph_id != 0) {
+                    let upem = entry.units_per_em().max(1) as f32;
                     let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
                     // limit-ok: one slot for each character of a stretch of text already in memory
                     let mut out = vec![0.0f32; starts.len()];
-                    for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                    for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
                         let k = starts.partition_point(|&at| at <= info.cluster as usize).saturating_sub(1);
                         if let Some(slot) = out.get_mut(k) {
                             *slot += pos.x_advance as f32 / upem * size;
@@ -10185,11 +10187,9 @@ impl Resources {
         let entry = self.shaper_entry(id);
         let em = entry
             .and_then(|entry| {
-                let (data, index, shaper_data) = &*entry;
-                let font = harfrust::FontRef::from_index(data, *index).ok()?;
-                let shaper = shaper_data.shaper(&font).build();
-                let advance = |kern: u32| {
-                    let mut buffer = harfrust::UnicodeBuffer::new();
+                let shaper = harfrust::ShaperFont::new(&entry);
+                let advance = |kern: u32| -> Option<i32> {
+                    let mut buffer = harfrust::Buffer::new();
                     let mut text = [0u8; 8];
                     let mut s = String::new();
                     s.push_str(a.encode_utf8(&mut text));
@@ -10197,11 +10197,11 @@ impl Resources {
                     buffer.push_str(&s);
                     buffer.guess_segment_properties();
                     let features = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), kern, ..)];
-                    let shaped = shaper.shape(buffer, &features);
-                    shaped.glyph_positions().iter().map(|p| p.x_advance).sum::<i32>()
+                    harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new().features(&features)).ok()?;
+                    Some(buffer.glyph_positions().iter().map(|p| p.x_advance).sum::<i32>())
                 };
-                let upem = shaper.units_per_em().max(1) as f32;
-                Some((advance(1) - advance(0)) as f32 / upem)
+                let upem = entry.units_per_em().max(1) as f32;
+                Some((advance(1)? - advance(0)?) as f32 / upem)
             })
             .unwrap_or(0.0);
         PAIR_KERNING.with(|c| c.borrow_mut().insert((id, a, b), em));
@@ -11350,7 +11350,7 @@ struct GlyphPath {
     commands: Vec<GlyphCommand>,
 }
 
-impl ttf_parser::OutlineBuilder for GlyphPath {
+impl skrifa::PathSink for GlyphPath {
     fn move_to(&mut self, x: f32, y: f32) {
         self.commands.push(GlyphCommand::Move(x / self.upem, y / self.upem));
     }
@@ -11618,7 +11618,7 @@ mod tests {
         {
             assert_eq!(BUNDLED_FONTS.len(), 4, "4 bundled Carlito faces");
             for (idx, bytes) in BUNDLED_FONTS.iter().enumerate() {
-                let face = ttf_parser::Face::parse(bytes, 0).expect("valid Carlito TTF");
+                let face = skrifa::Font::new(*bytes, 0).expect("valid Carlito TTF");
                 for (label, chars) in [
                     ("Vietnamese", vietnamese),
                     ("Polish", polish),
@@ -11626,9 +11626,9 @@ mod tests {
                     ("Cyrillic", cyrillic),
                 ] {
                     for ch in chars.chars() {
-                        let gid = face.glyph_index(ch);
+                        let gid = face.charmap().map_unicode(ch);
                         assert!(
-                            gid.is_some_and(|g| g.0 != 0),
+                            gid.is_some(),
                             "Carlito face #{idx} missing {label} glyph U+{:04X} '{ch}'",
                             ch as u32
                         );

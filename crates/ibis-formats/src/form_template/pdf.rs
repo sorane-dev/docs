@@ -90,12 +90,16 @@ fn merge(
     }
 
     let font_bytes = Arc::new(font_bytes);
-    let face = rustybuzz::Face::from_slice(&font_bytes, 0).ok_or("Invalid appearance font")?;
-    if !face.is_outline_embedding_allowed()
-        || !face.is_subsetting_allowed()
-        || face.permissions() == Some(rustybuzz::ttf_parser::Permissions::Restricted)
-    {
-        return Err("Appearance font forbids outline embedding or subsetting".into());
+    let hr_font = harfrust::Font::new(harfrust::font::Blob::Shared(font_bytes.clone()), 0)
+        .ok_or("Invalid appearance font")?;
+    if let Ok(os2) = skrifa::raw::TableProvider::os2(&hr_font.tables()) {
+        let fs_type = os2.fs_type();
+        let restricted = (fs_type & 0x000F) == 0x0002;
+        let no_subsetting = (fs_type & 0x0100) != 0;
+        let bitmap_only = (fs_type & 0x0200) != 0;
+        if restricted || no_subsetting || bitmap_only {
+            return Err("Appearance font forbids outline embedding or subsetting".into());
+        }
     }
     let font = Font::new(font_bytes.clone().into(), 0).ok_or("Unsupported appearance font")?;
     let configuration = ConfigurationBuilder::new()
@@ -119,7 +123,7 @@ fn merge(
             return Err(format!("Field {name} exceeds the PDF /MaxLen").into());
         }
         for style in field.widget_appearances(&mut pdf)? {
-            draw_widget(&mut appearances, &style, &font, &face, field, name, text)?;
+            draw_widget(&mut appearances, &style, &font, &hr_font, field, name, text)?;
             sizes.push((style.width, style.height));
         }
     }
@@ -198,7 +202,7 @@ fn draw_widget(
     appearances: &mut Document,
     style: &acroform::WidgetAppearance,
     font: &Font,
-    face: &rustybuzz::Face<'_>,
+    hr_font: &harfrust::Font,
     field: &acroform::TextField,
     name: &str,
     text: &str,
@@ -229,9 +233,10 @@ fn draw_widget(
         surface.set_fill(Some(Fill::default()));
         surface.set_stroke(None);
     }
-    let scale = FONT_SIZE / face.units_per_em() as f32;
-    let ascent = face.ascender() as f32 * scale;
-    let descent = -face.descender() as f32 * scale;
+    let scale = FONT_SIZE / hr_font.units_per_em().max(1) as f32;
+    let hhea = hr_font.metrics().hhea_line.unwrap_or_default();
+    let ascent = hhea.ascender.to_f32() * scale;
+    let descent = -hhea.descender.to_f32() * scale;
     let line_height = (ascent + descent).max(FONT_SIZE);
     let lines: Vec<_> = text.split('\n').collect();
     let text_height = line_height * lines.len() as f32;
@@ -243,20 +248,23 @@ fn draw_widget(
     } else {
         (height - line_height) / 2.0
     };
+    let shaper = harfrust::ShaperFont::new(hr_font);
+    let glyph_metrics = hr_font.glyph_metrics();
     let mut positioned = Vec::new();
     for (index, line) in lines
         .into_iter()
         .enumerate()
         .filter(|(_, line)| !line.is_empty())
     {
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(line);
         buffer.guess_segment_properties();
-        let shaped = rustybuzz::shape(face, &[], buffer);
-        if shaped.glyph_infos().iter().any(|glyph| glyph.glyph_id == 0) {
+        harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new())
+            .map_err(|e| format!("Shaping error for field {name}: {e:?}"))?;
+        if buffer.glyph_infos().iter().any(|glyph| glyph.glyph_id == 0) {
             return Err(format!("Appearance font lacks a glyph for field {name}").into());
         }
-        let advance: f32 = shaped
+        let advance: f32 = buffer
             .glyph_positions()
             .iter()
             .map(|p| p.x_advance as f32)
@@ -272,13 +280,13 @@ fn draw_widget(
         };
         let baseline = top + ascent + line_height * index as f32;
         let mut pen = 0.0;
-        for (glyph, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let glyph_id = rustybuzz::ttf_parser::GlyphId(glyph.glyph_id as u16);
-            if let Some(bbox) = face.glyph_bounding_box(glyph_id) {
-                let left = x + (pen + position.x_offset as f32 + bbox.x_min as f32) * scale;
-                let right = x + (pen + position.x_offset as f32 + bbox.x_max as f32) * scale;
-                let upper = baseline - (position.y_offset as f32 + bbox.y_max as f32) * scale;
-                let lower = baseline - (position.y_offset as f32 + bbox.y_min as f32) * scale;
+        for (glyph, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+            let glyph_id = harfrust::GlyphId::new(glyph.glyph_id);
+            if let Some(ext) = glyph_metrics.extents(glyph_id) {
+                let left = x + (pen + position.x_offset as f32 + ext.x_bearing) * scale;
+                let right = x + (pen + position.x_offset as f32 + ext.x_bearing + ext.width) * scale;
+                let upper = baseline - (position.y_offset as f32 + ext.y_bearing) * scale;
+                let lower = baseline - (position.y_offset as f32 + ext.y_bearing - ext.height) * scale;
                 if left < 0.0 || right > width || upper < 0.0 || lower > height {
                     return Err(format!("A glyph in {name} exceeds the widget rectangle").into());
                 }

@@ -24,7 +24,6 @@ ibis-doc-service.workspace = true
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ttf-parser = "0.25"
 # The verifiable credentials pane (K0072): masanork's SD-JWT VC, mdoc and OpenID4VP code (native sealed keys and browser WebCrypto non-extractable keys).
 ibis-vc = { path = "../ibis-vc" }
 zeroize = "1"

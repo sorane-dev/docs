@@ -85,15 +85,16 @@ fn k9_the_table_equals_the_font_file_where_the_file_is_present() {
     for (file, face) in [("malgun.ttf", "Malgun Gothic"), ("malgunbd.ttf", "Malgun Gothic Bold")] {
         let path = PathBuf::from(r"C:\Windows\Fonts").join(file);
         let Ok(data) = std::fs::read(&path) else { continue };
-        let font = ttf_parser::Face::parse(&data, 0).unwrap();
+        let font = skrifa::Font::new(data, 0).unwrap();
         assert_eq!(u32::from(font.units_per_em()), 2048);
         let (_, runs) = section(&text, face);
+        let charmap = font.charmap();
+        let glyph_metrics = font.glyph_metrics();
         let mut checked = 0;
         for c in 0u32..=0xffff {
             let Some(ch) = char::from_u32(c) else { continue };
-            // A character mapped to .notdef the font lacks: U+FFFF, the end of the cmap's last segment (format 4), which ttf-parser gives glyph 0.
-            let Some(gid) = font.glyph_index(ch).filter(|g| g.0 != 0) else { continue };
-            let want = u32::from(font.glyph_hor_advance(gid).unwrap());
+            let Some(gid) = charmap.map_unicode(ch) else { continue };
+            let want = glyph_metrics.h_advance(gid).round() as u32;
             assert_eq!(advance(&runs, c), Some(want), "{face} U+{c:04X}");
             checked += 1;
         }

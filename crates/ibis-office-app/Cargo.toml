@@ -51,13 +51,10 @@ ibis-eot.workspace = true
 gpui-kit.workspace = true
 lyon_tessellation = "1.0"
 log = "0.4"
-# Pair kerning of the typeface drawn, for Word's w:kern (docx layout). The
-# version GPUI's tree already has (MIT): HarfBuzz in Rust, reading the
-# font's kern table and GPOS pair adjustments.
-harfrust = "=0.5.2"
-# A maths font's OpenType MATH table and glyph shapes, for typesetting formulas (render/math_font.rs). Already in the tree
-# (MIT OR Apache-2.0).
-ttf-parser = "0.25"
+# Pair kerning of the typeface drawn, for Word's w:kern (docx layout).
+harfrust = "0.16"
+# Font parsing, metrics, charmap (DMAP + cmap 15), and outlines (VARC + GLYF cubics).
+skrifa = "0.50"
 sorane-workspace.workspace = true
 
 # For the `export` feature: GPUI's headless renderer is part of its test
@@ -76,9 +73,6 @@ zune-core = { version = "=0.4.12", optional = true }
 # images feature is what takes pixels, and rayon (already a dependency of
 # the workspace) writes pages and fonts on several threads.
 krilla = { version = "=0.8.2", default-features = false, features = ["raster-images"], optional = true }
-# The characters of the glyphs embedded, from the fonts' cmaps (the version
-# krilla uses; MIT OR Apache-2.0).
-skrifa = { version = "=0.42.1", optional = true }
 # Trying each font's subset before the PDF is written (the version krilla
 # uses; MIT OR Apache-2.0): a font it cannot subset is drawn as outlines.
 subsetter = { version = "=0.2.6", optional = true }
@@ -141,13 +135,13 @@ one-key-tls = ["ibis-tls/one-key"]
 # Android only: counts the pthread keys left when a test asks (`src/tls_probe.rs`; scripts/build-android.sh --tls-probe). Not in any distributed build.
 tls-probe = []
 # iOS only: the PDF of a file's first page for the Quick Look extension (ibis-quicklook; build.rs sets `cfg(quicklook_export)`).
-quicklook-export = ["dep:krilla", "dep:subsetter", "dep:miniz_oxide", "dep:skrifa", "dep:image", "dep:gpui-pre"]
+quicklook-export = ["dep:krilla", "dep:subsetter", "dep:miniz_oxide", "dep:image", "dep:gpui-pre"]
 # The scenario tests' driver (ibis-office-shell's `scenario.rs`) and their list (`src/scenario_list.rs`), for tests/scenarios.rs;
 # turned on for this crate's own tests by the dev-dependency below.
 scenarios = ["export", "dep:roxmltree", "ibis-office-docx/scenarios", "ibis-office-xlsx/scenarios", "ibis-office-pptx/scenarios", "ibis-office-vsdx/scenarios", "ibis-office-shell/scenarios", "ibis-office-base/scenarios", "ibis-office-render/scenarios"]
 # `--export png|pdf|pdf-image|ui` on the command line (macOS, Windows and Linux;
 # build.rs sets `cfg(headless_export)` for it).
-export = ["dep:gpui-pre-platform", "dep:gpui-pre-windows", "dep:gpui-pre-wgpu", "dep:image", "dep:tiff", "dep:miniz_oxide", "dep:zune-jpeg", "dep:zune-core", "dep:krilla", "dep:skrifa", "dep:subsetter", "dep:usvg", "dep:resvg", "dep:tiny-skia", "dep:gpui-pre-macos", "ibis-office-docx/export", "ibis-office-xlsx/export", "ibis-office-pptx/export", "ibis-office-shell/export", "ibis-office-render/export"]
+export = ["dep:gpui-pre-platform", "dep:gpui-pre-windows", "dep:gpui-pre-wgpu", "dep:image", "dep:tiff", "dep:miniz_oxide", "dep:zune-jpeg", "dep:zune-core", "dep:krilla", "dep:subsetter", "dep:usvg", "dep:resvg", "dep:tiny-skia", "dep:gpui-pre-macos", "ibis-office-docx/export", "ibis-office-xlsx/export", "ibis-office-pptx/export", "ibis-office-shell/export", "ibis-office-render/export"]
 
 # For the `export` feature on Linux: the headless renderer of ibisOffice's
 # fork of GPUI's wgpu renderer (GPUI has none for Linux).
@@ -165,7 +159,6 @@ gpui-android = { path = "../gpui-android" }
 krilla = { version = "=0.8.2", default-features = false, features = ["raster-images", "rayon"] }
 subsetter = "=0.2.6"
 miniz_oxide = "0.8"
-skrifa = "=0.42.1"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }
 gpui-pre = { version = "=0.3.6", features = ["headless-app"] }
 libc = "0.2"
@@ -175,7 +168,6 @@ gpui-ios = { path = "../gpui-ios" }
 # The Quick Look extension's PDF of a file's first page (`quicklook-export`): the export's writer, as in the browser version, with the platform's text system and no renderer.
 subsetter = { version = "=0.2.6", optional = true }
 miniz_oxide = { version = "0.8", optional = true }
-skrifa = { version = "=0.42.1", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"], optional = true }
 gpui-pre = { version = "=0.3.6", features = ["headless-app"], optional = true }
 
@@ -191,9 +183,6 @@ gpui-pre = { version = "=0.3.6", features = ["headless-app"] }
 # GPUI already uses.
 futures = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
-# The glyphs' outlines (render/glyph_outline.rs), as on the desktop: the glow of text is one blurred picture of them. The version krilla
-# uses (MIT OR Apache-2.0), already in the tree.
-skrifa = "=0.42.1"
 # The picture types of GPUI (`RenderImage` takes `image::Frame`) and the PNG writer of the zoom cards (pptx/zoom_cards.rs); the same
 # crate as the desktop one, already in the tree through GPUI.
 image = { version = "0.25", default-features = false, features = ["png"] }
