@@ -24,7 +24,7 @@ sorane-vc = { path = "crates/sorane-vc" }
 sorane-identity = { path = "crates/sorane-identity" }
 sorane-github = { path = "crates/sorane-github" }
 sorane-workspace = { path = "crates/sorane-workspace" }
-sorane-compliance = { path = "crates/sorane-compliance" }
+sorane-compliance = { path = "crates/sorane-compliance", default-features = false }
 ibis-lawtext = { path = "crates/ibis-lawtext" }
 ibis-test-support = { path = "crates/ibis-test-support" }
 ibis-pdf = { path = "crates/ibis-pdf" }

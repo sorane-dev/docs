@@ -93,6 +93,7 @@ jobs:
           cargo test --locked -p sorane-compliance
           cargo test --locked -p sorane-send-adapter
           cargo test --locked -p ibis-doc-service --lib -- tools_sqlite::
+          cargo test --locked -p ibis-doc-service --test issue645_compliance_mcp
       - name: Verify Cargo feature boundaries (--no-default-features)
         run: |
           cargo check --locked -p ibis-doc-model --no-default-features

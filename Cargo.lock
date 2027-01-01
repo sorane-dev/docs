@@ -10300,6 +10300,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sorane-compliance",
  "sorane-egov-filing",
  "sorane-etax",
  "sorane-vc",
