@@ -1,0 +1,68 @@
+{
+  "title": "ISMAP-LIU 合成管理基準プロファイル（PoC用）",
+  "description": "sorane-compliance の制度非依存コア再利用を検証するための合成データです。",
+  "version": "2026.1",
+  "last_updated": "2026-12-01",
+  "controls": [
+    {
+      "control_id": "GV-01-01",
+      "domain": "GV",
+      "category_name": "ガバナンス基準",
+      "title": "経営陣による情報セキュリティ方針の承認",
+      "statement": "経営陣はクラウドサービスの情報セキュリティ方針を年次で承認し、周知する（合成規則）。",
+      "force": "MUST",
+      "verification_points": ["承認記録の存在", "改定履歴の管理"],
+      "last_updated": "2026-12-01"
+    },
+    {
+      "control_id": "MG-01-01",
+      "domain": "MG",
+      "category_name": "マネジメント基準",
+      "title": "リスク評価および対応計画の継続実施",
+      "statement": "対象サービスの脅威・脆弱性に基づくリスク評価を定期的に実施する（合成規則）。",
+      "force": "MUST",
+      "verification_points": ["リスク台帳の更新日時"],
+      "last_updated": "2026-12-01"
+    },
+    {
+      "control_id": "CT-01-01",
+      "domain": "CT",
+      "category_name": "管理策基準",
+      "title": "多要素認証および特権アクセス管理",
+      "statement": "管理プレーンおよび特権アカウントへのアクセスには多要素認証を必須とする（合成規則）。",
+      "force": "MUST",
+      "verification_points": ["IdP MFA設定エビデンス"],
+      "last_updated": "2026-12-01"
+    },
+    {
+      "control_id": "CT-02-01",
+      "domain": "CT",
+      "category_name": "管理策基準",
+      "title": "保存データ・通信経路の暗号化",
+      "statement": "機密情報は現代的な暗号アルゴリズムで保護する（合成規則）。",
+      "force": "MUST",
+      "verification_points": ["TLS設定検証", "KMS暗号化ポリシー"],
+      "last_updated": "2026-12-01"
+    },
+    {
+      "control_id": "CT-03-01",
+      "domain": "CT",
+      "category_name": "管理策基準",
+      "title": "外部接続APIのアクセスログ長期保全",
+      "statement": "外部APIの監査ログを改ざん検知可能な形で保全する（合成規則）。",
+      "force": "SHOULD",
+      "verification_points": ["ログ保全期間設定"],
+      "last_updated": "2026-12-01"
+    },
+    {
+      "control_id": "CT-04-01",
+      "domain": "CT",
+      "category_name": "管理策基準",
+      "title": "物理データセンター入退室記録の独立監査",
+      "statement": "自社所有データセンターにおける物理入退室記録を監査する（合成規則）。",
+      "force": "MAY",
+      "verification_points": ["外部IaaS利用時は対象外理由と残余リスク"],
+      "last_updated": "2026-12-01"
+    }
+  ]
+}

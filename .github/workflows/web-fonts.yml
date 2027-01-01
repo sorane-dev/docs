@@ -89,13 +89,15 @@ jobs:
         env:
           RUST_MIN_STACK: '16777216'
         run: |
-          cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests compliance::
+          cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests
+          cargo test --locked -p sorane-compliance
           cargo test --locked -p sorane-send-adapter
           cargo test --locked -p ibis-doc-service --lib -- tools_sqlite::
       - name: Verify Cargo feature boundaries (--no-default-features)
         run: |
           cargo check --locked -p ibis-doc-model --no-default-features
           cargo check --locked -p ibis-formats --no-default-features
+          cargo check --locked -p sorane-compliance --no-default-features
       - run: npm run check:quality
       - run: npm run test:www
       - run: npm run test:web:coverage

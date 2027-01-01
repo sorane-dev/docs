@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sorane.dev/schemas/jp-ismap-statement-v1.schema.json",
+  "title": "Synthetic ISMAP Statement of Applicability Schema v1",
+  "type": "object",
+  "required": ["schema", "metadata", "controls"],
+  "properties": {
+    "schema": { "const": "sorane.compliance.jp_ismap_statement.v1" },
+    "metadata": {
+      "type": "object",
+      "required": ["version", "lastUpdated", "updateSource", "targetFiscalYear", "auditPeriod", "cloudServiceName", "providerName"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "lastUpdated": { "type": "string", "format": "date-time" },
+        "updateSource": { "type": "string", "minLength": 1 },
+        "targetFiscalYear": { "type": "string", "minLength": 4 },
+        "auditPeriod": { "type": "string", "minLength": 1 },
+        "cloudServiceName": { "type": "string", "minLength": 1 },
+        "providerName": { "type": "string", "minLength": 1 }
+      }
+    },
+    "x-sorane-ruleset": { "type": "object" },
+    "controls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["controlId", "domain", "force", "implementationStatus", "implementationSummary", "evidenceUris", "lastUpdated", "updatedBy"],
+        "properties": {
+          "controlId": { "type": "string", "pattern": "^(GV|MG|CT)-[0-9]{2}-[0-9]{2}$" },
+          "domain": { "type": "string", "enum": ["GV", "MG", "CT"] },
+          "force": { "type": "string", "enum": ["MUST", "SHOULD", "MAY"] },
+          "implementationStatus": {
+            "type": "string",
+            "enum": ["Implemented", "Partially Implemented", "Not Implemented", "Not Applicable"]
+          },
+          "implementationSummary": { "type": "string" },
+          "exclusionRationale": { "type": "string" },
+          "agencyResidualRisk": { "type": "string" },
+          "evidenceUris": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri" }
+          },
+          "lastUpdated": { "type": "string", "format": "date-time" },
+          "updatedBy": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}
