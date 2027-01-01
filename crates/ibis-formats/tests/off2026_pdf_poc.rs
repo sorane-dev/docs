@@ -1212,3 +1212,106 @@ fn gate1_pdf_static_16bit_subset_synthesis_method_a_vs_method_b() {
         );
     }
 }
+
+/// Phase 3 / Gate 4 verification: exercises the production `ibis_formats::pdf_font_synth`
+/// module (zero external font-writer dependencies) across Beyond 64K + GLYF cubic + cmap 15 IVS
+/// and VARC + avar2 (non-default variation coordinates), verifying krilla 0.8.2 PDF/A-2b,
+/// PDF/X-4, `/ToUnicode` extraction, and outline geometry round-trip via `ibis-pdf`.
+#[test]
+fn phase3_production_pdf_font_synth_gate4() {
+    use ibis_formats::pdf_font_synth::{
+        requires_static_cff1_synthesis, synthesize_krilla_cff1_subsets,
+        synthesize_static_cff1_subsets,
+    };
+
+    // 1. Beyond 64K + GLYF cubic + cmap 15 IVS + GSUB 1.2
+    let b64_bytes = build_combined_off2026_beyond64k_font();
+    let used_b64 = [65_600u32, 65_602, 65_700, 65_800];
+    let labels = ["A", "C", "\u{845B}\u{E0100}", "A"];
+
+    assert!(
+        requires_static_cff1_synthesis(&b64_bytes, 0, &used_b64),
+        "Beyond 64K / MAXP / GLYF font must trigger static CFF1 synthesis"
+    );
+
+    let synth = synthesize_static_cff1_subsets(&b64_bytes, 0, &[], &used_b64)
+        .expect("production synthesize_static_cff1_subsets succeeds on Beyond 64K");
+    assert_eq!(synth.chunks.len(), 1);
+    assert!(
+        !requires_static_cff1_synthesis(&synth.chunks[0], 0, &[1, 2, 3, 4]),
+        "synthesized 16-bit CFF1 OTF chunk must itself NOT require re-synthesis"
+    );
+
+    // Verify krilla wrapper also builds ready-to-embed Font objects.
+    let (krilla_fonts, krilla_remap) =
+        synthesize_krilla_cff1_subsets(&b64_bytes, 0, &[], &used_b64)
+            .expect("production synthesize_krilla_cff1_subsets succeeds");
+    assert_eq!(krilla_fonts.len(), 1);
+    assert_eq!(krilla_remap, synth.remap);
+
+    let b64_font = Font::new(b64_bytes, 0).expect("parse Beyond 64K font");
+    let entries: Vec<(u16, f32, &str)> = used_b64
+        .iter()
+        .zip(labels.iter())
+        .map(|(&gid, &text)| {
+            let (chunk_idx, new_gid) = synth.remap[&gid];
+            assert_eq!(chunk_idx, 0);
+            let adv = b64_font.glyph_metrics().h_advance(GlyphId::new(gid))
+                / f32::from(b64_font.units_per_em());
+            (new_gid, adv, text)
+        })
+        .collect();
+
+    let rep = emit_and_verify_pdf(synth.chunks[0].clone(), &entries, 24.0);
+    eprintln!(
+        "[Gate 4 Production pdf_font_synth Beyond64K+Cubic+IVS] font={}B, pdf={}B, PDF/A-2b={}, pdfx4_errs={:?}, outlines={}, text={:?}",
+        rep.font_bytes, rep.pdf_bytes, rep.pdfa2b_ok, rep.pdfx4_errors, rep.outline_bboxes.len(), rep.extracted_text
+    );
+    assert!(rep.extracted_text.contains('A'), "missing 'A' in {:?}", rep.extracted_text);
+    assert!(rep.extracted_text.contains('C'), "missing cubic 'C' in {:?}", rep.extracted_text);
+    assert!(
+        rep.extracted_text.contains("\u{845B}\u{E0100}"),
+        "missing cmap 15 IVS U+845B+U+E0100 in {:?}",
+        rep.extracted_text
+    );
+    assert_eq!(rep.outline_bboxes.len(), 4);
+    assert!(rep.pdfa2b_ok, "production CFF1 subset must pass krilla PDF/A-2b");
+    assert!(rep.pdfx4_errors.is_empty(), "production CFF1 subset PDF/X-4 errors: {:?}", rep.pdfx4_errors);
+
+    // 2. VARC + avar2 evaluated at non-default variation (`wdth=200` -> `wght` +0.5 -> 2nd conditional component)
+    let varc_bytes = build_varc_and_avar2_font();
+    assert!(
+        requires_static_cff1_synthesis(&varc_bytes, 0, &[2]),
+        "VARC + avar2 font must trigger static CFF1 synthesis"
+    );
+
+    let varc_def = synthesize_static_cff1_subsets(&varc_bytes, 0, &[], &[2])
+        .expect("production synth VARC default");
+    let varc_wide = synthesize_static_cff1_subsets(&varc_bytes, 0, &[(*b"wdth", 200.0)], &[2])
+        .expect("production synth VARC+avar2 at wdth=200");
+
+    let rep_def = emit_and_verify_pdf(varc_def.chunks[0].clone(), &[(varc_def.remap[&2].1, 0.8, "V")], 24.0);
+    let rep_wide = emit_and_verify_pdf(varc_wide.chunks[0].clone(), &[(varc_wide.remap[&2].1, 0.8, "V")], 24.0);
+    eprintln!(
+        "[Gate 4 Production pdf_font_synth VARC+avar2] default_w={:.2}pt, wdth200_w={:.2}pt, PDF/A-2b={}, pdfx4_errs={:?}",
+        rep_def.outline_bboxes[0].0, rep_wide.outline_bboxes[0].0, rep_wide.pdfa2b_ok, rep_wide.pdfx4_errors
+    );
+    assert!(rep_def.pdfa2b_ok && rep_wide.pdfa2b_ok);
+    assert!(rep_def.pdfx4_errors.is_empty() && rep_wide.pdfx4_errors.is_empty());
+    assert!(rep_wide.extracted_text.contains('V'));
+    assert!(
+        rep_def.outline_bboxes[0].0 < 6.0 && rep_wide.outline_bboxes[0].0 > 12.0,
+        "VARC+avar2 wdth=200 must activate 2nd component (>12pt vs <6pt default): def={:?} wide={:?}",
+        rep_def.outline_bboxes[0],
+        rep_wide.outline_bboxes[0]
+    );
+
+    // 3. Also verify a standard 16-bit TrueType font does NOT trigger static CFF1 synthesis
+    let plex_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ibis-office-app/fonts/IBMPlexSans-Regular.ttf");
+    if let Ok(plex_bytes) = std::fs::read(plex_path) {
+        assert!(
+            !requires_static_cff1_synthesis(&plex_bytes, 0, &[1, 2, 3]),
+            "Standard 16-bit TTF (IBMPlexSans-Regular.ttf) should stay on fast native krilla path"
+        );
+    }
+}

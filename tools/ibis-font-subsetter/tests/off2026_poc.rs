@@ -990,3 +990,118 @@ fn gate1_skera_0_10_empirical_coverage_probe() {
     let wrapper_b64 = ibis_font_subsetter::subset(&b64, &set_a, "Sub B64", "Sub-B64", "Sub-B64-0", ibis_font_subsetter::Hinting::Keep);
     eprintln!("[Gate 1 ibis_font_subsetter::subset] Beyond 64K: {:?}", wrapper_b64.as_ref().map(|b| b.len()));
 }
+
+/// Phase 3 regression: verify `ibis_font_subsetter::{subset, subset_face, font_code_points}`
+/// supports OFF 2026 tables (`MAXP`/`HHEA`/`HMTX`/`GLYF` cubics/`cmap 15`/`avar2`/`FV 1.1`/`TTC 2.1 + DMAP`)
+/// and explicitly rejects `VARC` instead of silently dropping outlines.
+#[test]
+fn phase3_ibis_font_subsetter_off2026_wrapper() {
+    let cps_ab: BTreeSet<u32> = ['A' as u32, 'B' as u32].into();
+    let cps_a: BTreeSet<u32> = ['A' as u32].into();
+
+    // 1. Beyond 64K (`MAXP`/`HHEA`/`HMTX`/`GLYF`/`cmap 15`)
+    let b64 = build_beyond_64k_font();
+    let b64_cps = ibis_font_subsetter::font_code_points(&skrifa::raw::FontRef::new(&b64).unwrap());
+    assert!(b64_cps.contains(&('A' as u32)) && b64_cps.contains(&('B' as u32)) && b64_cps.contains(&0x845B));
+    let sub_b64_cps: BTreeSet<u32> = ['A' as u32, 'B' as u32, 0x845B].into();
+    let sub_b64 = ibis_font_subsetter::subset(
+        &b64,
+        &sub_b64_cps,
+        "ibis B64 base",
+        "ibis-B64-base",
+        "ibis-B64-base-0",
+        ibis_font_subsetter::Hinting::Keep,
+    )
+    .expect("Beyond 64K font subsets via ibis_font_subsetter::subset");
+    let sf_b64 = Font::new(sub_b64, 0).expect("parse subsetted Beyond 64K");
+    let gid_a = sf_b64.charmap().map_unicode('A').expect("subsetted 'A'");
+    let gid_ivs = sf_b64.charmap().map_unicode_variant('\u{845B}', '\u{E0100}').expect("subsetted cmap 15 IVS");
+    assert!(draw_outline(&sf_b64, gid_a).any_pt, "subsetted Beyond 64K 'A' must keep outline");
+    assert!(draw_outline(&sf_b64, gid_ivs).any_pt, "subsetted cmap 15 IVS glyph must keep outline");
+
+    // 2. VARC must be rejected explicitly (never silently dropped)
+    let varc = build_varc_font();
+    let varc_err = ibis_font_subsetter::subset(
+        &varc,
+        &cps_a,
+        "ibis VARC base",
+        "ibis-VARC-base",
+        "ibis-VARC-base-0",
+        ibis_font_subsetter::Hinting::Keep,
+    )
+    .expect_err("VARC font must fail loudly in ibis_font_subsetter::subset");
+    assert!(
+        varc_err.to_string().contains("VARC"),
+        "VARC error message should mention VARC: {varc_err}"
+    );
+
+    // 3. GLYF cubic Bézier outlines preserved
+    let cubic = build_cubic_glyf_font();
+    let sub_cubic = ibis_font_subsetter::subset(
+        &cubic,
+        &cps_a,
+        "ibis Cubic base",
+        "ibis-Cubic-base",
+        "ibis-Cubic-base-0",
+        ibis_font_subsetter::Hinting::Keep,
+    )
+    .expect("GLYF cubic subsets cleanly");
+    let sf_cubic = Font::new(sub_cubic, 0).expect("parse subsetted cubic");
+    let out_cubic = draw_outline(&sf_cubic, sf_cubic.charmap().map_unicode('A').unwrap());
+    assert_eq!(out_cubic.cubics, 1, "GLYF cubic curves preserved after subsetting");
+    assert_eq!(out_cubic.quads, 0);
+
+    // 4. avar v2 preserved
+    let avar2 = build_avar2_font();
+    let sub_avar2 = ibis_font_subsetter::subset(
+        &avar2,
+        &cps_a,
+        "ibis Avar2 base",
+        "ibis-Avar2-base",
+        "ibis-Avar2-base-0",
+        ibis_font_subsetter::Hinting::Keep,
+    )
+    .expect("avar2 subsets cleanly");
+    let sf_avar2 = Font::new(sub_avar2, 0).expect("parse subsetted avar2");
+    let wide = draw_outline(
+        &sf_avar2.instance_builder().variations([("wdth", 200.0)]).build(),
+        sf_avar2.charmap().map_unicode('A').unwrap(),
+    );
+    assert!((wide.max_x - 500.0).abs() < 2.0, "avar2 remapping preserved: {wide:?}");
+
+    // 5. FeatureVariations 1.1 preserved
+    let fv11 = build_feature_variations_11_font();
+    let sub_fv11 = ibis_font_subsetter::subset(
+        &fv11,
+        &cps_a,
+        "ibis FV11 base",
+        "ibis-FV11-base",
+        "ibis-FV11-base-0",
+        ibis_font_subsetter::Hinting::Keep,
+    )
+    .expect("FeatureVariations 1.1 subsets cleanly");
+    let hr_fv = harfrust::Font::new(sub_fv11, 0).unwrap();
+    let g_def = shape_with_harfrust(&hr_fv, "A", &[]);
+    let g_bold = shape_with_harfrust(&hr_fv.instance_builder().variations([("wght", 700.0)]).build(), "A", &[]);
+    assert_ne!(g_def, g_bold, "FeatureVariations 1.1 substitution difference preserved");
+
+    // 6. TTC 2.1 + DMAP (Face 1 via subset_face + font_code_points)
+    let ttc = build_ttc21_dmap_collection();
+    let face1_cps = ibis_font_subsetter::font_code_points(&skrifa::raw::FontRef::from_index(&ttc, 1).unwrap());
+    assert!(face1_cps.contains(&('A' as u32)) && face1_cps.contains(&('B' as u32)));
+    let sub_dmap = ibis_font_subsetter::subset_face(
+        &ttc,
+        1,
+        &cps_ab,
+        "ibis DMAP base",
+        "ibis-DMAP-base",
+        "ibis-DMAP-base-0",
+        ibis_font_subsetter::Hinting::Keep,
+    )
+    .expect("TTC 2.1 + DMAP face 1 subsets via subset_face");
+    let sf_dmap = Font::new(sub_dmap, 0).expect("parse subsetted DMAP face");
+    let oa = draw_outline(&sf_dmap, sf_dmap.charmap().map_unicode('A').unwrap());
+    let ob = draw_outline(&sf_dmap, sf_dmap.charmap().map_unicode('B').unwrap());
+    assert!((oa.max_x - 900.0).abs() < 1.0, "DMAP override 'A' preserved (max_x=900): {oa:?}");
+    assert!((ob.max_x - 500.0).abs() < 1.0, "DMAP GID-0 fallback 'B' preserved (max_x=500): {ob:?}");
+}

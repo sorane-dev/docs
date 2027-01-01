@@ -119,11 +119,40 @@ pub fn ranges_of(set: &BTreeSet<u32>) -> Vec<[u32; 2]> {
 
 /// The font cut to `code_points` (and the selectors), named `family`.
 pub fn subset(font_bytes: &[u8], code_points: &BTreeSet<u32>, family: &str, postscript: &str, unique: &str, hinting: Hinting) -> Result<Vec<u8>> {
-    let font = FontRef::new(font_bytes).context("the font cannot be read")?;
-    // A truncated font (its table directory cut short) opens, but skera panics at the first table it needs: the tables every cut reads are checked first.
-    for tag in [b"head", b"hhea", b"hmtx", b"maxp", b"cmap"] {
-        if font.table_data(Tag::new(tag)).is_none() {
-            bail!("the font has no {} table", String::from_utf8_lossy(tag));
+    subset_face(font_bytes, 0, code_points, family, postscript, unique, hinting)
+}
+
+/// Face `face_index` of `font_bytes` (single font or TTC 1.0/1.1/2.0/2.1 collection) cut to `code_points` (and the selectors), named `family`.
+pub fn subset_face(
+    font_bytes: &[u8],
+    face_index: u32,
+    code_points: &BTreeSet<u32>,
+    family: &str,
+    postscript: &str,
+    unique: &str,
+    hinting: Hinting,
+) -> Result<Vec<u8>> {
+    let font = FontRef::from_index(font_bytes, face_index).context("the font cannot be read")?;
+    // skera 0.10.0 does not yet subset ISO/IEC 14496-22:2026 VARC tables and would silently drop them,
+    // leaving composite glyphs with empty outlines. Fail loudly instead of emitting a broken font.
+    if font.table_data(Tag::new(b"VARC")).is_some() {
+        bail!("the font has a VARC table (ISO/IEC 14496-22:2026), which skera cannot subset without dropping outlines");
+    }
+    // A truncated font (its table directory cut short) opens, but skera panics at the first table it needs:
+    // the tables every cut reads are checked first, accepting either legacy 16-bit or OFF 2026 24-bit tags.
+    if font.table_data(Tag::new(b"head")).is_none() {
+        bail!("the font has no head table");
+    }
+    if font.table_data(Tag::new(b"cmap")).is_none() && font.table_data(Tag::new(b"DMAP")).is_none() {
+        bail!("the font has no cmap or DMAP table");
+    }
+    for (legacy, extended) in [(b"hhea", b"HHEA"), (b"hmtx", b"HMTX"), (b"maxp", b"MAXP")] {
+        if font.table_data(Tag::new(legacy)).is_none() && font.table_data(Tag::new(extended)).is_none() {
+            bail!(
+                "the font has no {} or {} table",
+                String::from_utf8_lossy(legacy),
+                String::from_utf8_lossy(extended)
+            );
         }
     }
     let mut unicodes: IntSet<u32> = code_points.iter().copied().collect();
