@@ -3851,30 +3851,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cosmic-text"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
-dependencies = [
- "bitflags 2.13.2",
- "fontdb 0.23.0",
- "harfrust 0.5.2",
- "linebender_resource_handle",
- "log",
- "rangemap",
- "rustc-hash 2.1.3",
- "self_cell",
- "skrifa 0.40.0",
- "smol_str 0.3.6",
- "swash",
- "sys-locale",
- "unicode-bidi",
- "unicode-linebreak",
- "unicode-script",
- "unicode-segmentation",
-]
-
-[[package]]
 name = "countme"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8897,6 +8873,7 @@ dependencies = [
  "gpui-pre-apple",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "gpui-pre-wgpu",
  "image",
  "itertools 0.14.0",
  "libc",
@@ -8917,7 +8894,6 @@ dependencies = [
  "smallvec",
  "strum 0.28.0",
  "uuid",
- "zed-font-kit",
 ]
 
 [[package]]
@@ -9113,24 +9089,28 @@ version = "0.3.6"
 dependencies = [
  "anyhow",
  "bytemuck",
- "cosmic-text",
  "etagere",
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "harfrust 0.16.2",
  "image",
- "itertools 0.14.0",
  "log",
+ "memmap2",
  "parking_lot 0.12.5",
+ "png 0.18.1",
  "profiling",
  "raw-window-handle",
+ "skrifa 0.50.0",
  "smallvec",
- "swash",
+ "sys-locale",
+ "tiny-skia 0.11.4",
  "unicode-bidi",
+ "unicode-script",
  "unicode-segmentation",
  "web-sys",
  "wgpu 29.0.4",
- "zed-font-kit",
+ "zeno",
 ]
 
 [[package]]
@@ -9146,6 +9126,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "gpui-pre-wgpu",
  "image",
  "itertools 0.14.0",
  "log",
@@ -9296,19 +9277,6 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da2e5ae821f6e96664977bf974d6d6a2d6682f9ccee23e62ec1d134246845f9"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "core_maths",
- "read-fonts 0.37.0",
- "smallvec",
-]
-
-[[package]]
-name = "harfrust"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
@@ -9317,6 +9285,19 @@ dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
  "smallvec",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -10329,14 +10310,13 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-wgpu",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "skera",
  "skrifa 0.50.0",
- "ttf-parser",
  "write-fonts 0.56.0",
 ]
 
@@ -10366,6 +10346,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gherkin",
  "glam",
+ "harfrust 0.16.2",
  "hdf5-pure",
  "ibis-calc",
  "ibis-doc-model",
@@ -10399,12 +10380,12 @@ dependencies = [
  "quick-xml 0.42.0",
  "roxmltree 0.21.1",
  "rusqlite",
- "rustybuzz",
  "serde",
  "serde-saphyr 2.2.0",
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
+ "skrifa 0.50.0",
  "sorane-format-kit",
  "sorane-mark",
  "sorane-pki",
@@ -10416,12 +10397,12 @@ dependencies = [
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
- "ttf-parser",
  "unicode-linebreak",
  "unicode-segmentation",
  "url",
  "wait-timeout",
  "wavedrom",
+ "write-fonts 0.56.0",
  "x509-cert 0.2.5",
 ]
 
@@ -10588,7 +10569,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "gpui-pre-windows",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-doc-service",
@@ -10631,13 +10612,12 @@ dependencies = [
  "resvg 0.46.0",
  "roxmltree 0.21.1",
  "serde_json",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "sorane-docs-workspace",
  "subsetter",
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
- "ttf-parser",
  "unicode-vo",
  "unicode-width 0.2.2",
  "ureq",
@@ -10735,7 +10715,7 @@ dependencies = [
  "ibis-xdw",
  "ibis-xps",
  "image",
- "ttf-parser",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
@@ -10766,7 +10746,7 @@ dependencies = [
  "event-listener",
  "futures",
  "gpui-kit",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-emf",
@@ -10783,9 +10763,8 @@ dependencies = [
  "memmap2",
  "moxcms",
  "objc",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "smallvec",
- "ttf-parser",
  "unicode-bidi",
  "unicode-segmentation",
  "unicode-vo",
@@ -10876,6 +10855,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "similar",
+ "skrifa 0.50.0",
  "sorane-egov-filing",
  "sorane-egov-law",
  "sorane-etax",
@@ -10887,7 +10867,6 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
- "ttf-parser",
  "turso_core",
  "url",
  "usvg 0.46.0",
@@ -10959,7 +10938,6 @@ dependencies = [
  "serde_json",
  "sorane-vc",
  "tempfile",
- "ttf-parser",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "zeroize",
@@ -11013,7 +10991,7 @@ dependencies = [
  "rustls-webpki",
  "sha1 0.10.7",
  "sha2 0.10.9",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "slh-dsa",
  "x509-cert 0.2.5",
  "x509-ocsp 0.2.1",
@@ -16451,12 +16429,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d20581732dd76fa913c7dff1a2412b714afe3573e94d41c34719de73337cc8ab"
 
 [[package]]
-name = "rangemap"
-version = "1.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
-
-[[package]]
 name = "rapidhash"
 version = "4.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16642,17 +16614,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "read-fonts"
-version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b634fabf032fab15307ffd272149b622260f55974d9fad689292a5d33df02e5"
-dependencies = [
- "bytemuck",
- "core_maths",
- "font-types 0.11.3",
 ]
 
 [[package]]
@@ -18485,16 +18446,6 @@ dependencies = [
  "bitflags 2.13.2",
  "skia-bindings",
  "windows 0.62.2",
-]
-
-[[package]]
-name = "skrifa"
-version = "0.40.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fbdfe3d2475fbd7ddd1f3e5cf8288a30eb3e5f95832829570cd88115a7434ac"
-dependencies = [
- "bytemuck",
- "read-fonts 0.37.0",
 ]
 
 [[package]]

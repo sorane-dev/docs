@@ -68,17 +68,17 @@ fn reference_glyphs(
     let (harf_reg, harf_both, harf_vrt2) = ts
         .font_data(font_id)
         .and_then(|(data, index)| {
-            let font = harfrust::FontRef::from_index(&data, index).ok()?;
-            let shaper_data = harfrust::ShaperData::new(&font);
-            let shaper = shaper_data.shaper(&font).build();
+            let font = harfrust::Font::new(harfrust::font::Blob::Shared(data), index)?;
+            let shaper = harfrust::ShaperFont::new(&font);
             let shape = |dir: harfrust::Direction, tags: &[&[u8; 4]]| -> Option<GlyphId> {
-                let mut buf = harfrust::UnicodeBuffer::new();
+                let mut buf = harfrust::Buffer::new();
                 buf.push_str(&c.to_string());
                 buf.set_direction(dir);
-                buf.set_script(harfrust::script::HAN);
+                buf.set_script(Some(harfrust::Script::HAN));
                 buf.guess_segment_properties();
                 let feats: Vec<harfrust::Feature> = tags.iter().map(|t| harfrust::Feature::new(harfrust::Tag::new(t), 1, ..)).collect();
-                shaper.shape(buf, &feats).glyph_infos().first().filter(|g| g.glyph_id != 0).map(|g| GlyphId(g.glyph_id))
+                harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new().features(&feats)).ok()?;
+                buf.glyph_infos().first().filter(|g| g.glyph_id != 0).map(|g| GlyphId(g.glyph_id))
             };
             let reg = shape(harfrust::Direction::LeftToRight, &[])?;
             let both = shape(harfrust::Direction::TopToBottom, &[b"vert", b"vrt2"]).unwrap_or(reg);

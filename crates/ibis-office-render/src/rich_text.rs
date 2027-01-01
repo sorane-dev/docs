@@ -2595,11 +2595,14 @@ fn glyph_ink_box(window: &Window, piece: &Piece, c: &Char) -> Option<(f32, f32, 
     let system = window.text_system();
     let id = system.resolve_font(&piece.font);
     let (data, index) = system.font_data(id)?;
-    let face = ttf_parser::Face::parse(&data, index).ok()?;
-    let upem = f32::from(face.units_per_em());
-    let r = face.glyph_bounding_box(face.glyph_index(c.c)?)?;
+    let font = skrifa::Font::new(skrifa::font::Blob::Shared(data), index)?;
+    let upem = f32::from(font.units_per_em());
+    let gid = font.charmap().map_unicode(c.c)?;
+    let ext = font.glyph_metrics().extents(gid)?;
     let em = piece.size / upem;
-    Some((f32::from(r.x_min) * em + c.shift, f32::from(r.x_max) * em + c.shift, -f32::from(r.y_max) * em - piece.raise, -f32::from(r.y_min) * em - piece.raise))
+    let (x_min, x_max) = (ext.x_bearing, ext.x_bearing + ext.width);
+    let (y_min, y_max) = (ext.y_bearing - ext.height, ext.y_bearing);
+    Some((x_min * em + c.shift, x_max * em + c.shift, -y_max * em - piece.raise, -y_min * em - piece.raise))
 }
 
 /// How far the glyph at byte `index` of `text` is moved along the line `shaped` by what its characters are wider than the shaper made them (`wider`, of character `k` of the text): the sum over the

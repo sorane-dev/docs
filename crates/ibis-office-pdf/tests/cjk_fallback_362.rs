@@ -553,11 +553,12 @@ fn t20b_vertical_brackets_and_cmaps() {
     for (base, serif, flags) in [("Ryumin-Light", true, 6), ("GothicBBB-Medium", false, 4)] {
         let q = CjkFontQuery { collection: CjkCollection::Japan1, serif, bold: false, italic: false, name: String::new(), vertical: true };
         let (vert_data, vert_index) = cjk_fallback::provided(&q).expect("vertical stand-in font");
-        let vface = ttf_parser::Face::parse((*vert_data).as_ref(), vert_index).unwrap();
+        let vfont = skrifa::Font::new((*vert_data).as_ref().to_vec(), vert_index).unwrap();
+        let vscaler = skrifa::ScalerFont::unhinted(vfont.clone(), None);
         let want_vertical = |ch: char| -> Vec<(f32, f32)> {
-            let gid = vface.glyph_index(ch).expect("glyph in vertical face");
-            let mut ends = Ends(Vec::new(), SIZE / f32::from(vface.units_per_em()), 0);
-            vface.outline_glyph(gid, &mut ends).expect("outline");
+            let gid = vfont.charmap().map_unicode(ch).expect("glyph in vertical face");
+            let mut ends = Ends(Vec::new(), SIZE / f32::from(vfont.units_per_em()), 0);
+            vscaler.outline(gid).expect("outline").draw(skrifa::DrawMemory::Scratch, &mut ends).expect("draw");
             normalised(ends.0)
         };
         let horiz_boxes = glyph_boxes(&scene_of(build_pdf(&[FontSpec { base, encoding: "UniJIS-UTF16-H", ordering: "Japan1", flags, text: encode("UniJIS-UTF16-H", text) }])));
@@ -637,19 +638,19 @@ fn t21_vertical_face_maps_to_the_vertical_glyphs() {
     };
     let data = std::fs::read(path).unwrap();
     let made = cjk_fallback::vertical_face(&data, 0).expect("the font has vert");
-    let (before, after) = (ttf_parser::Face::parse(&data, 0).unwrap(), ttf_parser::Face::parse(&made, 0).unwrap());
+    let (before, after) = (skrifa::Font::new(data, 0).unwrap(), skrifa::Font::new(made, 0).unwrap());
     for ch in ['\u{30fc}', '\u{3001}', '\u{ff08}'] {
-        assert_ne!(before.glyph_index(ch), after.glyph_index(ch), "{ch} is not turned");
+        assert_ne!(before.charmap().map_unicode(ch), after.charmap().map_unicode(ch), "{ch} is not turned");
     }
     for ch in ['\u{6c38}', 'A'] {
-        assert_eq!(before.glyph_index(ch), after.glyph_index(ch), "{ch} changed");
+        assert_eq!(before.charmap().map_unicode(ch), after.charmap().map_unicode(ch), "{ch} changed");
     }
-    assert_eq!(before.number_of_glyphs(), after.number_of_glyphs());
+    assert_eq!(before.num_glyphs(), after.num_glyphs());
 }
 
 // ---- The kanji the Adobe-Japan1-UCS2 map gives as a kanji and a variation selector (design `tasks/doc/test-design/issue-362-vs.md`, V01 to V23) ----
 // The report (tas-oikawa, #362): 茨 葛 樋 辻 捗 ... are drawn as unrelated glyphs. The oracle is the font file itself (`provided_original`, the font before the
-// interpreter's `cmap` is made): the glyph its `cmap` format 14 has for the kanji and the selector, else the kanji's own glyph (`glyph_variation_index`, `glyph_index`),
+// interpreter's `cmap` is made): the glyph its `cmap` format 14 has for the kanji and the selector, else the kanji's own glyph (`map_unicode_variant`, `map_unicode`),
 // compared by the points of its outline (the end points, the outline moved to the origin of its box, to 0.05 pt) so that a different glyph is a different outline.
 
 use ibis_pdf::ucs2_base;
@@ -677,7 +678,7 @@ fn points_of_scene(commands: &[PathCmd]) -> Vec<(f32, f32)> {
     normalised(v)
 }
 
-/// A contour's last point back on its first is the line the close draws anyway: one outline writes it (ttf-parser's), another leaves it to the close
+/// A contour's last point back on its first is the line the close draws anyway: one outline writes it, another leaves it to the close
 /// (hayro 0.10's); the same shape either way, so it is taken off.
 fn close_contour(v: &mut Vec<(f32, f32)>, start: usize) {
     if v.len() > start + 1 && v.last().zip(v.get(start)).is_some_and(|(a, b)| (a.0 - b.0).abs() <= 0.05 && (a.1 - b.1).abs() <= 0.05) {
@@ -694,7 +695,7 @@ fn normalised(mut v: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
 }
 
 struct Ends(Vec<(f32, f32)>, f32, usize);
-impl ttf_parser::OutlineBuilder for Ends {
+impl skrifa::PathSink for Ends {
     fn move_to(&mut self, x: f32, y: f32) {
         self.2 = self.0.len();
         self.0.push((x * self.1, -y * self.1))
@@ -706,7 +707,7 @@ impl ttf_parser::OutlineBuilder for Ends {
 }
 
 /// The same end points, in order, or as sets: a TrueType contour that starts with an off-curve point is begun at another of its points by one
-/// outline than by another, and one writes a point twice where the other writes it once (ttf-parser's and hayro 0.10's; the same shape).
+/// outline than by another, and one writes a point twice where the other writes it once (the same shape).
 fn same_points(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
     let close = |p: &(f32, f32), q: &(f32, f32)| (p.0 - q.0).abs() <= 0.05 && (p.1 - q.1).abs() <= 0.05;
     if a.len() == b.len() && a.iter().zip(b).all(|(p, q)| close(p, q)) {
@@ -736,11 +737,16 @@ fn font_points_at(serif: bool, base: char, selector: Option<char>, size: f32) ->
         Some([mincho, gothic]) => (if serif { mincho } else { gothic }, 0),
         None => cjk_fallback::provided_original(&query(serif))?,
     };
-    let face = ttf_parser::Face::parse((*data).as_ref(), index).ok()?;
-    let variant = selector.and_then(|s| face.glyph_variation_index(base, s));
-    let gid = variant.or_else(|| face.glyph_index(base))?;
-    let mut ends = Ends(Vec::new(), size / f32::from(face.units_per_em()), 0);
-    face.outline_glyph(gid, &mut ends)?;
+    let font = skrifa::Font::new(data.to_vec(), index)?;
+    let charmap = font.charmap();
+    let base_gid = charmap.map_unicode(base);
+    let variant = selector
+        .and_then(|s| charmap.map_unicode_variant(base, s))
+        .filter(|&v| Some(v) != base_gid);
+    let gid = variant.or(base_gid)?;
+    let scaler = skrifa::ScalerFont::unhinted(font.clone(), None);
+    let mut ends = Ends(Vec::new(), size / f32::from(font.units_per_em()), 0);
+    scaler.outline(gid)?.draw(skrifa::DrawMemory::Scratch, &mut ends).ok()?;
     Some((normalised(ends.0), variant.is_some()))
 }
 

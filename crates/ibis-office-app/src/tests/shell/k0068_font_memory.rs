@@ -134,9 +134,9 @@ fn font_footprint() {
 fn mapped_font_draws_like_the_copied_one() {
     let file = FontFile::new("draws", 1 << 20);
     let bytes = std::fs::read(&file.0).unwrap();
-    let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+    let face = skrifa::Font::new(bytes, 0).unwrap();
     let units = face.units_per_em() as f32;
-    let expected = |c: char| face.glyph_hor_advance(face.glyph_index(c).unwrap()).unwrap() as f32 * 20.0 / units;
+    let expected = |c: char| face.glyph_metrics().h_advance(face.charmap().map_unicode(c).unwrap()) * 20.0 / units;
     let path = file.0.clone();
     let mut s = Scenario::open("test/editing/pptx-plan.pptx");
     s.update(move |_, window, cx| {
@@ -310,14 +310,14 @@ fn pair_kerning_from_tables_is_the_same() {
     s.update(|_, window, _| {
         let system = window.text_system();
         let advance = |data: &[u8], index: u32, pair: &str, kern: u32| -> Option<i32> {
-            let font = harfrust::FontRef::from_index(data, index).ok()?;
-            let shaper_data = harfrust::ShaperData::new(&font);
-            let shaper = shaper_data.shaper(&font).build();
-            let mut buffer = harfrust::UnicodeBuffer::new();
+            let font = harfrust::Font::new(data.to_vec(), index)?;
+            let shaper = harfrust::ShaperFont::new(&font);
+            let mut buffer = harfrust::Buffer::new();
             buffer.push_str(pair);
             buffer.guess_segment_properties();
             let features = [harfrust::Feature::new(harfrust::Tag::new(b"kern"), kern, ..)];
-            Some(shaper.shape(buffer, &features).glyph_positions().iter().map(|p| p.x_advance).sum())
+            harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new().features(&features)).ok()?;
+            Some(buffer.glyph_positions().iter().map(|p| p.x_advance).sum())
         };
         let mut compared = 0;
         for family in SYSTEM_TYPEFACES {

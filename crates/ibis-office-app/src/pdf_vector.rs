@@ -641,7 +641,7 @@ impl PdfWriter {
             if let Some(font) = font
                 && glyph_id.0 < font.glyph_count
             {
-                font.glyphs.push(glyph_id.0 as u16);
+                font.glyphs.push(glyph_id.0);
             }
         }
     }
@@ -877,8 +877,20 @@ impl PdfWriter {
                     if glyph_id.0 >= pdf_font.glyph_count {
                         continue;
                     }
-                    let (font, characters, outlined, glyph_count, (ascent, descent), (bold, italic)) =
-                        (pdf_font.font.clone(), pdf_font.characters.clone(), pdf_font.outlined, pdf_font.glyph_count, pdf_font.extent, pdf_font.synthetic);
+                    let (direct_font, synth_fonts, synth_remap, characters, outlined, glyph_count, (ascent, descent), (bold, italic)) = (
+                        pdf_font.font.clone(),
+                        pdf_font.synthesized_fonts.clone(),
+                        pdf_font.synthesized_remap.clone(),
+                        pdf_font.characters.clone(),
+                        pdf_font.outlined,
+                        pdf_font.glyph_count,
+                        pdf_font.extent,
+                        pdf_font.synthetic,
+                    );
+                    if direct_font.is_none() && synth_fonts.is_empty() {
+                        self.missing_glyphs += 1;
+                        continue;
+                    }
                     // The glyphs after it on the same line, in the same
                     // font, size, color and clip, go in one run: each
                     // advances to where the next one is.
@@ -937,31 +949,49 @@ impl PdfWriter {
                     if transformation.is_none() && !glyph_reaches_clip(&reach, *font_size, italic, clip) {
                         continue;
                     }
-                    let mut text = String::new();
-                    let mut glyphs = Vec::with_capacity(run.len());
+                    // Partition the run into contiguous emission batches (always 1 batch for standard fonts
+                    // and single-chunk OFF 2026 subsets; splits only if a font exceeds 65,000 unique glyphs).
+                    let mut batches: Vec<(Font, f32, String, Vec<KrillaGlyph>)> = Vec::new();
+                    let mut full_text = String::new();
                     for (i, (id, x)) in run.iter().enumerate() {
-                        let start = text.len();
+                        let (batch_font, emit_gid): (Font, u32) = if !synth_fonts.is_empty() {
+                            let (chunk_idx, new_gid) = synth_remap.get(&id.0).copied().unwrap_or((0, 0));
+                            (synth_fonts[chunk_idx].clone(), u32::from(new_gid))
+                        } else if let Some(ref f) = direct_font {
+                            (f.clone(), id.0)
+                        } else {
+                            continue;
+                        };
+                        let mut glyph_str = String::new();
                         // The character the painting code noted for this glyph (a proportional typeface's stand-in draws オ, （ and １ with the glyphs of
                         // ｵ, ( and 1, which the glyph id alone copies as): unless the glyph is several characters (a ligature, か + U+309A).
                         let noted = gpui_kit::point(*x, origin.y);
                         match (characters.get(&id.0), crate::render::glyph_text::noted(*font_id, *id, noted)) {
-                            (Some(c), Some(n)) if c.chars().count() == 1 && c.chars().next() != Some(n) => text.push(n),
-                            (Some(c), _) => text.push_str(c),
-                            (None, Some(n)) => text.push(n),
+                            (Some(c), Some(n)) if c.chars().count() == 1 && c.chars().next() != Some(n) => glyph_str.push(n),
+                            (Some(c), _) => glyph_str.push_str(c),
+                            (None, Some(n)) => glyph_str.push(n),
                             (None, None) => {}
                         }
                         if is_tagged {
-                            crate::pdf_ua::sanitize_pua_text_for_tagged(&mut text, start);
+                            crate::pdf_ua::sanitize_pua_text_for_tagged(&mut glyph_str, 0);
                         }
+                        full_text.push_str(&glyph_str);
                         let advance = run.get(i + 1).map_or(0.0, |(_, next_x)| f32::from(*next_x - *x) / size.max(0.001));
-                        glyphs.push(KrillaGlyph::new(GlyphId::new(id.0), advance, 0.0, 0.0, 0.0, start..text.len(), None));
+                        let need_new = batches.last().is_none_or(|(f, _, _, _)| *f != batch_font);
+                        if need_new {
+                            batches.push((batch_font, f32::from(*x), String::new(), Vec::new()));
+                        }
+                        let (_, _, batch_text, batch_glyphs) = batches.last_mut().unwrap();
+                        let start = batch_text.len();
+                        batch_text.push_str(&glyph_str);
+                        batch_glyphs.push(KrillaGlyph::new(GlyphId::new(emit_gid), advance, 0.0, 0.0, 0.0, start..batch_text.len(), None));
                     }
-                    if glyphs.is_empty() {
+                    if batches.is_empty() {
                         continue;
                     }
                     if let Some(tagged) = self.tagged.as_mut() {
                         let rect_pt = bounds_to_page_rect(&reach, shift, k, page_pt);
-                        tagged.begin_text_span(page_idx, page_pt, rect_pt, text.clone(), &mut surface);
+                        tagged.begin_text_span(page_idx, page_pt, rect_pt, full_text, &mut surface);
                         active_tag = true;
                     }
                     let inside = transformation.is_none() && !italic && within(&reach.dilate(*font_size * 0.05), clip);
@@ -986,7 +1016,9 @@ impl PdfWriter {
                         let stroke = bold.then(|| Stroke { paint: paint.clone().into(), width: size * SYNTHETIC_BOLD_STROKE, opacity, line_join: LineJoin::Round, ..Stroke::default() });
                         s.set_stroke(stroke);
                         s.set_fill(Some(Fill { paint: paint.into(), opacity, rule: FillRule::NonZero }));
-                        s.draw_glyphs(Point::from_xy(f32::from(origin.x), f32::from(origin.y)), &glyphs, font, &text, size, outlined);
+                        for (batch_font, start_x, batch_text, batch_glyphs) in batches {
+                            s.draw_glyphs(Point::from_xy(start_x, f32::from(origin.y)), &batch_glyphs, batch_font, &batch_text, size, outlined);
+                        }
                         s.set_stroke(None);
                         if italic {
                             s.pop();
@@ -1207,14 +1239,41 @@ impl PdfWriter {
     /// fonts that went in as outlines, and the glyphs left out for want of their font.
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<String>, usize), String> {
         self.register_fonts();
-        // A font that cannot be subset to the glyphs it draws goes in as
-        // outlines (its text cannot be copied, but it shows).
+        // Standard 16-bit fonts stay on krilla's fast native subsetter; ISO/IEC 14496-22:2026
+        // fonts (Beyond 64K 24-bit GIDs, VARC, GLYF cubics, avar2, TTC 1.1/2.1, DMAP) and
+        // non-subsettable variable fonts (e.g. CFF2) are synthesized into compact static 16-bit
+        // CFF1 subsets (Gate 1 Method A) preserving /ToUnicode text copyability.
         for font in self.fonts.values_mut().flatten() {
             font.glyphs.sort_unstable();
             font.glyphs.dedup();
-            let remapper = subsetter::GlyphRemapper::new_from_glyphs_sorted(&font.glyphs);
-            if subsetter::subset(&font.data, font.index, &remapper).is_err() {
-                font.outlined = true;
+            let needs_synth = font.font.is_none()
+                || ibis_formats::pdf_font_synth::requires_static_cff1_synthesis(&font.data, font.index, &font.glyphs);
+            let can_direct_subset = if !needs_synth {
+                let gids_u16: Option<Vec<u16>> = font.glyphs.iter().map(|&g| u16::try_from(g).ok()).collect();
+                gids_u16.is_some_and(|g16| {
+                    let remapper = subsetter::GlyphRemapper::new_from_glyphs_sorted(&g16);
+                    subsetter::subset(&font.data, font.index, &remapper).is_ok()
+                })
+            } else {
+                false
+            };
+            if !can_direct_subset {
+                match ibis_formats::pdf_font_synth::synthesize_krilla_cff1_subsets(
+                    &font.data,
+                    font.index,
+                    &font.variations,
+                    &font.glyphs,
+                ) {
+                    Ok((chunks, remap)) => {
+                        font.synthesized_fonts = chunks;
+                        font.synthesized_remap = remap;
+                        font.outlined = false;
+                    }
+                    Err(e) => {
+                        log::warn!("static CFF1 PDF subset synthesis failed for {}: {e}", font_name(&font.data, font.index));
+                        font.outlined = true;
+                    }
+                }
             }
         }
         let mut pages = std::mem::take(&mut self.pages);
@@ -1279,7 +1338,16 @@ impl PdfWriter {
                 self.missing_glyphs
             ));
         }
-        let fonts: Vec<(Font, String)> = self.fonts.values().flatten().map(|f| (f.font.clone(), font_name(&f.data, f.index))).collect();
+        let mut fonts: Vec<(Font, String)> = Vec::new();
+        for f in self.fonts.values().flatten() {
+            let name = font_name(&f.data, f.index);
+            if let Some(ref direct) = f.font {
+                fonts.push((direct.clone(), name.clone()));
+            }
+            for synth in &f.synthesized_fonts {
+                fonts.push((synth.clone(), name.clone()));
+            }
+        }
         let archival = self.archival;
         #[cfg(headless_export)]
         let pdfx_state = self.pdfx.take();
@@ -1368,7 +1436,13 @@ pub(crate) fn stamp_ai_disclosure(
 /// A font as embedded: krilla's font, the characters of its glyphs, its
 /// data (for trying the subset), and the glyphs drawn with it.
 pub(crate) struct PdfFont {
-    pub(crate) font: Font,
+    /// Direct krilla `Font` for standard 16-bit fonts; `None` when the source font requires
+    /// static 16-bit CFF1 synthesis (ISO/IEC 14496-22:2026 Beyond 64K / VARC / avar2 / TTC 2.1).
+    pub(crate) font: Option<Font>,
+    /// Synthesized static 16-bit CFF1 subset chunks populated during `finish()` when needed.
+    pub(crate) synthesized_fonts: Vec<Font>,
+    /// Maps original 24-bit GID -> `(chunk_index, remapped_gid16)` inside `synthesized_fonts`.
+    pub(crate) synthesized_remap: HashMap<u32, (usize, u16)>,
     pub(crate) characters: Arc<HashMap<u32, String>>,
     pub(crate) data: FontBytes,
     pub(crate) index: u32,
@@ -1378,7 +1452,7 @@ pub(crate) struct PdfFont {
     pub(crate) extent: (f32, f32),
     /// Each glyph's advance, in ems.
     pub(crate) advances: Vec<f32>,
-    pub(crate) glyphs: Vec<u16>,
+    pub(crate) glyphs: Vec<u32>,
     pub(crate) outlined: bool,
     /// Drawn emboldened (filled and outlined) and slanted, as the screen draws a font without a bold or italic face.
     pub(crate) synthetic: (bool, bool),
@@ -2134,7 +2208,28 @@ pub(crate) fn descriptor_metrics_font(data: &[u8], index: u32) -> Option<Vec<u8>
 fn sfnt_table_offset(data: &[u8], index: u32, tag: &[u8; 4]) -> Option<usize> {
     let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
     let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let start = if data.get(0..4) == Some(b"ttcf") { u32_at(12 + 4 * index as usize)? } else { 0 };
+    let start = if data.get(0..4) == Some(b"ttcf") {
+        let major = u16_at(4)?;
+        let minor = u16_at(6)?;
+        let legacy_count = u32_at(8)?;
+        let idx = index as usize;
+        if matches!(major, 1 | 2) && minor >= 1 {
+            let legacy_end = 12usize.checked_add(legacy_count.checked_mul(4)?)?;
+            let count_pos = legacy_end.checked_add(if major == 2 { 12 } else { 0 })?;
+            let ext_count = u32_at(count_pos)?;
+            if idx >= ext_count {
+                return None;
+            }
+            u32_at(count_pos.checked_add(4)?.checked_add(idx.checked_mul(4)?)?)?
+        } else {
+            if idx >= legacy_count {
+                return None;
+            }
+            u32_at(12 + 4 * idx)?
+        }
+    } else {
+        0
+    };
     let tables = u16_at(start + 4)?;
     (0..tables).find_map(|i| (data.get(start + 12 + 16 * i..start + 16 + 16 * i)? == tag).then(|| u32_at(start + 20 + 16 * i)).flatten())
 }
@@ -2277,30 +2372,51 @@ fn build_pdf_font(
     synthetic: (bool, bool),
     variations: &Variations,
 ) -> Option<PdfFont> {
-    let characters = Arc::new(glyph_characters(&data, index));
     let glyph_count = glyph_count(&data, index);
+    if glyph_count == 0 {
+        return None;
+    }
+    let characters = Arc::new(glyph_characters(&data, index));
     let extent = vertical_extent(&data, index);
     let advances = glyph_advances(&data, index, variations);
-    let coords = clamped_variation_coords(&data, index, variations);
-    let mut metrics_patches = descriptor_metrics_patches(&data, index).unwrap_or_default();
-    metrics_patches.extend(hangul_advance_patches(&data, index, &characters));
-    metrics_patches.extend(variable_weight_patches(&data, index, variations));
-    let font = match (!metrics_patches.is_empty()).then_some(metrics_patches) {
-        // The descriptor/metric fields patched: in a private mapping of the file (only touched pages are copied), else in a copy of the data.
-        Some(patches) => {
-            let patched: krilla::Data = match path.and_then(|p| crate::render::shape_view::private_patched_font(p, &patches)) {
-                Some(mapped) => mapped.into(),
-                None => {
-                    let mut copy = data.to_vec();
-                    apply_patches(&mut copy, &patches);
-                    Arc::new(copy).into()
-                }
-            };
-            Font::new_variable(patched, index, &coords)?
+    let font = if ibis_formats::pdf_font_synth::requires_static_cff1_synthesis(&data, index, &[]) {
+        None
+    } else {
+        let coords = clamped_variation_coords(&data, index, variations);
+        let mut metrics_patches = descriptor_metrics_patches(&data, index).unwrap_or_default();
+        metrics_patches.extend(hangul_advance_patches(&data, index, &characters));
+        metrics_patches.extend(variable_weight_patches(&data, index, variations));
+        match (!metrics_patches.is_empty()).then_some(metrics_patches) {
+            // The descriptor/metric fields patched: in a private mapping of the file (only touched pages are copied), else in a copy of the data.
+            Some(patches) => {
+                let patched: krilla::Data = match path.and_then(|p| crate::render::shape_view::private_patched_font(p, &patches)) {
+                    Some(mapped) => mapped.into(),
+                    None => {
+                        let mut copy = data.to_vec();
+                        apply_patches(&mut copy, &patches);
+                        Arc::new(copy).into()
+                    }
+                };
+                Font::new_variable(patched, index, &coords)
+            }
+            None => Font::new_variable(data.krilla_data(), index, &coords),
         }
-        None => Font::new_variable(data.krilla_data(), index, &coords)?,
     };
-    Some(PdfFont { font, characters, data, index, glyph_count, extent, advances, glyphs: Vec::new(), outlined: false, synthetic, variations: variations.to_vec() })
+    Some(PdfFont {
+        font,
+        synthesized_fonts: Vec::new(),
+        synthesized_remap: HashMap::new(),
+        characters,
+        data,
+        index,
+        glyph_count,
+        extent,
+        advances,
+        glyphs: Vec::new(),
+        outlined: false,
+        synthetic,
+        variations: variations.to_vec(),
+    })
 }
 
 /// The positions and bytes that make the PDF's width (`W`) of each Hangul syllable of a font its whole em, in a copy of the font's `hmtx` (#297): the layout puts the syllables an em apart (Word's
@@ -2341,31 +2457,43 @@ fn apply_patches(data: &mut [u8], patches: &[(usize, [u8; 2])]) {
     }
 }
 
-/// The advances of a font's glyphs, in ems (`hmtx`); empty when they
+/// The advances of a font's glyphs, in ems (`hmtx`/`HMTX`); empty when they
 /// cannot be read.
 fn glyph_advances(data: &[u8], index: u32, variations: &Variations) -> Vec<f32> {
-    use skrifa::MetadataProvider as _;
-    let Ok(font) = skrifa::FontRef::from_index(data, index) else { return Vec::new() };
-    // At the variable font's axis values (the default instance when it is not variable).
-    let location = font.axes().location(variations.iter().map(|(tag, value)| (skrifa::Tag::new(tag), *value)));
-    let metrics = font.glyph_metrics(skrifa::instance::Size::unscaled(), &location);
-    let em = font.metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()).units_per_em.max(1) as f32;
-    (0..glyph_count(data, index)).map(|g| metrics.advance_width(skrifa::GlyphId::new(g)).unwrap_or(em) / em).collect()
+    let Some(base) = skrifa::Font::new(data.to_vec(), index) else { return Vec::new() };
+    let font = if variations.is_empty() {
+        base
+    } else {
+        base.instance_builder()
+            .variations(variations.iter().map(|(tag, value)| (skrifa::Tag::new(tag), *value)))
+            .build()
+    };
+    let metrics = font.glyph_metrics();
+    let em = f32::from(font.units_per_em()).max(1.0);
+    (0..font.num_glyphs())
+        .map(|g| metrics.h_advance(skrifa::GlyphId::new(g)) / em)
+        .collect()
 }
 
-/// How many glyphs a font has.
+/// How many glyphs a font has (supports both `maxp` and OFF 2026 `MAXP`).
 fn glyph_count(data: &[u8], index: u32) -> u32 {
     use skrifa::raw::TableProvider as _;
-    skrifa::FontRef::from_index(data, index).ok().and_then(|font| font.maxp().ok()).map_or(0, |maxp| u32::from(maxp.num_glyphs()))
+    skrifa::FontRef::from_index(data, index)
+        .ok()
+        .and_then(|font| font.selected_maxp().ok())
+        .map_or(0, |maxp| maxp.num_glyphs())
 }
 
 /// A font's PostScript name, for messages.
 pub(crate) fn font_name(data: &[u8], index: u32) -> String {
-    use skrifa::MetadataProvider as _;
-    skrifa::FontRef::from_index(data, index)
-        .ok()
-        .and_then(|font| font.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME).english_or_first())
-        .map_or_else(|| "?".to_string(), |name| name.to_string())
+    skrifa::Font::new(data.to_vec(), index)
+        .and_then(|font| {
+            font.names()
+                .get(skrifa::raw::types::NameId::POSTSCRIPT_NAME)
+                .and_then(|n| n.english_or_first())
+                .map(|loc| loc.name().chars().collect::<String>())
+        })
+        .unwrap_or_else(|| "?".to_string())
 }
 
 /// The character a glyph is copied as. Several characters often share a
@@ -2375,9 +2503,8 @@ pub(crate) fn font_name(data: &[u8], index: u32) -> String {
 /// lose to the rest, and the lowest code wins among equals. (Found by
 /// pdftotext on the exported coverage files docx-DREF-04 and 05.)
 fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
-    use skrifa::MetadataProvider as _;
     let mut out: HashMap<u32, (u32, char)> = HashMap::new();
-    let Ok(font) = skrifa::FontRef::from_index(data, index) else { return HashMap::new() };
+    let Some(font) = skrifa::Font::new(data.to_vec(), index) else { return HashMap::new() };
     let penalty = |code: u32| -> u32 {
         match code {
             // The control characters (U+0000, U+0009, U+000D ...): a CFF font (Yu Gothic, Hiragino) maps them to the space's glyph as well, and the smallest code won, so a space was copied as U+0000 (GitHub issue #363).
@@ -2385,7 +2512,7 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => 3,
             // BMP and Supplementary Private Use Areas (Planes 15–16): in Bunsen/IPAmj OTC Face 0,
             // MJ backward-compatibility PUP codepoints (U+101000..=U+104295) share glyphs with
-            // standard kanji and cmap format 14 IVS sequences; penalizing PUA lets standard Unicode
+            // standard kanji and cmap format 14/15 IVS sequences; penalizing PUA lets standard Unicode
             // and IVS win in PDF /ToUnicode while PUP-only GJ/combining glyphs still keep theirs.
             0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD => 3,
             // Kangxi radicals and the radicals supplement (⼤ for 大, ⻄ for 西:
@@ -2396,7 +2523,8 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             _ => 0,
         }
     };
-    for (code, glyph) in font.charmap().mappings() {
+    let charmap = font.charmap();
+    for (code, glyph) in charmap.unicodes() {
         let Some(c) = char::from_u32(code) else { continue };
         let candidate = (penalty(code), c);
         out.entry(glyph.to_u32())
@@ -2407,8 +2535,8 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
             })
             .or_insert(candidate);
     }
-    use skrifa::raw::{TableProvider as _, tables::gsub::{SingleSubst, SubstitutionSubtables}};
-    if let Ok(gsub) = font.gsub()
+    use skrifa::raw::{TableProvider as _, tables::gsub::{LigatureSubst, SingleSubst, SubstitutionSubtables}};
+    if let Ok(gsub) = font.tables().gsub()
         && let Ok(lookups) = gsub.lookup_list()
     {
         for lookup in lookups.lookups().iter().flatten() {
@@ -2435,52 +2563,102 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
                                 }
                             }
                         }
+                        SingleSubst::Format3(f3) => {
+                            let delta = f3.delta_glyph_id().to_i32();
+                            if let Ok(cov) = f3.coverage() {
+                                for src in cov.iter() {
+                                    let dst = (src.to_u32() as i32).wrapping_add(delta) as u32 & 0x00FF_FFFF;
+                                    if let Some(&cand) = out.get(&src.to_u32()) {
+                                        out.entry(dst).or_insert(cand);
+                                    }
+                                }
+                            }
+                        }
+                        SingleSubst::Format4(f4) => {
+                            if let Ok(cov) = f4.coverage() {
+                                for (src, dst) in cov.iter().zip(f4.substitute_glyph_ids()) {
+                                    if let Some(&cand) = out.get(&src.to_u32()) {
+                                        out.entry(dst.get().to_u32()).or_insert(cand);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
     let mut out: HashMap<u32, String> = out.into_iter().map(|(g, (_, c))| (g, c.to_string())).collect();
-    // A glyph only a variation sequence reaches (an IVS of the cmap's format 14: 葛 + U+E0100) is copied as the base and its selector, so that
+    // A glyph only a variation sequence reaches (an IVS of the cmap's format 14/15 or DMAP: 葛 + U+E0100) is copied as the base and its selector, so that
     // the text copied from the PDF is the pair, not the plain kanji or nothing (GitHub issue #158). A glyph that a plain character also reaches
     // keeps that character unless it is one of the odd ones (compatibility ideographs, private use).
-    {
-        use skrifa::charmap::MapVariant;
-        for (base, selector, variant) in font.charmap().variant_mappings() {
-            let MapVariant::Variant(glyph) = variant else { continue };
-            let (Some(base), Some(selector)) = (char::from_u32(base), char::from_u32(selector)) else { continue };
-            let odd = out.get(&glyph.to_u32()).is_none_or(|t| t.chars().next().is_none_or(|c| penalty(c as u32) > 0));
-            if odd {
-                out.insert(glyph.to_u32(), format!("{base}{selector}"));
-            }
+    for (base, selector, glyph) in charmap.unicode_variants() {
+        if charmap.map_unicode(base) == Some(glyph) {
+            continue;
+        }
+        let (Some(base), Some(selector)) = (char::from_u32(base), char::from_u32(selector)) else { continue };
+        let odd = out.get(&glyph.to_u32()).is_none_or(|t| t.chars().next().is_none_or(|c| penalty(c as u32) > 0));
+        if odd {
+            out.insert(glyph.to_u32(), format!("{base}{selector}"));
         }
     }
     // A glyph the font's GSUB makes of several (a ligature, or か + U+309A as か゚: no character of the font's cmap is that glyph) is copied as
     // the characters of the glyphs it replaces, in order (GitHub issue #163: the PDF's text for か゚ and the like was empty).
-    if let Ok(gsub) = font.gsub()
+    if let Ok(gsub) = font.tables().gsub()
         && let Ok(lookups) = gsub.lookup_list()
     {
         for lookup in lookups.lookups().iter().flatten() {
             if let Ok(SubstitutionSubtables::Ligature(subs)) = lookup.subtables() {
                 for sub in subs.iter().flatten() {
-                    let Ok(cov) = sub.coverage() else { continue };
-                    for (first, set) in cov.iter().zip(sub.ligature_sets().iter()) {
-                        let Ok(set) = set else { continue };
-                        for lig in set.ligatures().iter().flatten() {
-                            let target = lig.ligature_glyph().to_u32();
-                            if out.contains_key(&target) {
-                                continue;
-                            }
-                            let mut text = String::new();
-                            let known = std::iter::once(first.to_u32()).chain(lig.component_glyph_ids().iter().map(|g| g.get().to_u32())).all(|g| match out.get(&g) {
-                                Some(c) => {
-                                    text.push_str(c);
-                                    true
+                    match sub {
+                        LigatureSubst::Format1(f1) => {
+                            let Ok(cov) = f1.coverage() else { continue };
+                            for (first, set) in cov.iter().zip(f1.ligature_sets().iter()) {
+                                let Ok(set) = set else { continue };
+                                for lig in set.ligatures().iter().flatten() {
+                                    let target = lig.ligature_glyph().to_u32();
+                                    if out.contains_key(&target) {
+                                        continue;
+                                    }
+                                    let mut text = String::new();
+                                    let known = std::iter::once(first.to_u32())
+                                        .chain(lig.component_glyph_ids().iter().map(|g| g.get().to_u32()))
+                                        .all(|g| match out.get(&g) {
+                                            Some(c) => {
+                                                text.push_str(c);
+                                                true
+                                            }
+                                            None => false,
+                                        });
+                                    if known {
+                                        out.insert(target, text);
+                                    }
                                 }
-                                None => false,
-                            });
-                            if known {
-                                out.insert(target, text);
+                            }
+                        }
+                        LigatureSubst::Format2(f2) => {
+                            let Ok(cov) = f2.coverage() else { continue };
+                            for (first, set) in cov.iter().zip(f2.ligature_sets().iter()) {
+                                let Ok(set) = set else { continue };
+                                for lig in set.ligatures().iter().flatten() {
+                                    let target = lig.ligature_glyph().to_u32();
+                                    if out.contains_key(&target) {
+                                        continue;
+                                    }
+                                    let mut text = String::new();
+                                    let known = std::iter::once(first.to_u32())
+                                        .chain(lig.component_glyph_ids().iter().map(|g| g.get().to_u32()))
+                                        .all(|g| match out.get(&g) {
+                                            Some(c) => {
+                                                text.push_str(c);
+                                                true
+                                            }
+                                            None => false,
+                                        });
+                                    if known {
+                                        out.insert(target, text);
+                                    }
+                                }
                             }
                         }
                     }
@@ -2785,7 +2963,7 @@ mod turn_tests {
             surface.draw_glyphs(
                 krilla::geom::Point::from_xy(20.0, 40.0 + idx as f32 * 30.0),
                 &[g],
-                pf.font.clone(),
+                pf.font.clone().expect("krilla font"),
                 "H",
                 24.0,
                 false,
@@ -3115,7 +3293,7 @@ mod turn_tests {
         for &(pf, gid, x, y) in draws {
             let text = pf.characters.get(&gid).map(String::as_str).unwrap_or("");
             let g = KrillaGlyph::new(krilla::text::GlyphId::new(gid), pf.advances[gid as usize], 0.0, 0.0, 0.0, 0..text.len(), None);
-            surface.draw_glyphs(krilla::geom::Point::from_xy(x, y), &[g], pf.font.clone(), text, 16.0, false);
+            surface.draw_glyphs(krilla::geom::Point::from_xy(x, y), &[g], pf.font.clone().expect("krilla font"), text, 16.0, false);
         }
         surface.finish();
         page.finish();

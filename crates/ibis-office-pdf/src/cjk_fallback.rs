@@ -83,15 +83,29 @@ pub fn vertical_face(data: &[u8], index: u32) -> Option<Vec<u8>> {
 
 /// The font with a `cmap` of its own: a format 12 subtable with the characters of the font's Unicode `cmap`s, the vertical glyphs in place of the horizontal ones
 /// when `vertical`, and a format 14 subtable with the sequences of a kanji and a variation selector the Adobe-*-UCS2 maps have (#362,
-/// `ibis_pdf::ucs2_base::variant_sequences`), each to the glyph the font has for it (its own format 14, as `ttf_parser::Face::glyph_variation_index` reads it),
+/// `ibis_pdf::ucs2_base::variant_sequences`), each to the glyph the font has for it (its own format 14/15 / DMAP, as `skrifa::Font::charmap` reads it),
 /// made vertical too: hayro-interpret 0.10 draws such a CID with the format 14's glyph. The second value says whether any glyph was replaced by a vertical one.
 fn build_face(data: &[u8], index: u32, vertical: bool) -> Option<(Vec<u8>, bool)> {
-    use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
-    use ttf_parser::{GlyphId, Tag};
-    let face = ttf_parser::Face::parse(data, index).ok()?;
-    let gsub = face.tables().gsub;
+    use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
+    use skrifa::raw::{FontRef, TableProvider as _};
+    use skrifa::{GlyphId, Tag};
+    let font_ref = FontRef::from_index(data, index).ok()?;
+    let font = skrifa::Font::new(data.to_vec(), index)?;
+    let gsub = font_ref.gsub().ok();
     let lookups_of = |tag: &[u8; 4]| {
-        let mut v: Vec<u16> = gsub.map(|g| g.features.into_iter().filter(|f| f.tag == Tag::from_bytes(tag)).flat_map(|f| f.lookup_indices.into_iter()).collect()).unwrap_or_default();
+        let target = Tag::new(tag);
+        let mut v: Vec<u16> = gsub
+            .as_ref()
+            .and_then(|g| g.feature_list().ok())
+            .map(|fl| {
+                fl.feature_records()
+                    .iter()
+                    .filter(|rec| rec.feature_tag() == target)
+                    .filter_map(|rec| rec.feature(fl.offset_data()).ok())
+                    .flat_map(|feat| feat.lookup_list_indices().iter().map(|i| i.get()))
+                    .collect()
+            })
+            .unwrap_or_default();
         v.sort_unstable();
         v.dedup();
         v
@@ -100,30 +114,55 @@ fn build_face(data: &[u8], index: u32, vertical: bool) -> Option<(Vec<u8>, bool)
     if vertical && lookups.is_empty() {
         lookups = lookups_of(b"vrt2");
     }
+    let lookup_list = gsub.as_ref().and_then(|g| g.lookup_list().ok());
     let substitute = |mut glyph: GlyphId| {
+        let Some(ref list) = lookup_list else {
+            return glyph;
+        };
         for &i in &lookups {
-            let Some(lookup) = gsub.and_then(|g| g.lookups.get(i)) else { continue };
-            for subtable in lookup.subtables.into_iter::<SubstitutionSubtable>() {
-                let SubstitutionSubtable::Single(single) = subtable else { continue };
-                let Some(at) = single.coverage().get(glyph) else { continue };
-                glyph = match single {
-                    SingleSubstitution::Format1 { delta, .. } => GlyphId((i32::from(glyph.0) + i32::from(delta)) as u16),
-                    SingleSubstitution::Format2 { substitutes, .. } => substitutes.get(at).unwrap_or(glyph),
-                };
-                break;
+            let Ok(lookup) = list.lookups().get(usize::from(i)) else { continue };
+            let Ok(SubstitutionSubtables::Single(subtables)) = lookup.subtables() else { continue };
+            for subtable in subtables.iter().flatten() {
+                match subtable {
+                    SingleSubst::Format1(s) => {
+                        if s.coverage().ok().and_then(|c| c.get(glyph)).is_some() {
+                            let next = (glyph.to_u32() as i32).wrapping_add(i32::from(s.delta_glyph_id())) as u16;
+                            glyph = GlyphId::new(u32::from(next));
+                            break;
+                        }
+                    }
+                    SingleSubst::Format2(s) => {
+                        if let Some(at) = s.coverage().ok().and_then(|c| c.get(glyph)) {
+                            if let Some(sub) = s.substitute_glyph_ids().get(at as usize) {
+                                glyph = GlyphId::from(sub.get());
+                            }
+                            break;
+                        }
+                    }
+                    SingleSubst::Format3(s) => {
+                        if s.coverage().ok().and_then(|c| c.get(glyph)).is_some() {
+                            let next = (glyph.to_u32() as i32).wrapping_add(s.delta_glyph_id().to_i32()) as u32 & 0x00FF_FFFF;
+                            glyph = GlyphId::new(next);
+                            break;
+                        }
+                    }
+                    SingleSubst::Format4(s) => {
+                        if let Some(at) = s.coverage().ok().and_then(|c| c.get(glyph)) {
+                            if let Some(sub) = s.substitute_glyph_ids().get(at as usize) {
+                                glyph = GlyphId::from(sub.get());
+                            }
+                            break;
+                        }
+                    }
+                }
             }
         }
         glyph
     };
+    let charmap = font.charmap();
     let mut map = std::collections::BTreeMap::new();
-    for subtable in face.tables().cmap?.subtables {
-        if subtable.is_unicode() {
-            subtable.codepoints(|cp| {
-                if let Some(g) = subtable.glyph_index(cp) {
-                    map.entry(cp).or_insert(g);
-                }
-            });
-        }
+    for (cp, g) in charmap.unicodes() {
+        map.entry(cp).or_insert(g);
     }
     let mut vertical_changed = false;
     for g in map.values_mut() {
@@ -131,11 +170,14 @@ fn build_face(data: &[u8], index: u32, vertical: bool) -> Option<(Vec<u8>, bool)
         vertical_changed |= v != *g;
         *g = v;
     }
-    // The variants the font has (a format 14's non-default UVS: a glyph of their own), made vertical: by selector, then by kanji.
-    let mut variants: std::collections::BTreeMap<u32, Vec<(u32, u16)>> = std::collections::BTreeMap::new();
+    // The variants the font has (a format 14/15's non-default UVS: a glyph of their own), made vertical: by selector, then by kanji.
+    let mut variants: std::collections::BTreeMap<u32, Vec<(u32, u32)>> = std::collections::BTreeMap::new();
     for &(base, selector) in ibis_pdf::ucs2_base::variant_sequences() {
-        if let Some(g) = face.glyph_variation_index(base, selector) {
-            variants.entry(selector as u32).or_default().push((base as u32, substitute(g).0));
+        if let Some(g) = charmap.map_unicode_variant(base, selector) {
+            // Only emit non-default entries when the variant glyph differs from the base glyph (or keep explicit UVS mapping).
+            if Some(g) != charmap.map_unicode(base) {
+                variants.entry(selector as u32).or_default().push((base as u32, substitute(g).to_u32()));
+            }
         }
     }
     if !vertical_changed && variants.is_empty() {
@@ -144,14 +186,19 @@ fn build_face(data: &[u8], index: u32, vertical: bool) -> Option<(Vec<u8>, bool)
     // cmap with one format 12 subtable (Windows, Unicode full repertoire): runs of characters whose glyphs follow on.
     let mut groups: Vec<(u32, u32, u32)> = Vec::new();
     for (&cp, &g) in &map {
+        let gid = g.to_u32();
         match groups.last_mut() {
-            Some((start, end, gid)) if *end + 1 == cp && *gid + (cp - *start) == u32::from(g.0) => *end = cp,
-            _ => groups.push((cp, cp, u32::from(g.0))),
+            Some((start, end, base_gid)) if *end + 1 == cp && *base_gid + (cp - *start) == gid => *end = cp,
+            _ => groups.push((cp, cp, gid)),
         }
     }
+    let needs_format15 = variants
+        .values()
+        .flat_map(|m| m.iter())
+        .any(|(_, gid)| *gid > u32::from(u16::MAX));
     // limit-ok: one group per run of the font's own cmap (at most the 0x110000 code points), and the font is one of the PC's or the app's (`candidates`), not data of the PDF
     let mut cmap = Vec::with_capacity(36 + groups.len() * 12);
-    // Two encoding records (OpenType cmap: platform 0 encoding 5 is format 14's, sorted before 3/10): format 14 after the format 12.
+    // Two encoding records (OpenType cmap: platform 0 encoding 5 is format 14/15's, sorted before 3/10): UVS subtable after the format 12.
     let format12_len = 16 + groups.len() as u32 * 12;
     cmap.extend_from_slice(&[0, 0, 0, 2]);
     cmap.extend_from_slice(&[0, 0, 0, 5]);
@@ -168,8 +215,7 @@ fn build_face(data: &[u8], index: u32, vertical: bool) -> Option<(Vec<u8>, bool)
             cmap.extend_from_slice(&v.to_be_bytes());
         }
     }
-    // Format 14 (OpenType cmap, "Format 14: Unicode Variation Sequences"): a VariationSelector record per selector, its non-default UVS table only
-    // (uint24 unicode value, uint16 glyph ID; no default UVS: a kanji without a variant glyph goes to its own glyph by the format 12).
+    // Format 14 (16-bit GID) or Format 15 (24-bit GID, ISO/IEC 14496-22:2026) UVS subtable.
     let header = 10 + 11 * variants.len() as u32;
     let mut records = Vec::new();
     let mut tables = Vec::new();
@@ -180,27 +226,34 @@ fn build_face(data: &[u8], index: u32, vertical: bool) -> Option<(Vec<u8>, bool)
         tables.extend_from_slice(&(mappings.len() as u32).to_be_bytes());
         for (base, glyph) in mappings {
             tables.extend_from_slice(&base.to_be_bytes()[1..]);
-            tables.extend_from_slice(&glyph.to_be_bytes());
+            if needs_format15 {
+                tables.extend_from_slice(&glyph.to_be_bytes()[1..]);
+            } else {
+                tables.extend_from_slice(&(*glyph as u16).to_be_bytes());
+            }
         }
     }
-    cmap.extend_from_slice(&14u16.to_be_bytes());
+    let uvs_format: u16 = if needs_format15 { 15 } else { 14 };
+    cmap.extend_from_slice(&uvs_format.to_be_bytes());
     cmap.extend_from_slice(&(header + tables.len() as u32).to_be_bytes());
     cmap.extend_from_slice(&(variants.len() as u32).to_be_bytes());
     cmap.extend_from_slice(&records);
     cmap.extend_from_slice(&tables);
-    // The face's tables as they are, the cmap replaced, in a font of its own (a .ttc's face is taken out of the collection).
-    let raw = ttf_parser::RawFace::parse(data, index).ok()?;
-    let header_at = if data.starts_with(b"ttcf") {
-        let at = 12 + 4 * index as usize;
-        u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize
-    } else {
-        0
-    };
-    let version: [u8; 4] = data.get(header_at..header_at + 4)?.try_into().ok()?;
+    // The face's tables as they are, the cmap replaced (and DMAP omitted since it is already folded into cmap), in a font of its own.
+    let version = font_ref.table_directory.sfnt_version().to_be_bytes();
     let mut tables: Vec<([u8; 4], &[u8])> = Vec::new();
-    for record in raw.table_records {
-        let tag = record.tag.to_bytes();
-        let body = if &tag == b"cmap" { &cmap[..] } else { data.get(record.offset as usize..(record.offset as usize).checked_add(record.length as usize)?)? };
+    for record in font_ref.table_directory.table_records() {
+        let tag = record.tag().to_be_bytes();
+        if &tag == b"DMAP" {
+            continue;
+        }
+        let offset = record.offset() as usize;
+        let length = record.length() as usize;
+        let body = if &tag == b"cmap" {
+            &cmap[..]
+        } else {
+            data.get(offset..offset.checked_add(length)?)?
+        };
         tables.push((tag, body));
     }
     tables.sort_by(|a, b| a.0.cmp(&b.0));

@@ -54,8 +54,8 @@ log = "0.4"
 serde = { version = "1", features = ["derive"] }
 # ICC profiles for CMYK colours (pure Rust; BSD-3-Clause OR Apache-2.0; also in the tree through `image`).
 moxcms = "0.8"
-# The glyphs of a font embedded in a pasted PDF (pdf_picture.rs). Already in the tree (MIT OR Apache-2.0).
-ttf-parser = "0.25"
+# Font inspection (variant_input.rs, ISO/IEC 14496-22:2026 DMAP + cmap 15 support via skrifa 0.50).
+skrifa = "0.50"
 
 # The random bytes of a password-protected save (the OS generator on every OS, Web Crypto on WASM).
 getrandom = "0.3"

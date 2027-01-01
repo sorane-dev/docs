@@ -29,9 +29,9 @@ fn marks_covered() {
     // Apple Symbols' own file, where this machine has it: it has every mark.
     let path = std::path::Path::new("/System/Library/Fonts/Apple Symbols.ttf");
     if let Ok(data) = std::fs::read(path) {
-        let face = ttf_parser::Face::parse(&data, 0).expect("Apple Symbols is a font");
+        let face = skrifa::Font::new(data, 0).expect("Apple Symbols is a font");
         for c in MARKS {
-            assert!(face.glyph_index(c).is_some(), "Apple Symbols has {c:?} (U+{:04X})", c as u32);
+            assert!(face.charmap().map_unicode(c).is_some(), "Apple Symbols has {c:?} (U+{:04X})", c as u32);
         }
     }
 }

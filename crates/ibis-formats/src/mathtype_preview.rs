@@ -11,8 +11,8 @@ use std::sync::OnceLock;
 
 use ibis_doc_model::drawing::Rgb;
 use ibis_doc_model::math::{FracKind, Math};
+use skrifa::{DrawMemory, Font, PathSink, ScalerFont};
 use tiny_skia::{Color as SkiaColor, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
-use ttf_parser::{Face, OutlineBuilder};
 
 use crate::Error;
 
@@ -89,9 +89,9 @@ fn load_os_math_font() -> Option<(Vec<u8>, u32)> {
         for dir in &dirs {
             let path = dir.join(name);
             let Ok(bytes) = std::fs::read(&path) else { continue };
-            let index = if Face::parse(&bytes, *preferred_index).is_ok() {
+            let index = if Font::new(bytes.clone(), *preferred_index).is_some() {
                 *preferred_index
-            } else if Face::parse(&bytes, 0).is_ok() {
+            } else if Font::new(bytes.clone(), 0).is_some() {
                 0
             } else {
                 continue;
@@ -152,23 +152,31 @@ impl Box2D {
     }
 }
 
-struct Layouter<'a> {
-    face: Option<Face<'a>>,
+struct Layouter {
+    font: Option<Font>,
+    scaler: Option<ScalerFont>,
     upem: f32,
 }
 
-impl<'a> Layouter<'a> {
-    fn new(face: Option<Face<'a>>) -> Self {
-        let upem = face.as_ref().map(|f| f64::from(f.units_per_em()) as f32).filter(|v| *v > 0.0).unwrap_or(1000.0);
-        Self { face, upem }
+impl Layouter {
+    fn new(font: Option<Font>) -> Self {
+        let upem = font
+            .as_ref()
+            .map(|f| f32::from(f.units_per_em()))
+            .filter(|v| *v > 0.0)
+            .unwrap_or(1000.0);
+        let scaler = font.clone().map(|f| ScalerFont::unhinted(f, None));
+        Self { font, scaler, upem }
     }
 
     fn char_advance(&self, c: char, size: f32) -> f32 {
-        if let Some(face) = &self.face
-            && let Some(gid) = face.glyph_index(c)
-            && let Some(adv) = face.glyph_hor_advance(gid)
+        if let Some(font) = &self.font
+            && let Some(gid) = font.charmap().map_unicode(c)
         {
-            return (adv as f32 / self.upem) * size;
+            let adv = font.glyph_metrics().h_advance(gid);
+            if adv > 0.0 {
+                return (adv / self.upem) * size;
+            }
         }
         // Fallback monospace advance if glyph is absent from the loaded face.
         match c {
@@ -180,9 +188,10 @@ impl<'a> Layouter<'a> {
 
     fn measure(&self, text: &str, size: f32) -> (f32, f32, f32) {
         let w: f32 = text.chars().map(|c| self.char_advance(c, size)).sum();
-        let (asc, desc) = if let Some(face) = &self.face {
-            let a = (face.ascender() as f32 / self.upem).clamp(0.65, 1.05);
-            let d = (-face.descender() as f32 / self.upem).clamp(0.18, 0.45);
+        let (asc, desc) = if let Some(font) = &self.font {
+            let line = font.metrics().hhea_line.unwrap_or_default();
+            let a = (line.ascender.to_f32() / self.upem).clamp(0.65, 1.05);
+            let d = (-line.descender.to_f32() / self.upem).clamp(0.18, 0.45);
             (a * size, d * size)
         } else {
             (0.80 * size, 0.25 * size)
@@ -521,7 +530,7 @@ impl SkiaOutline {
     }
 }
 
-impl OutlineBuilder for SkiaOutline {
+impl PathSink for SkiaOutline {
     fn move_to(&mut self, x: f32, y: f32) {
         let (px, py) = self.pt(x, y);
         self.pb.move_to(px, py);
@@ -569,8 +578,8 @@ fn draw_fallback_glyph(pixmap: &mut Pixmap, x: f32, y: f32, size_px: f32, paint:
 pub fn render_math_preview(math: &Math, font_size_pt: f32, color: Option<Rgb>) -> Result<RenderedPreview, Error> {
     let font_size = font_size_pt.clamp(6.0, 72.0);
     let base_color = color.unwrap_or(Rgb(0x000000));
-    let face = resolved_font().and_then(|(bytes, idx)| Face::parse(bytes, idx).ok());
-    let layouter = Layouter::new(face);
+    let font = resolved_font().and_then(|(bytes, idx)| Font::new(bytes, idx));
+    let layouter = Layouter::new(font);
     let boxed = layouter.typeset(math, font_size, false, base_color, 0);
 
     let content_w_pt = boxed.w.max(font_size * 0.5);
@@ -602,8 +611,8 @@ pub fn render_math_preview(math: &Math, font_size_pt: f32, color: Option<Rgb>) -
                 for c in text.chars() {
                     let adv = layouter.char_advance(c, *size) * scale;
                     if !c.is_whitespace() {
-                        let drawn = if let Some(face) = &layouter.face
-                            && let Some(gid) = face.glyph_index(c)
+                        let drawn = if let (Some(font), Some(scaler)) = (&layouter.font, &layouter.scaler)
+                            && let Some(gid) = font.charmap().map_unicode(c)
                         {
                             let mut builder = SkiaOutline {
                                 pb: PathBuilder::new(),
@@ -612,7 +621,9 @@ pub fn render_math_preview(math: &Math, font_size_pt: f32, color: Option<Rgb>) -
                                 ty: cy,
                                 skew: if *italic { 0.18 } else { 0.0 },
                             };
-                            if face.outline_glyph(gid, &mut builder).is_some()
+                            if scaler
+                                .outline(gid)
+                                .is_some_and(|o| o.draw(DrawMemory::Scratch, &mut builder).is_ok())
                                 && let Some(path) = builder.pb.finish()
                             {
                                 pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);

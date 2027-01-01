@@ -11,8 +11,6 @@
 
 pub mod chart_view;
 pub mod map_view;
-#[cfg(target_os = "macos")]
-mod mac_face_weight;
 pub mod composite_fonts;
 pub mod fallback_widths;
 pub mod font_metrics;

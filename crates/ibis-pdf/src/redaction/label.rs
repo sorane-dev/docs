@@ -17,8 +17,6 @@ use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule};
 use krilla::text::{Font as KrillaFont, GlyphId as KrillaGlyphId, KrillaGlyph};
-use skrifa::MetadataProvider as _;
-use skrifa::raw::TableProvider as _;
 
 use crate::container::PdfContainer;
 use crate::cos::{CosDict, CosObj, CosString, ObjectId, StreamData};
@@ -262,43 +260,37 @@ fn build_krilla_label_form_xobject(
     let rect_w = rect.width().max(1.0);
     let rect_h = rect.height().max(1.0);
 
-    let font_ref = skrifa::FontRef::from_index(&label_font.data, label_font.face_index)
-        .map_err(|e| Error::new(format!("label font parse failed: {e}")))?;
-    let upem = f64::from(
-        font_ref
-            .head()
-            .map_err(|e| Error::new(format!("label font missing head table: {e}")))?
-            .units_per_em(),
+    let font = skrifa::Font::new(
+        skrifa::font::Blob::Shared(label_font.data.clone()),
+        label_font.face_index,
     )
-    .max(1.0);
-    let (ascent_em, descent_em) = match font_ref.hhea() {
-        Ok(hhea) => {
-            let asc = (f64::from(hhea.ascender().to_i16()) / upem).max(0.5);
-            let desc = (f64::from(-hhea.descender().to_i16()) / upem).max(0.1);
+    .ok_or_else(|| Error::new("label font parse failed"))?;
+    let font_metrics = font.metrics();
+    let upem = f64::from(font_metrics.units_per_em).max(1.0);
+    let (ascent_em, descent_em) = match font_metrics.hhea_line {
+        Some(hhea) => {
+            let asc = (f64::from(hhea.ascender.to_f32()) / upem).max(0.5);
+            let desc = (f64::from(-hhea.descender.to_f32()) / upem).max(0.1);
             (asc, desc)
         }
-        Err(_) => (0.85, 0.2),
+        None => (0.85, 0.2),
     };
     let line_height_em = (ascent_em + descent_em).max(1.0);
 
-    let charmap = font_ref.charmap();
-    let hmtx = font_ref.hmtx().ok();
+    let charmap = font.charmap();
+    let glyph_metrics = font.glyph_metrics();
 
     // limit-ok: bounded by caller-supplied reason label text in memory
     let mut glyphs: Vec<KrillaGlyph> = Vec::with_capacity(text.chars().count());
     let mut total_width_em = 0.0f64;
     for (byte_idx, ch) in text.char_indices() {
-        let gid = charmap.map(ch).ok_or_else(|| {
+        let gid = charmap.map_unicode(ch).ok_or_else(|| {
             Error::new(format!(
                 "label font lacks glyph for U+{:04X}",
                 u32::from(ch)
             ))
         })?;
-        let adv_units = hmtx
-            .as_ref()
-            .and_then(|m| m.advance(gid))
-            .map(f64::from)
-            .unwrap_or(upem);
+        let adv_units = f64::from(glyph_metrics.h_advance(gid));
         let adv_em = (adv_units / upem).max(0.0);
         total_width_em += adv_em;
         glyphs.push(KrillaGlyph::new(

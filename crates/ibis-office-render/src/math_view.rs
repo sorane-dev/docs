@@ -899,8 +899,8 @@ pub fn glyph_face(family: &str, count: u16, window: &Window) -> Option<gpui_kit:
     let system = window.text_system();
     let id = system.resolve_font(&gpui_kit::font(family.to_string()));
     let (data, index) = system.font_data(id)?;
-    let face = ttf_parser::Face::parse(&data, index).ok()?;
-    (face.number_of_glyphs() == count).then_some(id)
+    let font = skrifa::Font::new(skrifa::font::Blob::Shared(data), index)?;
+    (font.num_glyphs() == u32::from(count)).then_some(id)
 }
 
 /// A measure that uses a text system with `font`.
