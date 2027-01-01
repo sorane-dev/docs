@@ -1,0 +1,34 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "sorane-docs",
+      "version": "0.1.0",
+      "description": "Opt-in Gemini Live assistant with DLP blocker, ZDR consent gate, and write confirmation."
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "docs-ai-gemini-live",
+      "type": "machine-learning-model",
+      "name": "Gemini Live opt-in document assistant",
+      "evidence": {
+        "occurrences": [
+          { "location": "www/sorane-gemini-live.ts" },
+          { "location": "worker/google-vault.ts" }
+        ]
+      },
+      "properties": [
+        { "name": "sorane:ai:surface", "value": "live-assistant" },
+        { "name": "sorane:ai:execution-mode", "value": "hybrid-opt-in" },
+        { "name": "sorane:ai:zdr-enforced", "value": "true" },
+        { "name": "sorane:ai:data-classification-ceiling", "value": "INTERNAL" },
+        { "name": "sorane:ai:human-approval-required", "value": "true" },
+        { "name": "sorane:ai:disclosure-required", "value": "true" }
+      ]
+    }
+  ]
+}

@@ -23,9 +23,27 @@ export interface CrossDeviceVcSession {
 export interface CrossDeviceEnvelope {
   v?: number;
   alg: string;
-  epk: EcPublicJwk;
+  epk?: EcPublicJwk;
+  salt?: string;
+  kemCt?: string;
   iv: string;
   ct: string;
+}
+
+export interface CrossDevicePqcKemProvider {
+  alg: string;
+  encapsulate: (recipientPublicKey: Uint8Array) => Promise<{ cipherText: Uint8Array; sharedSecret: Uint8Array }> | { cipherText: Uint8Array; sharedSecret: Uint8Array };
+  decapsulate: (cipherText: Uint8Array, recipientPrivateKey: Uint8Array) => Promise<Uint8Array> | Uint8Array;
+}
+
+let registeredCrossDevicePqcKem: CrossDevicePqcKemProvider | null = null;
+
+/**
+ * Registers an algorithm-agile hybrid PQC KEM provider (e.g. `X-Wing+A256GCM` backed
+ * by Rust-WASM or `@noble/post-quantum`) for cross-device VC transport envelopes.
+ */
+export function registerCrossDevicePqcKemProvider(provider: CrossDevicePqcKemProvider | null): void {
+  registeredCrossDevicePqcKem = provider;
 }
 
 export interface CrossDeviceRelayInfo {
@@ -242,16 +260,50 @@ export async function createCrossDeviceVcSession(): Promise<CrossDeviceVcSession
 
 const CROSS_DEVICE_HKDF_INFO_V2 = new TextEncoder().encode("sorane.vc.cross_device.hkdf.v2");
 
+function crossDeviceAadV3(alg: string, epk: EcPublicJwk | undefined, kemCt: string | undefined): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(JSON.stringify({ v: 3, alg, epk: epk ?? null, kemCt: kemCt ?? null })) as Uint8Array<ArrayBuffer>;
+}
+
 async function deriveCrossDeviceAesKey(
   cryptoObj: Crypto,
-  sharedBits: ArrayBuffer,
+  sharedBits: ArrayBuffer | Uint8Array,
   version: number | undefined,
-  usage: "encrypt" | "decrypt"
+  usage: "encrypt" | "decrypt",
+  salt?: Uint8Array<ArrayBuffer>,
+  alg = "ECDH-ES+A256GCM"
 ): Promise<CryptoKey> {
+  const ikm: BufferSource =
+    sharedBits instanceof Uint8Array
+      ? (new Uint8Array(sharedBits) as Uint8Array<ArrayBuffer>)
+      : sharedBits;
+  if (version !== undefined && version >= 3) {
+    if (!salt || salt.length < 32) {
+      throw new Error("Cross-device v3 envelope requires a random salt >= 32 bytes.");
+    }
+    const hkdfKey = await cryptoObj.subtle.importKey(
+      "raw",
+      ikm,
+      "HKDF",
+      false,
+      ["deriveKey"]
+    );
+    return cryptoObj.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-384",
+        salt,
+        info: new TextEncoder().encode(`sorane.vc.cross_device.hkdf.v3\0${alg}`),
+      },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      [usage]
+    );
+  }
   if (version !== undefined && version >= 2) {
     const hkdfKey = await cryptoObj.subtle.importKey(
       "raw",
-      sharedBits,
+      ikm,
       "HKDF",
       false,
       ["deriveKey"]
@@ -271,11 +323,71 @@ async function deriveCrossDeviceAesKey(
   }
   return cryptoObj.subtle.importKey(
     "raw",
-    sharedBits,
+    ikm,
     { name: "AES-GCM" },
     false,
     [usage]
   );
+}
+
+export async function encryptCrossDeviceHybridPayload(
+  recipientPublicKey: Uint8Array,
+  plaintext: string | Uint8Array,
+  alg = "X-Wing+A256GCM"
+): Promise<CrossDeviceEnvelope> {
+  if (!registeredCrossDevicePqcKem || registeredCrossDevicePqcKem.alg !== alg) {
+    throw new Error(`No hybrid PQC KEM provider registered for ${alg}.`);
+  }
+  const cryptoObj = getCrypto();
+  const { cipherText, sharedSecret } = await registeredCrossDevicePqcKem.encapsulate(recipientPublicKey);
+  const salt = new Uint8Array(32);
+  cryptoObj.getRandomValues(salt);
+  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedSecret, 3, "encrypt", salt, alg);
+  const iv = new Uint8Array(12);
+  cryptoObj.getRandomValues(iv);
+  const kemCt = bytesToBase64Url(cipherText);
+  const aad = crossDeviceAadV3(alg, undefined, kemCt);
+  const ptBytes =
+    typeof plaintext === "string" ? new TextEncoder().encode(plaintext) : plaintext;
+  const ctBuf = await cryptoObj.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: aad },
+    aesKey,
+    ptBytes as BufferSource
+  );
+  return {
+    v: 3,
+    alg,
+    salt: bytesToBase64Url(salt),
+    kemCt,
+    iv: bytesToBase64Url(iv),
+    ct: bytesToBase64Url(new Uint8Array(ctBuf)),
+  };
+}
+
+export async function decryptCrossDeviceHybridPayload(
+  recipientPrivateKey: Uint8Array,
+  envelope: CrossDeviceEnvelope
+): Promise<string> {
+  if (!envelope || envelope.v !== 3 || !envelope.salt || !envelope.kemCt) {
+    throw new Error("Invalid hybrid PQC cross-device VC envelope.");
+  }
+  if (!registeredCrossDevicePqcKem || registeredCrossDevicePqcKem.alg !== envelope.alg) {
+    throw new Error(`No hybrid PQC KEM provider registered for ${envelope.alg}.`);
+  }
+  const cryptoObj = getCrypto();
+  const salt = base64UrlToBytes(envelope.salt);
+  const sharedSecret = await registeredCrossDevicePqcKem.decapsulate(
+    base64UrlToBytes(envelope.kemCt),
+    recipientPrivateKey
+  );
+  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedSecret, 3, "decrypt", salt, envelope.alg);
+  const aad = crossDeviceAadV3(envelope.alg, undefined, envelope.kemCt);
+  const ptBuf = await cryptoObj.subtle.decrypt(
+    { name: "AES-GCM", iv: base64UrlToBytes(envelope.iv), additionalData: aad },
+    aesKey,
+    base64UrlToBytes(envelope.ct)
+  );
+  return new TextDecoder().decode(ptBuf);
 }
 
 export async function encryptCrossDevicePayload(
@@ -289,6 +401,7 @@ export async function encryptCrossDevicePayload(
     ["deriveBits"]
   );
   const epkJwk = await cryptoObj.subtle.exportKey("jwk", ephemeral.publicKey);
+  const epk: EcPublicJwk = { kty: "EC", crv: "P-256", x: epkJwk.x, y: epkJwk.y };
   const recipientKey = await cryptoObj.subtle.importKey(
     "jwk",
     { kty: "EC", crv: "P-256", x: recipientPublicJwk.x, y: recipientPublicJwk.y },
@@ -301,20 +414,25 @@ export async function encryptCrossDevicePayload(
     ephemeral.privateKey,
     256
   );
-  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedBits, 2, "encrypt");
+  const salt = new Uint8Array(32);
+  cryptoObj.getRandomValues(salt);
+  const alg = "ECDH-ES+A256GCM";
+  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedBits, 3, "encrypt", salt, alg);
   const iv = new Uint8Array(12);
   cryptoObj.getRandomValues(iv);
+  const aad = crossDeviceAadV3(alg, epk, undefined);
   const ptBytes =
     typeof plaintext === "string" ? new TextEncoder().encode(plaintext) : plaintext;
   const ctBuf = await cryptoObj.subtle.encrypt(
-    { name: "AES-GCM", iv },
+    { name: "AES-GCM", iv, additionalData: aad },
     aesKey,
     ptBytes as BufferSource
   );
   return {
-    v: 2,
-    alg: "ECDH-ES+A256GCM",
-    epk: { kty: "EC", crv: "P-256", x: epkJwk.x, y: epkJwk.y },
+    v: 3,
+    alg,
+    epk,
+    salt: bytesToBase64Url(salt),
     iv: bytesToBase64Url(iv),
     ct: bytesToBase64Url(new Uint8Array(ctBuf)),
   };
@@ -340,9 +458,18 @@ export async function decryptCrossDevicePayload(
     recipientPrivateKey,
     256
   );
-  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedBits, envelope.v, "decrypt");
+  const salt = envelope.salt ? base64UrlToBytes(envelope.salt) : undefined;
+  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedBits, envelope.v, "decrypt", salt, envelope.alg);
+  const params: AesGcmParams =
+    envelope.v !== undefined && envelope.v >= 3
+      ? {
+          name: "AES-GCM",
+          iv: base64UrlToBytes(envelope.iv),
+          additionalData: crossDeviceAadV3(envelope.alg, envelope.epk, undefined),
+        }
+      : { name: "AES-GCM", iv: base64UrlToBytes(envelope.iv) };
   const ptBuf = await cryptoObj.subtle.decrypt(
-    { name: "AES-GCM", iv: base64UrlToBytes(envelope.iv) },
+    params,
     aesKey,
     base64UrlToBytes(envelope.ct)
   );
@@ -405,56 +532,134 @@ export async function openCrossDeviceVcModal({
   card.style.cssText =
     "background:#fff;color:#0f172a;border-radius:10px;padding:18px;width:min(480px,92vw);max-height:92vh;overflow:auto;box-shadow:0 16px 40px rgba(15,23,42,.28);display:flex;flex-direction:column;gap:10px;";
 
-  card.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong style="font-size:14px;">📱 スマホ / Wallet から VC を取り込む</strong>
-      <button type="button" data-close style="border:0;background:transparent;font-size:16px;cursor:pointer;">✕</button>
-    </div>
-    <div style="font-size:12px;color:#475569;">
-      1) QR コードをスマホで読み取る、2) W3C Digital Credentials API、3) 暗号化封筒の手動貼り付けに対応しています。
-    </div>
-    <div data-qr-box style="display:flex;justify-content:center;padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;min-height:140px;align-items:center;color:#64748b;font-size:12px;">
-      QR コードを生成中…
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button type="button" data-dcapi style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
-        W3C Digital Credentials API で取得
-      </button>
-      <button type="button" data-copy-uri style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
-        セッション URI をコピー
-      </button>
-    </div>
-    <input type="text" readonly value="${qrUri.replace(/"/g, "&quot;")}" style="width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;color:#334155;" />
-    <label style="font-size:12px;font-weight:600;">暗号化封筒 JSON（ECDH-ES+A256GCM）または .sd-jwt を貼り付け:</label>
-    <textarea data-payload rows="4" placeholder='{"v":1,"alg":"ECDH-ES+A256GCM",...} または eyJ...~.sd-jwt' style="width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;"></textarea>
-    <div data-status style="font-size:12px;color:#0f766e;min-height:18px;"></div>
-    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#334155;">
-      <input type="checkbox" data-bind-alias />
-      取り込み後に暗号化配送の DID エイリアス確認モーダルを開く
-    </label>
-    <div style="display:flex;justify-content:flex-end;gap:8px;">
-      <button type="button" data-close style="padding:6px 12px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;">閉じる</button>
-      <button type="button" data-import style="padding:6px 12px;border-radius:6px;border:0;background:#1a5fd6;color:#fff;cursor:pointer;">復号して Vault に取込</button>
-    </div>
-  `;
+  const headerRow = document.createElement("div");
+  headerRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;";
+  const heading = document.createElement("strong");
+  heading.style.fontSize = "14px";
+  heading.textContent = "📱 スマホ / Wallet から VC を取り込む";
+  const closeIconBtn = document.createElement("button");
+  closeIconBtn.type = "button";
+  closeIconBtn.dataset.close = "";
+  closeIconBtn.style.cssText = "border:0;background:transparent;font-size:16px;cursor:pointer;";
+  closeIconBtn.textContent = "✕";
+  headerRow.append(heading, closeIconBtn);
+
+  const intro = document.createElement("div");
+  intro.style.cssText = "font-size:12px;color:#475569;";
+  intro.textContent =
+    "1) QR コードをスマホで読み取る、2) W3C Digital Credentials API、3) 暗号化封筒の手動貼り付けに対応しています。";
+
+  const qrBoxEl = document.createElement("div");
+  qrBoxEl.dataset.qrBox = "";
+  qrBoxEl.style.cssText =
+    "display:flex;justify-content:center;padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;min-height:140px;align-items:center;color:#64748b;font-size:12px;";
+  qrBoxEl.textContent = "QR コードを生成中…";
+
+  const actionRow = document.createElement("div");
+  actionRow.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
+  const dcapiBtn = document.createElement("button");
+  dcapiBtn.type = "button";
+  dcapiBtn.dataset.dcapi = "";
+  dcapiBtn.style.cssText = "padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;";
+  dcapiBtn.textContent = "W3C Digital Credentials API で取得";
+  const copyUriBtn = document.createElement("button");
+  copyUriBtn.type = "button";
+  copyUriBtn.dataset.copyUri = "";
+  copyUriBtn.style.cssText = "padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;";
+  copyUriBtn.textContent = "セッション URI をコピー";
+  actionRow.append(dcapiBtn, copyUriBtn);
+
+  const uriInput = document.createElement("input");
+  uriInput.type = "text";
+  uriInput.readOnly = true;
+  uriInput.value = qrUri;
+  uriInput.style.cssText =
+    "width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;color:#334155;";
+
+  const payloadLabel = document.createElement("label");
+  payloadLabel.style.cssText = "font-size:12px;font-weight:600;";
+  payloadLabel.textContent = "暗号化封筒 JSON（ECDH-ES+A256GCM）または .sd-jwt を貼り付け:";
+
+  const payloadEl = document.createElement("textarea");
+  payloadEl.dataset.payload = "";
+  payloadEl.rows = 4;
+  payloadEl.placeholder = '{"v":1,"alg":"ECDH-ES+A256GCM",...} または eyJ...~.sd-jwt';
+  payloadEl.style.cssText =
+    "width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;";
+
+  const statusEl = document.createElement("div");
+  statusEl.dataset.status = "";
+  statusEl.style.cssText = "font-size:12px;color:#0f766e;min-height:18px;";
+
+  const bindAliasLabel = document.createElement("label");
+  bindAliasLabel.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;color:#334155;";
+  const bindAliasEl = document.createElement("input");
+  bindAliasEl.type = "checkbox";
+  bindAliasEl.dataset.bindAlias = "";
+  const bindAliasText = document.createElement("span");
+  bindAliasText.textContent = "取り込み後に暗号化配送の DID エイリアス確認モーダルを開く";
+  bindAliasLabel.append(bindAliasEl, bindAliasText);
+
+  const footerRow = document.createElement("div");
+  footerRow.style.cssText = "display:flex;justify-content:flex-end;gap:8px;";
+  const closeFooterBtn = document.createElement("button");
+  closeFooterBtn.type = "button";
+  closeFooterBtn.dataset.close = "";
+  closeFooterBtn.style.cssText = "padding:6px 12px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;";
+  closeFooterBtn.textContent = "閉じる";
+  const importBtn = document.createElement("button");
+  importBtn.type = "button";
+  importBtn.dataset.import = "";
+  importBtn.style.cssText = "padding:6px 12px;border-radius:6px;border:0;background:#1a5fd6;color:#fff;cursor:pointer;";
+  importBtn.textContent = "復号して Vault に取込";
+  footerRow.append(closeFooterBtn, importBtn);
+
+  card.append(
+    headerRow,
+    intro,
+    qrBoxEl,
+    actionRow,
+    uriInput,
+    payloadLabel,
+    payloadEl,
+    statusEl,
+    bindAliasLabel,
+    footerRow,
+  );
 
   overlay.appendChild(card);
   document.body.appendChild(overlay);
 
-  const qrBoxEl = card.querySelector<HTMLDivElement>("[data-qr-box]")!;
-  const statusEl = card.querySelector<HTMLDivElement>("[data-status]")!;
-  const payloadEl = card.querySelector<HTMLTextAreaElement>("[data-payload]")!;
-  const bindAliasEl = card.querySelector<HTMLInputElement>("[data-bind-alias]");
-
   import("./sorane-qr.js")
-    .then(({ renderQrSvg }) => {
-      const svg = renderQrSvg(qrUri, 2);
-      qrBoxEl.innerHTML = svg;
-      const svgEl = qrBoxEl.querySelector("svg");
-      if (svgEl) {
-        svgEl.style.width = "180px";
-        svgEl.style.height = "180px";
+    .then(({ encodeQrMatrix }) => {
+      const quietZone = 2;
+      const { size, modules } = encodeQrMatrix(qrUri);
+      const total = size + quietZone * 2;
+      const svgNs = "http://www.w3.org/2000/svg";
+      const svgEl = document.createElementNS(svgNs, "svg");
+      svgEl.setAttribute("viewBox", `0 0 ${total} ${total}`);
+      svgEl.setAttribute("shape-rendering", "crispEdges");
+      svgEl.setAttribute("role", "img");
+      svgEl.setAttribute("aria-label", "QR Code");
+      svgEl.style.width = "180px";
+      svgEl.style.height = "180px";
+      const bgRect = document.createElementNS(svgNs, "rect");
+      bgRect.setAttribute("width", String(total));
+      bgRect.setAttribute("height", String(total));
+      bgRect.setAttribute("fill", "#fff");
+      const rects: string[] = [];
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (modules[r * size + c]) {
+            rects.push(`M${c + quietZone},${r + quietZone}h1v1h-1z`);
+          }
+        }
       }
+      const pathEl = document.createElementNS(svgNs, "path");
+      pathEl.setAttribute("d", rects.join(""));
+      pathEl.setAttribute("fill", "#000");
+      svgEl.append(bgRect, pathEl);
+      qrBoxEl.replaceChildren(svgEl);
     })
     .catch(() => {
       qrBoxEl.textContent = "QR コード描画モジュールを読み込めませんでした。下のセッション URI をご使用ください。";

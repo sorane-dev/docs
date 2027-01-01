@@ -4,6 +4,8 @@
 //! Sans-I/O e-Gov Law API v2 client for searching historical statutes and
 //! fetching versioned XML bodies over [`sorane_http::SyncHttpTransport`] or WASM fetch.
 
+#![forbid(unsafe_code)]
+
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::Value;

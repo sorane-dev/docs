@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local, read-only inspection of public PKI documents.
 
+#![forbid(unsafe_code)]
+
 pub mod age_crypto;
 mod asn1;
 mod attestation;

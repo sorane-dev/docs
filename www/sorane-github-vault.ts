@@ -293,14 +293,36 @@ if (!params.has('host')) {
     // Primary section: Create a new private repository (default: soraneDocs)
     const createBox = document.createElement('form');
     createBox.style.cssText = 'background:#f5f8ff;border:1px solid #d5e2fa;border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px';
-    createBox.innerHTML = `
-      <div style="font-size:13px;font-weight:700;color:#17233d">新しい Private リポジトリを作成（おすすめ）</div>
-      <div style="font-size:12px;color:#475569">メモや文書を安全に保存するため、非公開（Private）リポジトリを OKF 形式の <code>index.md</code> と <code>help/</code> ガイド付きで作成します。</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <input name="name" value="soraneDocs" required placeholder="リポジトリ名" style="flex:1;min-width:180px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font:inherit" />
-        <button type="submit" style="padding:8px 14px;border:0;border-radius:8px;background:#1e50b5;color:#fff;font-weight:700;cursor:pointer;white-space:nowrap">Private 作成して接続</button>
-      </div>
-    `;
+    const createHeading = document.createElement('div');
+    createHeading.style.cssText = 'font-size:13px;font-weight:700;color:#17233d';
+    createHeading.textContent = '新しい Private リポジトリを作成（おすすめ）';
+    const createDesc = document.createElement('div');
+    createDesc.style.cssText = 'font-size:12px;color:#475569';
+    const indexCode = document.createElement('code');
+    indexCode.textContent = 'index.md';
+    const helpCode = document.createElement('code');
+    helpCode.textContent = 'help/';
+    createDesc.append(
+      'メモや文書を安全に保存するため、非公開（Private）リポジトリを OKF 形式の ',
+      indexCode,
+      ' と ',
+      helpCode,
+      ' ガイド付きで作成します。',
+    );
+    const createRow = document.createElement('div');
+    createRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+    const createNameEl = document.createElement('input');
+    createNameEl.name = 'name';
+    createNameEl.value = 'soraneDocs';
+    createNameEl.required = true;
+    createNameEl.placeholder = 'リポジトリ名';
+    createNameEl.style.cssText = 'flex:1;min-width:180px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font:inherit';
+    const createSubmit = document.createElement('button');
+    createSubmit.type = 'submit';
+    createSubmit.style.cssText = 'padding:8px 14px;border:0;border-radius:8px;background:#1e50b5;color:#fff;font-weight:700;cursor:pointer;white-space:nowrap';
+    createSubmit.textContent = 'Private 作成して接続';
+    createRow.append(createNameEl, createSubmit);
+    createBox.append(createHeading, createDesc, createRow);
     dialog.append(createBox);
 
     const existingHeading = document.createElement('div');
@@ -320,12 +342,24 @@ if (!params.has('host')) {
 
     const manualForm = document.createElement('form');
     manualForm.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;border-top:1px solid #e2e8f0;padding-top:10px';
-    manualForm.innerHTML = `
-      <input name="repo" placeholder="owner/repo を直接指定" required style="grid-column:1/-1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit" />
-      <input name="branch" placeholder="ブランチ (省略時は既定)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit" />
-      <input name="rootPath" placeholder="サブフォルダ (任意: docs)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit" />
-      <button type="submit" style="grid-column:1/-1;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#0f172a;font-weight:700;cursor:pointer">指定したリポジトリを設定</button>
-    `;
+    const manualRepoEl = document.createElement('input');
+    manualRepoEl.name = 'repo';
+    manualRepoEl.placeholder = 'owner/repo を直接指定';
+    manualRepoEl.required = true;
+    manualRepoEl.style.cssText = 'grid-column:1/-1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit';
+    const manualBranchEl = document.createElement('input');
+    manualBranchEl.name = 'branch';
+    manualBranchEl.placeholder = 'ブランチ (省略時は既定)';
+    manualBranchEl.style.cssText = 'padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit';
+    const manualRootEl = document.createElement('input');
+    manualRootEl.name = 'rootPath';
+    manualRootEl.placeholder = 'サブフォルダ (任意: docs)';
+    manualRootEl.style.cssText = 'padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit';
+    const manualSubmit = document.createElement('button');
+    manualSubmit.type = 'submit';
+    manualSubmit.style.cssText = 'grid-column:1/-1;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#0f172a;font-weight:700;cursor:pointer';
+    manualSubmit.textContent = '指定したリポジトリを設定';
+    manualForm.append(manualRepoEl, manualBranchEl, manualRootEl, manualSubmit);
     const manualRepoInput = manualForm.elements.namedItem('repo') as HTMLInputElement;
     const manualBranchInput = manualForm.elements.namedItem('branch') as HTMLInputElement;
     const manualRootPathInput = manualForm.elements.namedItem('rootPath') as HTMLInputElement;
@@ -414,7 +448,7 @@ if (!params.has('host')) {
     dialog.append(footer);
 
     function showStatus(msg: string, isError = false, linkUrl: string | null = null, linkLabel: string | null = null) {
-      status.innerHTML = '';
+      status.replaceChildren();
       status.style.color = isError ? '#b91c1c' : '#475569';
       status.append(document.createTextNode(msg));
       if (linkUrl) {
@@ -519,7 +553,7 @@ if (!params.has('host')) {
 
     let allRepos: GitHubRepoSummary[] = [];
     function renderRepos(filterText: string) {
-      repoList.innerHTML = '';
+      repoList.replaceChildren();
       const tokens = filterText.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const filtered = allRepos.filter((r) => {
         if (!tokens.length) return true;
@@ -577,7 +611,7 @@ if (!params.has('host')) {
       if (installed === false && href) {
         needsInstallRefresh = true;
         installBanner.style.display = 'flex';
-        installBanner.innerHTML = '';
+        installBanner.replaceChildren();
         const heading = document.createElement('div');
         heading.style.cssText = 'font-size:13px;font-weight:700;color:#92400e';
         heading.textContent = 'ステップ 1: GitHub App（soraneDocs）をインストール';
@@ -604,7 +638,7 @@ if (!params.has('host')) {
       if (installed === true && canCreateRepo === false && !hasSoraneDocsRepo) {
         needsInstallRefresh = true;
         installBanner.style.display = 'flex';
-        installBanner.innerHTML = '';
+        installBanner.replaceChildren();
         const heading = document.createElement('div');
         heading.style.cssText = 'font-size:13px;font-weight:700;color:#92400e';
         heading.textContent = repoSelection === 'selected'
@@ -634,7 +668,7 @@ if (!params.has('host')) {
       }
       needsInstallRefresh = false;
       installBanner.style.display = 'none';
-      installBanner.innerHTML = '';
+      installBanner.replaceChildren();
     }
 
     async function loadRepos() {

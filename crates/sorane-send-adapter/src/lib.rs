@@ -2,6 +2,8 @@
 //! Adapter bridging `soraneDocs` (`ibis-formats::key_handoff`) with `sorane-dev/send`
 //! (`send-client`, `send-crypto`, `send-types`) for PQC/agility-enabled eDelivery.
 
+#![forbid(unsafe_code)]
+
 use base64ct::{Base64UrlUnpadded, Encoding};
 use ibis_formats::compliance::{
     COMPLIANCE_RECEIPT_SCHEMA, ComplianceProofStage, ComplianceReceiptRecord,

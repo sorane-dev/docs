@@ -4,6 +4,8 @@
 //! Unified, bounded HTTP transport abstraction for soraneDocs across desktop
 //! (`ureq` + `rustls`) and WASM (`fetch`).
 
+#![forbid(unsafe_code)]
+
 #[derive(Debug, Clone)]
 pub struct HttpRequest<'a> {
     pub method: &'a str,
