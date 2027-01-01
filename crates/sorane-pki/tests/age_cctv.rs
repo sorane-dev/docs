@@ -115,8 +115,21 @@ fn c2sp_cctv_age_vectors_baseline() {
     );
 
     assert!(panics.is_empty(), "CCTV age panics: {panics:?}");
+    // 16/24 pass against `sorane-trust-artifacts`: 5 vectors use unsupported hybrid draft stanzas,
+    // and 3 vectors (`stream_257_chunks*`, `stream_258_chunks`) exceed `MAX_AGE_INPUT_BYTES` (16 MiB).
+    let unexpected_failures: Vec<&String> = success_failures
+        .iter()
+        .filter(|line| {
+            !line.ends_with("\tage input exceeds size limit")
+                && !line.ends_with("\tno matching recipient stanza for supplied identity")
+        })
+        .collect();
     assert!(
-        success_passed >= 19,
+        unexpected_failures.is_empty(),
+        "unexpected CCTV age failure reasons: {unexpected_failures:?}"
+    );
+    assert!(
+        success_passed >= 16,
         "CCTV age success regression: {success_passed}/{success_total}"
     );
     assert!(

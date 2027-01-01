@@ -32,6 +32,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Check Android JNI contract parity
+        run: python3 scripts/check-android-jni.py
+
       - name: Check out pinned Sorane security scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
