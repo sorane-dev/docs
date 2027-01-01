@@ -2643,21 +2643,11 @@ fn downloaded_fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
 /// it is mapped would fault the reader (SIGBUS): セットアップ writes `<name>.part` and renames it over the font, which leaves the mapped (old) file as it was; nothing else
 /// writes into a font file.
 ///
-/// On macOS, CoreGraphics' `CGFont::from_data_provider` reads only face 0 of a collection (`.ttc`/`.otc`), so collections are split into standalone sfnt faces and their temporary
-/// mapping is dropped at once. On Linux and Windows, `CosmicTextSystem` (`fontdb`) and `DirectWrite` natively enumerate every face in a `ttcf` collection, so `.ttc`/`.otc` files
-/// are mapped zero-copy just like single-face fonts.
+/// On all desktop platforms (Linux, Windows, macOS), `UnifiedTextSystem` (`read-fonts 0.47` / `skrifa 0.50`) natively enumerates every face in a `ttcf` collection
+/// (including ISO/IEC 14496-22:2026 TTC 1.1 / 2.1), so `.ttc`/`.otc` files are mapped zero-copy just like single-face fonts.
 #[cfg(not(target_family = "wasm"))]
 pub fn fonts_of_file(path: &std::path::Path) -> Vec<std::borrow::Cow<'static, [u8]>> {
-    #[cfg(target_os = "macos")]
-    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ttc") || e.eq_ignore_ascii_case("otc")) {
-        let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
-        // SAFETY: as in `mapped_font_file`.
-        let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else { return Vec::new() };
-        return split_collection(&map).into_iter().map(std::borrow::Cow::Owned).collect();
-    }
     match mapped_font_file(path) {
-        #[cfg(target_os = "macos")]
-        Some(mapped) if mapped.get(..4) == Some(b"ttcf") => split_collection(mapped).into_iter().map(std::borrow::Cow::Owned).collect(),
         Some(mapped) => vec![std::borrow::Cow::Borrowed(mapped)],
         None => Vec::new(),
     }
@@ -2737,18 +2727,7 @@ fn add_extra_font_dirs(cx: &App, names: &mut HashSet<String>) {
                 && let Ok(data) = std::fs::read(&path)
             {
                 crate::math_font::offer_font(&data);
-                #[cfg(target_os = "macos")]
-                if matches!(ext.as_deref(), Some("ttc" | "otc")) || data.get(..4) == Some(b"ttcf") {
-                    // CoreGraphics reads only face 0 of a collection: each face is split on macOS (Cambria Math is
-                    // the second of Cambria's; Bunsen GJ Face is the second of a Bunsen OTC).
-                    fonts.extend(split_collection(&data).into_iter().map(std::borrow::Cow::Owned));
-                } else {
-                    fonts.push(std::borrow::Cow::Owned(data));
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    fonts.push(std::borrow::Cow::Owned(data));
-                }
+                fonts.push(std::borrow::Cow::Owned(data));
             }
         }
     }
@@ -2759,48 +2738,6 @@ fn add_extra_font_dirs(cx: &App, names: &mut HashSet<String>) {
         Ok(()) => names.extend(cx.text_system().all_font_names()),
         Err(err) => log::warn!("IBIS_EXTRA_FONT_DIRS: fonts could not be loaded: {err}"),
     }
-}
-
-/// The fonts of a TrueType/OpenType collection (`.ttc`/`.otc`) as one font file each (their tables copied).
-#[cfg(any(target_os = "macos", test))]
-fn split_collection(data: &[u8]) -> Vec<Vec<u8>> {
-    let be32 = |at: usize| data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let be16 = |at: usize| data.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
-    if data.get(..4) != Some(b"ttcf") {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for i in 0..be32(8).unwrap_or(0) {
-        let Some(font) = be32(12 + 4 * i) else { break };
-        let Some(count) = be16(font + 4) else { break };
-        let mut head = data.get(font..font + 12).map(<[u8]>::to_vec).unwrap_or_default();
-        let mut tables: Vec<u8> = Vec::new();
-        let mut records: Vec<u8> = Vec::new();
-        let base = 12 + 16 * count;
-        let mut ok = head.len() == 12;
-        for t in 0..count {
-            let at = font + 12 + 16 * t;
-            let (Some(offset), Some(length), Some(tag)) = (be32(at + 8), be32(at + 12), data.get(at..at + 8)) else {
-                ok = false;
-                break;
-            };
-            let Some(body) = data.get(offset..offset + length) else {
-                ok = false;
-                break;
-            };
-            records.extend_from_slice(tag);
-            records.extend_from_slice(&((base + tables.len()) as u32).to_be_bytes());
-            records.extend_from_slice(&(length as u32).to_be_bytes());
-            tables.extend_from_slice(body);
-            tables.resize(tables.len().div_ceil(4) * 4, 0);
-        }
-        if ok {
-            head.extend(records);
-            head.extend(tables);
-            out.push(head);
-        }
-    }
-    out
 }
 
 #[cfg(target_family = "wasm")]
@@ -2816,7 +2753,7 @@ pub(crate) struct OpenTypeFaceInfo {
     pub(crate) id1_names: Vec<String>,
     /// Full font names (Name ID 4).
     pub(crate) id4_names: Vec<String>,
-    /// `OS/2` `usWeightClass` (100..=1000, default 400); of an installed face on macOS, the weight macOS's text system gives it (`system_faces`).
+    /// `OS/2` `usWeightClass` (100..=1000, default 400).
     pub weight: u16,
     /// `OS/2` `fsSelection` italic or oblique flag.
     pub italic: bool,
@@ -3217,55 +3154,47 @@ fn variable_family_weight(fvar: &[u8]) -> Option<u16> {
     None
 }
 
-fn parse_opentype_faces<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Vec<OpenTypeFaceInfo> {
-    parse_opentype_faces_named(reader).into_iter().map(|(face, _)| face).collect()
-}
-
-/// The PostScript name (Name ID 6) of a `name` table: the first record of it that decodes (Windows Unicode, Unicode, or Mac Roman ASCII).
-fn parse_postscript_name(name: &[u8]) -> Option<String> {
-    if name.len() < 6 {
-        return None;
-    }
-    let count = u16::from_be_bytes([name[2], name[3]]) as usize;
-    let storage = u16::from_be_bytes([name[4], name[5]]) as usize;
-    (0..count.min(512)).find_map(|i| {
-        let r = name.get(6 + i * 12..6 + i * 12 + 12)?;
-        let (platform, encoding, name_id) = (u16::from_be_bytes([r[0], r[1]]), u16::from_be_bytes([r[2], r[3]]), u16::from_be_bytes([r[6], r[7]]));
-        if name_id != 6 {
-            return None;
-        }
-        let len = u16::from_be_bytes([r[8], r[9]]) as usize;
-        let off = storage.saturating_add(u16::from_be_bytes([r[10], r[11]]) as usize);
-        let raw = name.get(off..off.saturating_add(len)).filter(|raw| !raw.is_empty())?;
-        let s = if platform == 0 || (platform == 3 && matches!(encoding, 1 | 10)) {
-            let u16s: Vec<u16> = raw.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect();
-            String::from_utf16(&u16s).ok()?
-        } else if platform == 1 && raw.is_ascii() {
-            std::str::from_utf8(raw).ok()?.to_string()
-        } else {
-            return None;
-        };
-        let s = s.trim_matches('\0').trim();
-        (!s.is_empty()).then(|| s.to_string())
-    })
-}
-
-/// [`parse_opentype_faces`] with each face's PostScript name (`parse_postscript_name`), which macOS's text system knows a face by (`mac_face_weight`).
 // limit-ok: every size read from the font file is capped here: the faces of a collection 256, the tables 128, the name table 256 KiB, OS/2 64 bytes, fvar 16 KiB
-fn parse_opentype_faces_named<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Vec<(OpenTypeFaceInfo, Option<String>)> {
+fn parse_opentype_faces<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Vec<OpenTypeFaceInfo> {
     use std::io::SeekFrom;
     let mut hdr = [0u8; 12];
     if reader.seek(SeekFrom::Start(0)).is_err() || reader.read_exact(&mut hdr).is_err() {
         return Vec::new();
     }
     let offsets: Vec<u64> = if &hdr[0..4] == b"ttcf" {
-        let count = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
-        let count = count.min(256);
+        let major = u16::from_be_bytes([hdr[4], hdr[5]]);
+        let minor = u16::from_be_bytes([hdr[6], hdr[7]]);
+        let raw_count = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+        let count = raw_count.min(256);
         let mut buf = vec![0u8; count * 4];
         if reader.read_exact(&mut buf).is_err() {
             return Vec::new();
         }
-        buf.chunks_exact(4).map(|b| u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))).collect()
+        let mut offsets: Vec<u64> = buf
+            .chunks_exact(4)
+            .map(|b| u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])))
+            .collect();
+        // ISO/IEC 14496-22:2026 TTC 1.1 / 2.1 extended table directory list follows the legacy offsets
+        // (and 12-byte DSIG header for v2.1). Non-zero entries override the legacy directory offset.
+        if matches!(major, 1 | 2) && minor >= 1 {
+            let dsig_bytes = if major == 2 { 12u64 } else { 0u64 };
+            if let Some(ext_pos) = (raw_count as u64)
+                .checked_mul(4)
+                .and_then(|n| 12u64.checked_add(n))
+                .and_then(|n| n.checked_add(dsig_bytes))
+            {
+                let mut ext_buf = vec![0u8; count * 4];
+                if reader.seek(SeekFrom::Start(ext_pos)).is_ok() && reader.read_exact(&mut ext_buf).is_ok() {
+                    for (slot, b) in offsets.iter_mut().zip(ext_buf.chunks_exact(4)) {
+                        let ext_off = u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+                        if ext_off != 0 {
+                            *slot = ext_off;
+                        }
+                    }
+                }
+            }
+        }
+        offsets
     } else if matches!(&hdr[0..4], b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1") {
         vec![0]
     } else {
@@ -3330,8 +3259,7 @@ fn parse_opentype_faces_named<R: std::io::Read + std::io::Seek>(reader: &mut R) 
             let mut fvar = vec![0u8; len];
             (reader.seek(SeekFrom::Start(off)).is_ok() && reader.read_exact(&mut fvar).is_ok()).then(|| variable_family_weight(&fvar)).flatten()
         });
-        let postscript_name = parse_postscript_name(&name_buf);
-        out.push((OpenTypeFaceInfo { id16_names, id1_names, id4_names, weight, italic, family_weight, width_class, family_by_language }, postscript_name));
+        out.push(OpenTypeFaceInfo { id16_names, id1_names, id4_names, weight, italic, family_weight, width_class, family_by_language });
     }
     out
 }
@@ -3339,32 +3267,6 @@ fn parse_opentype_faces_named<R: std::io::Read + std::io::Seek>(reader: &mut R) 
 pub(crate) fn parse_opentype_faces_from_slice(data: &[u8]) -> Vec<OpenTypeFaceInfo> {
     let mut cursor = std::io::Cursor::new(data);
     parse_opentype_faces(&mut cursor)
-}
-
-/// The faces of the installed font file `path` as the index keeps them. On macOS, a face's weight is the one macOS's text system gives it (`mac_face_weight`), the
-/// weight GPUI picks a family's face by, where its PostScript name is one CoreText lists for the file (a variable font's named instances are not the file's faces:
-/// its default keeps `usWeightClass`, and its family is asked for at `family_weight`). Hiragino Sans W3 is then 400, not its `usWeightClass` 300, which drew
-/// "Hiragino Sans W3" in W2 (CoreText's 300) (#400 item 4, D).
-#[cfg(not(target_family = "wasm"))]
-fn system_faces(path: &std::path::Path, faces: Vec<(OpenTypeFaceInfo, Option<String>)>) -> Vec<OpenTypeFaceInfo> {
-    #[cfg(target_os = "macos")]
-    {
-        let weights = crate::mac_face_weight::face_weights(path);
-        faces
-            .into_iter()
-            .map(|(mut face, postscript_name)| {
-                if let Some(&(_, weight)) = postscript_name.and_then(|n| weights.iter().find(|(m, _)| *m == n)) {
-                    face.weight = weight;
-                }
-                face
-            })
-            .collect()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        faces.into_iter().map(|(face, _)| face).collect()
-    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -3412,9 +3314,9 @@ fn font_index_cache_path() -> Option<std::path::PathBuf> {
 }
 
 /// The cache's lines: `F <size> <changed> <faces> <path>`, then a line for each face: the names of Name ID 16, 1 and 4 (each kind joined by \x1f), the weight, italic, the
-/// family weight and the width class, tab separated. Version 3: the weight of a face on macOS is CoreText's (`system_faces`, #400).
+/// family weight and the width class, tab separated. Version 4: unified `OS/2` `usWeightClass` across all OSes (including macOS `UnifiedTextSystem`) and TTC 1.1/2.1 support.
 #[cfg_attr(target_family = "wasm", allow(dead_code))] // Only the desktop build uses it.
-const CACHE_HEADER: &str = "ibis-font-index 3";
+const CACHE_HEADER: &str = "ibis-font-index 4";
 
 #[cfg_attr(target_family = "wasm", allow(dead_code))] // Only the desktop build uses it.
 type CachedFiles = HashMap<std::path::PathBuf, (u64, u64, Vec<OpenTypeFaceInfo>)>;
@@ -3524,7 +3426,7 @@ fn scan_font_dirs_into(dirs: &[std::path::PathBuf], index: &mut OpenTypeIndex) {
                         chunk
                             .iter()
                             .map(|&i| match std::fs::File::open(&files[i].path) {
-                                Ok(mut file) => system_faces(&files[i].path, parse_opentype_faces_named(&mut file)),
+                                Ok(mut file) => parse_opentype_faces(&mut file),
                                 Err(_) => Vec::new(),
                             })
                             .collect::<Vec<_>>()
@@ -3932,21 +3834,14 @@ pub fn text_system_replaced() {
 }
 
 /// Fonts downloaded while the app runs (セットアップ, the user's question of 2026-11-12: they were usable only after a restart): given to
-/// the text system now, and the font names, the font list and the documents' font matching take them at once. Collections are split
-/// on macOS (where CoreGraphics reads face 0 only) and passed intact on Linux/Windows/WASM. In the browser `files` are what the page read from IndexedDB.
+/// the text system now, and the font names, the font list and the documents' font matching take them at once. Collections are passed
+/// intact on all platforms (`UnifiedTextSystem` reads every face of TTC 1.0/1.1/2.0/2.1 natively). In the browser `files` are what the page read from IndexedDB.
 pub fn add_fonts_now(cx: &App, files: Vec<Vec<u8>>) -> bool {
     let parsed_collections: Vec<Vec<OpenTypeFaceInfo>> = files
         .iter()
         .map(|data| parse_opentype_faces_from_slice(data))
         .filter(|faces| !faces.is_empty())
         .collect();
-    #[cfg(target_os = "macos")]
-    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = files
-        .into_iter()
-        .flat_map(|data| if data.get(..4) == Some(b"ttcf") { split_collection(&data) } else { vec![data] })
-        .map(std::borrow::Cow::Owned)
-        .collect();
-    #[cfg(not(target_os = "macos"))]
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = files
         .into_iter()
         .map(std::borrow::Cow::Owned)
@@ -10803,12 +10698,6 @@ mod font_resolution_tests {
         // Intentionally place EX before GJ inside the OTC to verify priority sorting puts GJ first.
         let otc = make_test_otc(&[mj, ex, gj]);
 
-        let split = split_collection(&otc);
-        assert_eq!(split.len(), 3);
-        assert_eq!(parse_opentype_faces_from_slice(&split[0]).len(), 1);
-        assert_eq!(parse_opentype_faces_from_slice(&split[1]).len(), 1);
-        assert_eq!(parse_opentype_faces_from_slice(&split[2]).len(), 1);
-
         let faces = parse_opentype_faces_from_slice(&otc);
         assert_eq!(faces.len(), 3);
         let mut index = OpenTypeIndex::default();
@@ -10837,6 +10726,49 @@ mod font_resolution_tests {
             drawn.fallbacks.as_ref().map(|f| f.fallback_list().to_vec()),
             Some(vec!["Jichitai Mincho GJ Face".to_string(), "Jichitai Mincho EX Face".to_string()])
         );
+    }
+
+    #[test]
+    fn parse_opentype_faces_supports_ttc21_extended_directories() {
+        let base_face = make_test_ttf(&[(1, "OFF2026 Base"), (16, "OFF2026 Base")], 400, false);
+        let ext_face = make_test_ttf(&[(1, "OFF2026 Extended"), (16, "OFF2026 Extended")], 700, true);
+        // Build a TTC 2.1 header: 12B hdr + 2*4B legacy offsets + 12B DSIG + 2*4B extended offsets = 40B.
+        let header_len = 12 + 2 * 4 + 12 + 2 * 4;
+        let base_off = header_len as u32;
+        let ext_off = (header_len + base_face.len().div_ceil(4) * 4) as u32;
+        let mut ttc21 = Vec::new();
+        ttc21.extend_from_slice(b"ttcf");
+        ttc21.extend_from_slice(&2u16.to_be_bytes()); // major = 2
+        ttc21.extend_from_slice(&1u16.to_be_bytes()); // minor = 1 (TTC 2.1)
+        ttc21.extend_from_slice(&2u32.to_be_bytes()); // numFonts = 2
+        // Legacy offsets both point to base_off; extended offset overrides face 1 to ext_off.
+        ttc21.extend_from_slice(&base_off.to_be_bytes());
+        ttc21.extend_from_slice(&base_off.to_be_bytes());
+        // DSIG fields (empty)
+        ttc21.extend_from_slice(&[0u8; 12]);
+        // Extended table directory offsets (0 keeps legacy; non-zero overrides)
+        ttc21.extend_from_slice(&0u32.to_be_bytes());
+        ttc21.extend_from_slice(&ext_off.to_be_bytes());
+        for (face, base) in [(&base_face, base_off), (&ext_face, ext_off)] {
+            let mut patched = face.clone();
+            let num_tables = u16::from_be_bytes([patched[4], patched[5]]) as usize;
+            for t in 0..num_tables {
+                let off_pos = 12 + t * 16 + 8;
+                let old_off = u32::from_be_bytes(patched[off_pos..off_pos + 4].try_into().unwrap());
+                patched[off_pos..off_pos + 4].copy_from_slice(&(old_off + base).to_be_bytes());
+            }
+            ttc21.extend_from_slice(&patched);
+            ttc21.resize(ttc21.len().div_ceil(4) * 4, 0);
+        }
+
+        let faces = parse_opentype_faces_from_slice(&ttc21);
+        assert_eq!(faces.len(), 2);
+        assert!(faces[0].id16_names.iter().any(|n| n == "OFF2026 Base"));
+        assert_eq!(faces[0].weight, 400);
+        assert!(!faces[0].italic);
+        assert!(faces[1].id16_names.iter().any(|n| n == "OFF2026 Extended"));
+        assert_eq!(faces[1].weight, 700);
+        assert!(faces[1].italic);
     }
 
     #[test]
