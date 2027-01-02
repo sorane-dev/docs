@@ -7,7 +7,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-ibis-calc.workspace = true
 ibis-doc-model = { path = "../ibis-doc-model", default-features = false }
 ibis-vc.workspace = true
 p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+
+[dev-dependencies]
+ibis-calc.workspace = true

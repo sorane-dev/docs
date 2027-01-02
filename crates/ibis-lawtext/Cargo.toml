@@ -11,7 +11,6 @@ ibis-doc-model = { path = "../ibis-doc-model", default-features = false }
 ibis-formats = { path = "../ibis-formats", default-features = false }
 ibis-ooxml.workspace = true
 roxmltree = "0.21"
-serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
 

@@ -10461,7 +10461,6 @@ dependencies = [
  "ibis-formats",
  "ibis-ooxml",
  "roxmltree 0.21.1",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -18938,9 +18937,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "1.3.0"
+version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e55f6f36248501a34c6743190954432dc5e966b67cbc9bb50f250935956279f9"
+checksum = "eba8de29e8c10a6e050773c18b5e261babefcc19ff3d3fcf76bd4148f673986c"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -18991,7 +18990,6 @@ dependencies = [
  "ibis-ooxml",
  "ibis-pdf",
  "ml-dsa",
- "ml-kem",
  "p256 0.14.0",
  "p384 0.14.0",
  "pgp",
@@ -19001,12 +18999,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sha3 0.12.0",
  "slh-dsa",
  "sorane-format-kit",
  "sorane-trust",
  "sorane-trust-artifacts",
- "subtle",
  "tempfile",
  "x509-cert 0.2.5",
  "x509-ocsp 0.2.1",
@@ -19036,7 +19032,6 @@ dependencies = [
  "send-client",
  "send-crypto",
  "send-types",
- "serde",
  "serde_json",
 ]
 
@@ -19071,6 +19066,7 @@ dependencies = [
  "hmac 0.12.1",
  "ml-kem",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "sha3 0.12.0",
  "sorane-trust",
@@ -19079,22 +19075,22 @@ dependencies = [
 
 [[package]]
 name = "sorane-typeset"
-version = "1.5.0"
+version = "1.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abe530d9139e3acc5fe525ae576ccb87d2b54f8ae019a36dd54962a7e1ebdf34"
+checksum = "7c9c855930504b5b123f4de3a4f8810b5a854a21df36eebe91a370f96e8aa1a5"
 dependencies = [
  "base64 0.23.1",
  "cssparser 0.38.0",
+ "harfrust 0.16.2",
  "html5ever 0.40.1",
  "icu_segmenter",
  "krilla",
  "krilla-svg",
  "markup5ever 0.40.0",
  "miniz_oxide 0.9.1",
- "rustybuzz",
  "serde",
  "serde_json",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "taffy 0.17.0",
  "tendril 0.5.1",
  "usvg 0.47.0",

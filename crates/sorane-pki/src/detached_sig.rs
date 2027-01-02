@@ -82,133 +82,13 @@ pub(crate) fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-/// RFC 4880 §6.1 CRC-24 checksum for OpenPGP ASCII Armor.
-pub fn crc24_openpgp(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0x00B7_04CE;
-    for &b in data {
-        crc ^= (b as u32) << 16;
-        for _ in 0..8 {
-            crc <<= 1;
-            if (crc & 0x0100_0000) != 0 {
-                crc ^= 0x0186_4CFB;
-            }
-        }
-    }
-    crc & 0x00FF_FFFF
-}
+pub use sorane_trust_artifacts::openpgp_armor::{
+    ArmorBlock, OpenPgpPacket, crc24_openpgp, decode_ascii_armor, encode_ascii_armor,
+    openpgp_cipher_algo_name, parse_openpgp_packets,
+};
 
 fn hex_upper(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
-}
-
-/// Decoded ASCII-armored OpenPGP block.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArmorBlock {
-    pub label: String,
-    pub body: Vec<u8>,
-}
-
-/// Encode binary OpenPGP packets as RFC 4880 ASCII Armor with CRC-24 checksum.
-pub fn encode_ascii_armor(label: &str, body: &[u8]) -> String {
-    let b64 = STANDARD.encode(body);
-    let mut out = format!("-----BEGIN {label}-----\n\n");
-    for chunk in b64.as_bytes().chunks(64) {
-        out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
-        out.push('\n');
-    }
-    let crc = crc24_openpgp(body);
-    let crc_bytes = [(crc >> 16) as u8, (crc >> 8) as u8, crc as u8];
-    out.push('=');
-    out.push_str(&STANDARD.encode(crc_bytes));
-    out.push('\n');
-    out.push_str(&format!("-----END {label}-----\n"));
-    out
-}
-
-/// Decode an ASCII-armored OpenPGP block (`-----BEGIN PGP ...-----`) and verify its CRC-24.
-pub fn decode_ascii_armor(input: &[u8]) -> Result<ArmorBlock, String> {
-    if input.len() > MAX_SIGNATURE_BYTES {
-        return Err("armored OpenPGP input exceeds size limit".to_string());
-    }
-    let text = std::str::from_utf8(input).map_err(|_| "armored OpenPGP input is not UTF-8")?;
-    let mut lines = text.lines();
-    let mut label = None;
-    for line in &mut lines {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("-----BEGIN ")
-            && let Some(inner) = rest.strip_suffix("-----")
-            && inner.starts_with("PGP ")
-        {
-            label = Some(inner.to_string());
-            break;
-        }
-    }
-    let label = label.ok_or_else(|| "missing BEGIN PGP armor header".to_string())?;
-    let end_marker = format!("-----END {label}-----");
-
-    // Skip armor header lines until the first empty line (or immediate base64 if no headers).
-    let mut b64 = String::new();
-    let mut expected_crc: Option<u32> = None;
-    let mut in_headers = true;
-    let mut found_end = false;
-
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed == end_marker {
-            found_end = true;
-            break;
-        }
-        if in_headers {
-            if trimmed.is_empty() {
-                in_headers = false;
-                continue;
-            }
-            if trimmed.contains(':') {
-                continue;
-            }
-            // No blank line after header; start reading body immediately.
-            in_headers = false;
-        }
-        if let Some(crc_b64) = trimmed.strip_prefix('=') {
-            if expected_crc.is_some() {
-                return Err("duplicate OpenPGP armor CRC-24 line".to_string());
-            }
-            if crc_b64.len() != 4 {
-                return Err("invalid OpenPGP armor CRC-24 length".to_string());
-            }
-            let bytes = STANDARD
-                .decode(crc_b64)
-                .map_err(|e| format!("invalid armor CRC-24 base64: {e}"))?;
-            if bytes.len() != 3 {
-                return Err("invalid OpenPGP armor CRC-24 byte length".to_string());
-            }
-            expected_crc = Some(
-                ((bytes[0] as u32) << 16)
-                    | ((bytes[1] as u32) << 8)
-                    | (bytes[2] as u32),
-            );
-            continue;
-        }
-        b64.push_str(trimmed);
-    }
-    if !found_end {
-        return Err(format!("missing {end_marker}"));
-    }
-    if b64.is_empty() {
-        return Err("empty OpenPGP armor body".to_string());
-    }
-    let body = STANDARD
-        .decode(b64.as_bytes())
-        .map_err(|e| format!("invalid OpenPGP armor base64: {e}"))?;
-    if let Some(crc) = expected_crc {
-        let actual = crc24_openpgp(&body);
-        if actual != crc {
-            return Err(format!(
-                "OpenPGP armor CRC-24 mismatch (expected {crc:06X}, got {actual:06X})"
-            ));
-        }
-    }
-    Ok(ArmorBlock { label, body })
 }
 
 /// Parsed RFC 4880 Cleartext Signature Framework message (`-----BEGIN PGP SIGNED MESSAGE-----`).
@@ -288,131 +168,6 @@ pub fn parse_cleartext_signed_message(input: &[u8]) -> Result<CleartextSignedMes
     })
 }
 
-/// Raw OpenPGP packet `(tag, body)`.
-#[derive(Clone, Debug)]
-pub struct OpenPgpPacket {
-    pub tag: u8,
-    pub body: Vec<u8>,
-}
-
-/// Parse a sequence of binary OpenPGP packets (RFC 4880 old/new format, including partial body).
-pub fn parse_openpgp_packets(data: &[u8]) -> Result<Vec<OpenPgpPacket>, String> {
-    let mut pos = 0usize;
-    let mut packets = Vec::new();
-    while pos < data.len() {
-        let first = data[pos];
-        if (first & 0x80) == 0 {
-            return Err(format!("invalid OpenPGP packet header byte 0x{first:02x} at {pos}"));
-        }
-        pos += 1;
-        let is_new = (first & 0x40) != 0;
-        let (tag, body) = if is_new {
-            let tag = first & 0x3F;
-            let mut body = Vec::new();
-            loop {
-                if pos >= data.len() {
-                    return Err("truncated new-format OpenPGP packet length".to_string());
-                }
-                let l0 = data[pos];
-                pos += 1;
-                if l0 < 192 {
-                    let len = l0 as usize;
-                    if pos + len > data.len() {
-                        return Err("truncated OpenPGP packet body".to_string());
-                    }
-                    body.extend_from_slice(&data[pos..pos + len]);
-                    pos += len;
-                    break;
-                } else if l0 < 224 {
-                    if pos >= data.len() {
-                        return Err("truncated 2-byte OpenPGP packet length".to_string());
-                    }
-                    let l1 = data[pos];
-                    pos += 1;
-                    let len = (((l0 as usize) - 192) << 8) + (l1 as usize) + 192;
-                    if pos + len > data.len() {
-                        return Err("truncated OpenPGP packet body".to_string());
-                    }
-                    body.extend_from_slice(&data[pos..pos + len]);
-                    pos += len;
-                    break;
-                } else if l0 == 255 {
-                    if pos + 4 > data.len() {
-                        return Err("truncated 5-byte OpenPGP packet length".to_string());
-                    }
-                    let len = u32::from_be_bytes([
-                        data[pos],
-                        data[pos + 1],
-                        data[pos + 2],
-                        data[pos + 3],
-                    ]) as usize;
-                    pos += 4;
-                    if pos + len > data.len() {
-                        return Err("truncated OpenPGP packet body".to_string());
-                    }
-                    body.extend_from_slice(&data[pos..pos + len]);
-                    pos += len;
-                    break;
-                } else {
-                    // Partial body length: 1 << (l0 & 0x1F)
-                    let len = 1usize << (l0 & 0x1F);
-                    if pos + len > data.len() {
-                        return Err("truncated partial-body OpenPGP packet".to_string());
-                    }
-                    body.extend_from_slice(&data[pos..pos + len]);
-                    pos += len;
-                }
-            }
-            (tag, body)
-        } else {
-            let tag = (first >> 2) & 0x0F;
-            let len_type = first & 0x03;
-            let len = match len_type {
-                0 => {
-                    if pos >= data.len() {
-                        return Err("truncated old-format 1-byte length".to_string());
-                    }
-                    let l = data[pos] as usize;
-                    pos += 1;
-                    l
-                }
-                1 => {
-                    if pos + 2 > data.len() {
-                        return Err("truncated old-format 2-byte length".to_string());
-                    }
-                    let l = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
-                    pos += 2;
-                    l
-                }
-                2 => {
-                    if pos + 4 > data.len() {
-                        return Err("truncated old-format 4-byte length".to_string());
-                    }
-                    let l = u32::from_be_bytes([
-                        data[pos],
-                        data[pos + 1],
-                        data[pos + 2],
-                        data[pos + 3],
-                    ]) as usize;
-                    pos += 4;
-                    l
-                }
-                _ => data.len() - pos,
-            };
-            if pos + len > data.len() {
-                return Err("truncated old-format OpenPGP packet body".to_string());
-            }
-            let body = data[pos..pos + len].to_vec();
-            pos += len;
-            (tag, body)
-        };
-        packets.push(OpenPgpPacket { tag, body });
-        if packets.len() > 1024 {
-            return Err("OpenPGP packet count limit exceeded".to_string());
-        }
-    }
-    Ok(packets)
-}
 
 pub fn openpgp_pub_algo_name(algo: u8) -> &'static str {
     match algo {
@@ -447,21 +202,6 @@ pub fn openpgp_hash_algo_name(algo: u8) -> &'static str {
     }
 }
 
-pub fn openpgp_cipher_algo_name(algo: u8) -> &'static str {
-    match algo {
-        0 => "Plaintext",
-        2 => "TripleDES",
-        3 => "CAST5",
-        7 => "AES-128",
-        8 => "AES-192",
-        9 => "AES-256",
-        10 => "Twofish",
-        11 => "Camellia-128",
-        12 => "Camellia-192",
-        13 => "Camellia-256",
-        _ => "Unknown",
-    }
-}
 
 pub fn openpgp_sig_type_name(sig_type: u8) -> &'static str {
     match sig_type {
@@ -912,7 +652,7 @@ pub fn parse_openpgp_signature(input: &[u8]) -> Result<OpenPgpSignatureInfo, Str
 }
 
 /// Summary of an OpenPGP encrypted message (`.gpg` / `.pgp` / `BEGIN PGP MESSAGE`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenPgpMessageSummary {
     pub pkesk_recipient_key_ids: Vec<String>,
     pub has_skesk_password: bool,
@@ -923,70 +663,14 @@ pub struct OpenPgpMessageSummary {
 
 /// Inspect an OpenPGP message header without decrypting it.
 pub fn inspect_openpgp_message(input: &[u8]) -> Result<OpenPgpMessageSummary, String> {
-    let raw = if let Ok(armor) = decode_ascii_armor(input) {
-        armor.body
-    } else {
-        input.to_vec()
-    };
-    let packets = parse_openpgp_packets(&raw)?;
-    let mut summary = OpenPgpMessageSummary {
-        pkesk_recipient_key_ids: Vec::new(),
-        has_skesk_password: false,
-        skesk_ciphers: Vec::new(),
-        seipd_version: None,
-        seipd_cipher: None,
-    };
-    for pkt in packets {
-        match pkt.tag {
-            1 => {
-                // PKESK
-                if pkt.body.len() >= 10 && pkt.body[0] == 3 {
-                    summary
-                        .pkesk_recipient_key_ids
-                        .push(hex_upper(&pkt.body[1..9]));
-                } else if pkt.body.len() >= 2 && pkt.body[0] == 6 {
-                    let key_info_len = pkt.body[1] as usize;
-                    if key_info_len > 1 && 2 + key_info_len <= pkt.body.len() {
-                        summary
-                            .pkesk_recipient_key_ids
-                            .push(hex_upper(&pkt.body[3..2 + key_info_len]));
-                    } else {
-                        summary
-                            .pkesk_recipient_key_ids
-                            .push("anonymous".to_string());
-                    }
-                }
-            }
-            3 => {
-                // SKESK
-                summary.has_skesk_password = true;
-                if pkt.body.len() >= 2 {
-                    let cipher = openpgp_cipher_algo_name(pkt.body[1]).to_string();
-                    if !summary.skesk_ciphers.contains(&cipher) {
-                        summary.skesk_ciphers.push(cipher);
-                    }
-                }
-            }
-            18 => {
-                // SEIPD
-                if let Some(&ver) = pkt.body.first() {
-                    summary.seipd_version = Some(ver);
-                    if ver == 2 && pkt.body.len() >= 2 {
-                        summary.seipd_cipher =
-                            Some(openpgp_cipher_algo_name(pkt.body[1]).to_string());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if summary.pkesk_recipient_key_ids.is_empty()
-        && !summary.has_skesk_password
-        && summary.seipd_version.is_none()
-    {
-        return Err("no OpenPGP encryption packets (PKESK/SKESK/SEIPD) found".to_string());
-    }
-    Ok(summary)
+    let summary = sorane_trust_artifacts::openpgp_armor::inspect_openpgp_message(input)?;
+    Ok(OpenPgpMessageSummary {
+        pkesk_recipient_key_ids: summary.pkesk_recipient_key_ids,
+        has_skesk_password: summary.has_skesk_password,
+        skesk_ciphers: summary.skesk_ciphers,
+        seipd_version: summary.seipd_version,
+        seipd_cipher: summary.seipd_cipher,
+    })
 }
 
 fn canonicalize_text_crlf(data: &[u8]) -> Vec<u8> {

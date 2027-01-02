@@ -44,7 +44,7 @@ gpui-kit.workspace = true
 gpui-pre = { version = "=0.3.6", optional = true }
 anyhow = "1"
 lsp-types = "0.97"
-sorane-mark = { version = "1.3.0", default-features = false, features = ["lsp"] }
+sorane-mark = { workspace = true, features = ["lsp"] }
 sorane-github.workspace = true
 sorane-http.workspace = true
 sorane-egov-law.workspace = true

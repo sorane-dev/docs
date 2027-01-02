@@ -7,18 +7,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64 = "0.22"
 chrono = "0.4"
 cms = { version = "0.2.3", features = ["std"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ed25519-dalek = { version = "2.2", default-features = false }
 fn-dsa = "0.4"
-hkdf = { version = "0.12", default-features = false }
-hmac = "0.12"
 ibis-pdf.workspace = true
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
-ml-kem = { version = "0.3.5", default-features = false }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 roxmltree = "0.21"
@@ -26,16 +22,17 @@ rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = { version = "0.10", features = ["oid"] }
-sha3 = { version = "0.12", default-features = false }
 slh-dsa = { version = "0.2", default-features = false }
 sorane-format-kit.workspace = true
-sorane-trust = { version = "0.2.2", default-features = false, features = ["jp-trust-anchors", "verification", "signing"] }
-sorane-trust-artifacts = { version = "0.1.1", default-features = false, features = ["age", "openpgp-sym"] }
-subtle = "2"
+sorane-trust = { workspace = true, features = ["jp-trust-anchors", "verification", "signing"] }
+sorane-trust-artifacts = { workspace = true, features = ["age", "openpgp-sym", "keys"] }
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 x509-ocsp = { version = "0.2.1", default-features = false }
 
 [dev-dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = { version = "0.12", default-features = false }
+hmac = "0.12"
 ibis-ooxml.workspace = true
 tempfile = "3"
 
