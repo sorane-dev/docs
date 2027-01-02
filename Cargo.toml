@@ -24,6 +24,11 @@ sorane-vc = { path = "crates/sorane-vc" }
 sorane-identity = { path = "crates/sorane-identity" }
 sorane-github = { path = "crates/sorane-github" }
 sorane-gov = { git = "https://github.com/sorane-dev/xml.git", tag = "sorane-gov-v0.2.0" }
+sorane-mark = { version = "1.4.0", default-features = false }
+sorane-trust = { version = "0.2.2", default-features = false }
+sorane-trust-artifacts = { version = "0.1.1", default-features = false }
+sorane-typeset = "1.7.1"
+sorane-xml = { version = "1.3.1", default-features = false }
 sorane-workspace = { package = "sorane-docs-workspace", path = "crates/sorane-workspace" }
 sorane-compliance = { path = "crates/sorane-compliance", default-features = false }
 ibis-lawtext = { path = "crates/ibis-lawtext" }

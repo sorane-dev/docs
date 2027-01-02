@@ -1493,12 +1493,7 @@ pub fn stamp_metadata(pdf: &mut PdfContainer, opts: &PdfUaStampOptions) -> Resul
     const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
     const PDFUA_NS: &str = "http://www.aiim.org/pdfua/ns/id/";
 
-    fn escape_xml(s: &str) -> String {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    }
+    use crate::pdfx::escape_xml;
 
     let (catalog_id, mut catalog) = pdf.catalog()?;
 

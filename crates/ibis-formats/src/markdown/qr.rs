@@ -386,13 +386,6 @@ fn penalty_score(grid: &[Vec<bool>]) -> u32 {
     score
 }
 
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 fn extract_host(url: &str) -> &str {
     let stripped = url
         .trim()
@@ -463,7 +456,7 @@ pub(super) fn render_link_card_svg(content: &str) -> Option<(Vec<u8>, u32, u32)>
         h - 4
     );
     // Domain pill
-    let host_esc = xml_escape(host);
+    let host_esc = crate::format_util::escape_xml(host);
     let pill_w = (host.chars().count() * 9 + 28).clamp(96, 360);
     let _ = writeln!(
         svg,
@@ -474,21 +467,21 @@ pub(super) fn render_link_card_svg(content: &str) -> Option<(Vec<u8>, u32, u32)>
         r##"  <text x="48" y="45" font-family="sans-serif" font-size="13" font-weight="700" fill="#0017C1">{host_esc}</text>"##,
     );
     // Title
-    let title_esc = xml_escape(title_str);
+    let title_esc = crate::format_util::escape_xml(title_str);
     let _ = writeln!(
         svg,
         r##"  <text x="34" y="96" font-family="sans-serif" font-size="24" font-weight="700" fill="#0F172A">{title_esc}</text>"##,
     );
     // Description
     if !desc_str.is_empty() {
-        let desc_esc = xml_escape(desc_str);
+        let desc_esc = crate::format_util::escape_xml(desc_str);
         let _ = writeln!(
             svg,
             r##"  <text x="34" y="132" font-family="sans-serif" font-size="15" fill="#475569">{desc_esc}</text>"##,
         );
     }
     // Footer URL
-    let url_esc = xml_escape(&url);
+    let url_esc = crate::format_util::escape_xml(&url);
     let _ = writeln!(
         svg,
         r##"  <text x="34" y="186" font-family="monospace, sans-serif" font-size="13" fill="#64748B">{url_esc}</text>"##,

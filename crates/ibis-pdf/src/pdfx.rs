@@ -1197,7 +1197,7 @@ fn cos_f64(obj: &CosObj) -> Option<f64> {
     }
 }
 
-fn escape_xml(s: &str) -> String {
+pub(crate) fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
