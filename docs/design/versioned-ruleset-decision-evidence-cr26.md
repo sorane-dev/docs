@@ -44,6 +44,7 @@ All generic abstractions live separately from FedRAMP-specific rules so future r
 - **`soraneSend` (`crates/sorane-dev/send`, bridged by `crates/sorane-send-adapter`)**
   - Carries `sorane.send.compliance_submission.v1` (`application/vnd.sorane.compliance.submission+json;version=1`) inside a COSE Sign-then-Encrypt envelope sealed under `AgilityPolicy::cnsa2_strict()` (`ML-DSA-87` + `ML-KEM-1024`), binding `doc_sha256` to `evidence_bundle_manifest_sha256`.
   - Records `sorane.send.compliance_receipt.v1` with `submission_id`, `evidence_bundle_manifest_sha256`, `ruleset_baseline`, `ruleset_release`, `ruleset_version`, `ruleset_profile`, `ruleset_profile_sha256`, `verified_schemas`, `validation_passed`, `validation_report_sha256`, and `attested_stage`.
+  - Bridges `sorane-compliance` directly to `sorane-dev/send#239`'s signed `ComplianceReceiptCredential` (W3C VC v2.0 + COSE_Sign1) via `issue_signed_compliance_receipt_vc` and `verify_signed_compliance_receipt_vc` in `crates/sorane-send-adapter`, enforcing fail-closed stage separation (`received` never attests validation pass) and ruleset/schema/manifest binding.
   - Explicitly separates three attestation stages so they are never conflated:
     - `received`: Relay or recipient inbox received the bytes only; does not prove validation passed or formal acceptance.
     - `verified`: Schema/policy validation executed against the bound ruleset; does not prove formal regulatory acceptance.
@@ -74,4 +75,4 @@ All generic abstractions live separately from FedRAMP-specific rules so future r
 | Manifest SHA-256 gate + offline Draft 2020-12 Schema check | `import_cr26_profile` / `fetch_cr26_profile_with_transport` | `import_ismap_profile` |
 | Human-readable provenance view | `render_sdr_markdown` / `render_cpo_markdown` (plus `sdr.pdf`) | `render_ismap_statement_markdown` |
 | Signed bundle & container | JAdES Baseline B + ETSI ASiC-E (`.asice`) + `<ValidationReport>` | JAdES Baseline B + ETSI ASiC-E (`.asice`) + `<ValidationReport>` |
-| `soraneSend` receipt VC (`sorane-dev/send` `feat/compliance-receipt-credential`) | `ComplianceReceiptCredential` (`received` / `verified` / `formally_submitted`) | `ComplianceReceiptCredential` (`received` / `verified` / `formally_submitted`) |
+| `soraneSend` receipt VC (`sorane-dev/send#239`, bridged by `sorane-send-adapter`) | `ComplianceReceiptCredential` (`received` / `verified` / `formally_submitted`) | `ComplianceReceiptCredential` (`received` / `verified` / `formally_submitted`) |

@@ -17778,7 +17778,7 @@ dependencies = [
 [[package]]
 name = "send-client"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
+source = "git+https://github.com/sorane-dev/send.git?rev=caf637b7fed3f5c708612f7bb7c184ea0987ca47#caf637b7fed3f5c708612f7bb7c184ea0987ca47"
 dependencies = [
  "base64ct",
  "getrandom 0.4.4",
@@ -17798,7 +17798,7 @@ dependencies = [
 [[package]]
 name = "send-crypto"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
+source = "git+https://github.com/sorane-dev/send.git?rev=caf637b7fed3f5c708612f7bb7c184ea0987ca47#caf637b7fed3f5c708612f7bb7c184ea0987ca47"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64ct",
@@ -17828,7 +17828,7 @@ dependencies = [
 [[package]]
 name = "send-identity-match"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
+source = "git+https://github.com/sorane-dev/send.git?rev=caf637b7fed3f5c708612f7bb7c184ea0987ca47#caf637b7fed3f5c708612f7bb7c184ea0987ca47"
 dependencies = [
  "thiserror 2.0.21",
  "unicode-normalization",
@@ -17837,7 +17837,7 @@ dependencies = [
 [[package]]
 name = "send-relay-core"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
+source = "git+https://github.com/sorane-dev/send.git?rev=caf637b7fed3f5c708612f7bb7c184ea0987ca47#caf637b7fed3f5c708612f7bb7c184ea0987ca47"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-trait",
@@ -17858,7 +17858,7 @@ dependencies = [
 [[package]]
 name = "send-types"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
+source = "git+https://github.com/sorane-dev/send.git?rev=caf637b7fed3f5c708612f7bb7c184ea0987ca47#caf637b7fed3f5c708612f7bb7c184ea0987ca47"
 dependencies = [
  "base64ct",
  "hex",

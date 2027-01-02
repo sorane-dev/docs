@@ -30,7 +30,7 @@ soraneSpot は、フォームを配布し、インストール不要のブラウ
 
 ## Rust SDK の配布
 
-試作段階は `sorane-dev/send` の検証済み Git コミットを Cargo で固定する。`crates/sorane-send-adapter` にて `4a05dfc` の `send-client`・`send-crypto`・`send-types` を Git 依存として接続し、`KeyHandoffEnvelope`（`sorane.send.docs_submission.v1`）を `AgilityPolicy::cnsa2_strict()`（`ML-DSA-87` + `ML-KEM-1024`）下で COSE Sign-then-Encrypt 封緘・開封する回帰テストを通している。公開版には、利用者向けの薄い `sorane-send` クレートを crates.io で配布する構成を候補とする。公開 API は宛先確認、暗号化送信、受領証検証を中心にする。Docs 側には、それを呼び出すアダプターと申請の業務ロジックを置く。
+試作段階は `sorane-dev/send` の検証済み Git コミットを Cargo で固定する。`crates/sorane-send-adapter` にて `caf637b` の `send-client`・`send-crypto`・`send-types` を Git 依存として接続し、`KeyHandoffEnvelope`（`sorane.send.docs_submission.v1`）を `AgilityPolicy::cnsa2_strict()`（`ML-DSA-87` + `ML-KEM-1024`）下で COSE Sign-then-Encrypt 封緘・開封する回帰テスト、および `ComplianceReceiptCredential`（W3C VC v2.0 + COSE_Sign1、規則セット/スキーマ/証拠バンドル SHA-256 拘束、`received` / `verified` / `formally_submitted` 3 段階分離）の発行・検証ブリッジ回帰テストを通している。公開版には、利用者向けの薄い `sorane-send` クレートを crates.io で配布する構成を候補とする。公開 API は宛先確認、暗号化送信、受領証検証を中心にする。Docs 側には、それを呼び出すアダプターと申請の業務ロジックを置く。
 
 検証対象の `send-client` は `send-types`、`send-crypto`、`send-relay-core` に依存する。本番ライブラリがリレー側から利用しているのは URL とホストの検査である。これをクライアントとリレーが共有できる箇所へ移し、配布対象からリレー本体・ストレージ・CLI を分離する。crates.io 向けパッケージの実行時依存も同レジストリで解決できるようにし、CI で外部利用者と同じ配布物をビルドする。現状の `cargo publish -p send-client --dry-run` は、crates.io に `send-crypto` が見つからず停止する。公開前にライセンス、MSRV、対応 OS、公開 API のバージョン方針を明記する。[Cargo の依存関係仕様](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#local-paths-in-published-crates)
 
