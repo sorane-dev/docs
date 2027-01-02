@@ -1,0 +1,14 @@
+{
+  "release": "ISMAP-LIU.2026.1",
+  "baseline": "ISMAP-SYNTH",
+  "version": "2026.1",
+  "last_updated": "2026-12-01",
+  "schema_url": "https://sorane.dev/schemas/ismap-ruleset-v1.schema.json",
+  "profiles": {
+    "ismap-liu": {
+      "url": "https://sorane.dev/rules/jp-ismap/ismap-liu-profile.json",
+      "bytes": 2925,
+      "sha256": "0bc803a0ad8cc8af3736ff4376a874e63fd5e1ade44fa529bc760848989df172"
+    }
+  }
+}

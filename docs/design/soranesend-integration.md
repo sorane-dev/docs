@@ -6,6 +6,8 @@ soraneDocs は申請書の作成、入力支援、提出前の検証、提出す
 
 学校書類の業務ペイロードと検証、OID4VP の Direct Post、文書のローカル事前検査は Docs 側に置く。Spot の現行フォームと `/api/relay/v1` は、受け付けを移行するまで現行実装を使う。
 
+版付き規則セット（FedRAMP CR26 等）の決定記録・証拠バンドル manifest と `soraneSend` 提出物・受領証（`sorane.send.compliance_submission.v1` / `sorane.send.compliance_receipt.v1`）の束縛設計については [版付き規則セット・決定記録・証拠バンドル・受領証アーキテクチャ (CR26 PoC)](versioned-ruleset-decision-evidence-cr26.md) を参照する。
+
 ## soraneSpot のフォーム回収
 
 soraneSpot は、フォームを配布し、インストール不要のブラウザーで回答を集める入口とする。soraneSend リポジトリに Spot の配布・受付と SDK の管理を寄せる構成を候補とする。公開ホスト名 `spot.sorane.dev` は継続できる。Docs は Send SDK 経由で、権限のある担当者が回収した回答を取り込み、検証し、名簿や帳票へ反映する。Web の Spot は TypeScript SDK、Docs デスクトップは Rust SDK を想定する。

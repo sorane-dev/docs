@@ -68,6 +68,7 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(tools_app::tools());
         all.extend(crate::tools_accessibility::tools());
         all.extend(crate::tools_cbom::tools());
+        all.extend(crate::tools_compliance::tools());
         all.extend(crate::tools_pdf_redaction::tools());
         all.extend(crate::categories::tools());
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

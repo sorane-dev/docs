@@ -10281,6 +10281,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sorane-compliance",
  "sorane-egov-filing",
  "sorane-etax",
  "sorane-vc",
@@ -18820,6 +18821,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b8a731ed60e89177c8a7ab05fe0f1511cedd3e70e773f288f9de33a9cfdc21e"
 
 [[package]]
+name = "sorane-compliance"
+version = "0.8.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "ibis-ooxml",
+ "regex",
+ "rsa 0.9.10",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sorane-http",
+ "sorane-trust",
+ "sorane-xml",
+ "url",
+]
+
+[[package]]
 name = "sorane-docs-workspace"
 version = "0.8.0"
 dependencies = [
@@ -19038,6 +19057,7 @@ dependencies = [
  "send-types",
  "serde",
  "serde_json",
+ "sorane-compliance",
 ]
 
 [[package]]

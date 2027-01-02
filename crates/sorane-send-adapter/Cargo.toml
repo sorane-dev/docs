@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 base64ct = { version = "1", features = ["alloc"] }
 ibis-formats = { workspace = true }
+sorane-compliance = { workspace = true }
 send-client = { git = "https://github.com/sorane-dev/send.git", rev = "745c468b6f424e445f286d362ea2bb4eb7c8c171" }
 send-crypto = { git = "https://github.com/sorane-dev/send.git", rev = "745c468b6f424e445f286d362ea2bb4eb7c8c171" }
 send-types = { git = "https://github.com/sorane-dev/send.git", rev = "745c468b6f424e445f286d362ea2bb4eb7c8c171" }

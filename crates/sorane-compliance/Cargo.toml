@@ -1,0 +1,32 @@
+[package]
+name = "sorane-compliance"
+description = "Versioned ruleset, canonical decision record, evidence bundle manifest, JSON Schema validation, human-readable rendering, and soraneSend receipt binding (with FedRAMP CR26 adapter)."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["fetch"]
+fetch = ["dep:sorane-http"]
+
+[[bin]]
+name = "sorane-cr26"
+path = "src/bin/sorane-cr26/main.rs"
+required-features = ["fetch"]
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+ibis-ooxml = { workspace = true }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sorane-http = { workspace = true, optional = true }
+sorane-trust = { version = "0.2.2", default-features = false, features = ["verification", "signing"] }
+sorane-xml = { version = "1.3.1", default-features = false, features = ["zip", "signature-verification"] }
+url = "2"
+
+[dev-dependencies]
+rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
