@@ -5,11 +5,11 @@
 //! (`core`, `bundle`, `submission`, `schema`, `trust`) powers Japanese ISMAP /
 //! ISMAP-LIU identically to FedRAMP CR26.
 
+mod common;
+
 use std::collections::BTreeMap;
 
-use rsa::Pkcs1v15Sign;
-use rsa::pkcs8::DecodePrivateKey;
-use sha2::{Digest, Sha256};
+use common::{SIGN_TIME_UNIX, TEST_CERT_DER, TestRsaSigner};
 use sorane_compliance::{
     ArtifactDigest, AsicBundleEntry, COMPLIANCE_RECEIPT_SCHEMA, ComplianceError,
     ComplianceReceiptRecord, DisclosureScope, EvidenceBundleMode, EvidenceReference, ImpactKind,
@@ -23,7 +23,6 @@ use sorane_compliance::{
     verify_compliance_asice_container, verify_evidence_bundle_manifest, verify_manifest_jades,
     verify_receipt_against_submission,
 };
-use sorane_trust::cms_sign::{CmsSigner, DigestAlgorithm, SignatureAlgorithm};
 use sorane_trust::jades::{JadesAlgorithm, JadesSignOptions};
 use sorane_xml::AsicContainerKind;
 
@@ -33,50 +32,6 @@ const RULESET_SCHEMA: &[u8] =
     include_bytes!("fixtures/jp_ismap_synthetic/ismap-ruleset.schema.json");
 const STATEMENT_SCHEMA: &[u8] =
     include_bytes!("fixtures/jp_ismap_synthetic/jp-ismap-statement-v1.schema.json");
-
-const TEST_KEY_DER: &[u8] =
-    include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-key.der");
-const TEST_CERT_DER: &[u8] =
-    include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der");
-const SIGN_TIME_UNIX: u64 = 1_798_718_400;
-
-struct TestRsaSigner {
-    key: rsa::RsaPrivateKey,
-    cert_der: Vec<u8>,
-}
-
-impl TestRsaSigner {
-    fn new() -> Self {
-        Self {
-            key: rsa::RsaPrivateKey::from_pkcs8_der(TEST_KEY_DER).unwrap(),
-            cert_der: TEST_CERT_DER.to_vec(),
-        }
-    }
-
-    fn sign_rs256(&self, data: &[u8]) -> Result<Vec<u8>, sorane_trust::TrustError> {
-        self.key
-            .sign(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(data))
-            .map_err(|e| sorane_trust::TrustError::CertificateValidation(e.to_string()))
-    }
-}
-
-impl CmsSigner for TestRsaSigner {
-    fn certificate_der(&self) -> &[u8] {
-        &self.cert_der
-    }
-    fn digest_algorithm(&self) -> DigestAlgorithm {
-        DigestAlgorithm::Sha256
-    }
-    fn signature_algorithm(&self) -> SignatureAlgorithm {
-        SignatureAlgorithm::RsaPkcs1v15Sha256
-    }
-    fn sign_signed_attrs(
-        &self,
-        signed_attrs_der: &[u8],
-    ) -> Result<Vec<u8>, sorane_trust::TrustError> {
-        self.sign_rs256(signed_attrs_der)
-    }
-}
 
 #[test]
 fn jp_ismap_reuses_core_pipeline_jades_asice_receipt_and_diff() {

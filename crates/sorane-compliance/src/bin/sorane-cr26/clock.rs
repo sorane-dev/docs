@@ -2,6 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Wall-clock helper isolated in `clock.rs` for the `sorane-cr26` native CLI.
+#![allow(clippy::disallowed_methods)]
 
 pub fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()

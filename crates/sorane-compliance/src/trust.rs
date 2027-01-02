@@ -55,6 +55,52 @@ pub struct VerifiedReceiptJades {
     pub signer_cert_sha256: String,
 }
 
+fn sign_canonical_json_jades<T, F>(
+    value: &T,
+    signer_cert_der: &[u8],
+    chain_certs_der: &[Vec<u8>],
+    options: &JadesSignOptions,
+    sign_fn: F,
+) -> Result<String, ComplianceError>
+where
+    T: Serialize,
+    F: FnOnce(&[u8]) -> Result<Vec<u8>, TrustError>,
+{
+    let payload = canonical_json_bytes(&serde_json::to_value(value)?);
+    let compact =
+        sign_compact_jades_with(&payload, signer_cert_der, chain_certs_der, options, sign_fn)?;
+    Ok(compact)
+}
+
+fn verify_canonical_json_jades<T>(
+    compact_jades: &str,
+    authorized_certs_der: &[&[u8]],
+    target_label: &str,
+) -> Result<(T, String, JadesProtectedHeader, String), ComplianceError>
+where
+    T: Serialize + serde::de::DeserializeOwned,
+{
+    let owned_certs: Vec<Vec<u8>> = authorized_certs_der.iter().map(|c| c.to_vec()).collect();
+    let verified = verify_compact_jades(compact_jades, &owned_certs)?;
+    let payload_sha256 = sha256_hex(&verified.payload);
+    let decoded: T = serde_json::from_slice(&verified.payload)?;
+    let canonical_sha256 = sha256_hex(&canonical_json_bytes(&serde_json::to_value(&decoded)?));
+    if !sha256_eq(&payload_sha256, &canonical_sha256) {
+        return Err(ComplianceError::ChecksumMismatch {
+            target: target_label.to_string(),
+            url: "embedded-jades-payload".to_string(),
+            expected_sha256: canonical_sha256,
+            actual_sha256: payload_sha256,
+        });
+    }
+    Ok((
+        decoded,
+        canonical_sha256,
+        verified.header,
+        verified.signer_cert_sha256,
+    ))
+}
+
 /// Sign a canonical JSON [`EvidenceBundleManifest`] as Compact JAdES Baseline B.
 pub fn sign_manifest_jades<F>(
     manifest: &EvidenceBundleManifest,
@@ -66,10 +112,7 @@ pub fn sign_manifest_jades<F>(
 where
     F: FnOnce(&[u8]) -> Result<Vec<u8>, TrustError>,
 {
-    let payload = canonical_json_bytes(&serde_json::to_value(manifest)?);
-    let compact =
-        sign_compact_jades_with(&payload, signer_cert_der, chain_certs_der, options, sign_fn)?;
-    Ok(compact)
+    sign_canonical_json_jades(manifest, signer_cert_der, chain_certs_der, options, sign_fn)
 }
 
 /// Verify a Compact JAdES wrapping an [`EvidenceBundleManifest`] against
@@ -78,24 +121,13 @@ pub fn verify_manifest_jades(
     compact_jades: &str,
     authorized_certs_der: &[&[u8]],
 ) -> Result<VerifiedManifestJades, ComplianceError> {
-    let owned_certs: Vec<Vec<u8>> = authorized_certs_der.iter().map(|c| c.to_vec()).collect();
-    let verified = verify_compact_jades(compact_jades, &owned_certs)?;
-    let payload_sha256 = sha256_hex(&verified.payload);
-    let manifest: EvidenceBundleManifest = serde_json::from_slice(&verified.payload)?;
-    let canonical_sha256 = manifest.canonical_sha256();
-    if !sha256_eq(&payload_sha256, &canonical_sha256) {
-        return Err(ComplianceError::ChecksumMismatch {
-            target: "JAdES manifest payload".to_string(),
-            url: "embedded-jades-payload".to_string(),
-            expected_sha256: canonical_sha256,
-            actual_sha256: payload_sha256,
-        });
-    }
+    let (manifest, manifest_sha256, header, signer_cert_sha256) =
+        verify_canonical_json_jades(compact_jades, authorized_certs_der, "JAdES manifest payload")?;
     Ok(VerifiedManifestJades {
         manifest,
-        manifest_sha256: canonical_sha256,
-        header: verified.header,
-        signer_cert_sha256: verified.signer_cert_sha256,
+        manifest_sha256,
+        header,
+        signer_cert_sha256,
     })
 }
 
@@ -110,10 +142,7 @@ pub fn sign_receipt_jades<F>(
 where
     F: FnOnce(&[u8]) -> Result<Vec<u8>, TrustError>,
 {
-    let payload = canonical_json_bytes(&serde_json::to_value(receipt)?);
-    let compact =
-        sign_compact_jades_with(&payload, signer_cert_der, chain_certs_der, options, sign_fn)?;
-    Ok(compact)
+    sign_canonical_json_jades(receipt, signer_cert_der, chain_certs_der, options, sign_fn)
 }
 
 /// Verify a Compact JAdES wrapping a [`ComplianceReceiptRecord`] against
@@ -122,24 +151,13 @@ pub fn verify_receipt_jades(
     compact_jades: &str,
     authorized_certs_der: &[&[u8]],
 ) -> Result<VerifiedReceiptJades, ComplianceError> {
-    let owned_certs: Vec<Vec<u8>> = authorized_certs_der.iter().map(|c| c.to_vec()).collect();
-    let verified = verify_compact_jades(compact_jades, &owned_certs)?;
-    let payload_sha256 = sha256_hex(&verified.payload);
-    let receipt: ComplianceReceiptRecord = serde_json::from_slice(&verified.payload)?;
-    let canonical_sha256 = sha256_hex(&canonical_json_bytes(&serde_json::to_value(&receipt)?));
-    if !sha256_eq(&payload_sha256, &canonical_sha256) {
-        return Err(ComplianceError::ChecksumMismatch {
-            target: "JAdES receipt payload".to_string(),
-            url: "embedded-jades-payload".to_string(),
-            expected_sha256: canonical_sha256,
-            actual_sha256: payload_sha256,
-        });
-    }
+    let (receipt, receipt_sha256, header, signer_cert_sha256) =
+        verify_canonical_json_jades(compact_jades, authorized_certs_der, "JAdES receipt payload")?;
     Ok(VerifiedReceiptJades {
         receipt,
-        receipt_sha256: canonical_sha256,
-        header: verified.header,
-        signer_cert_sha256: verified.signer_cert_sha256,
+        receipt_sha256,
+        header,
+        signer_cert_sha256,
     })
 }
 

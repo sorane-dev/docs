@@ -9,17 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sorane_compliance::{
-    ArtifactDigest, BundleValidationSummary, CertificationPackageOverview, Cr26ImportRequest,
-    DecisionRecord, EvidenceBundleMode, EvidenceReference, ImplementationStatus,
+    ArtifactDigest, BundleValidationSummary, CertificationPackageOverview,
+    ComplianceValidationReport, Cr26ImportRequest, DecisionRecord, EvidenceBundleMode,
+    EvidenceReference, FEDRAMP_CPO_SCHEMA_ID, FEDRAMP_SDR_SCHEMA_ID, ImplementationStatus,
     IsmapImportRequest, RuleDecisionUpdate, RuleSetSnapshot, SkeletonOptions, SubmissionStage,
     assess_decision_record_impact, build_evidence_bundle_manifest, build_submission_binding,
     diff_rule_sets, generate_decision_record_skeleton, import_cr26_profile, import_ismap_profile,
-    render_cpo_markdown,
-    render_sdr_markdown, sha256_hex, sorane_trust, to_fedramp_sdr_json, update_rule_decision,
+    render_cpo_markdown, render_sdr_markdown, sorane_trust, to_fedramp_sdr_json,
+    update_rule_decision, validate_fedramp_cpo, validate_fedramp_sdr,
     verify_compliance_asice_container, verify_manifest_jades, verify_receipt_jades,
-    validate_fedramp_cpo, validate_fedramp_sdr,
 };
 
 use crate::catalog::{Access, Tool, boolean, object, string};
@@ -34,7 +35,7 @@ const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
-            name: "app_import_cr26_ruleset",
+            name: "app_get_cr26_ruleset",
             description: "Import a FedRAMP CR26 provider profile JSON, verifying its SHA-256 against manifest.json and validating against the CR26 consolidated rules JSON Schema.",
             access: Access::Read,
             returns_content: true,
@@ -42,7 +43,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_import_cr26,
         },
         Tool {
-            name: "app_import_ismap_ruleset",
+            name: "app_get_ismap_ruleset",
             description: "Import a Japanese ISMAP / ISMAP-LIU profile JSON, verifying its SHA-256 against manifest.json and validating against the ISMAP ruleset JSON Schema.",
             access: Access::Read,
             returns_content: true,
@@ -50,7 +51,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_import_ismap,
         },
         Tool {
-            name: "app_generate_compliance_sdr",
+            name: "app_get_compliance_sdr",
             description: "Generate a canonical DecisionRecord skeleton and projected FedRAMP SDR JSON from an imported RuleSetSnapshot.",
             access: Access::Read,
             returns_content: true,
@@ -58,7 +59,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_generate_sdr,
         },
         Tool {
-            name: "app_update_compliance_decision",
+            name: "app_set_compliance_decision",
             description: "Update a single rule decision inside a canonical DecisionRecord and return the updated record plus projected FedRAMP SDR JSON.",
             access: Access::Read,
             returns_content: true,
@@ -66,7 +67,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_update_decision,
         },
         Tool {
-            name: "app_validate_compliance_package",
+            name: "app_get_compliance_validation",
             description: "Validate a compliance package across three distinct layers: official JSON Schema (grouped by rule ID), rule policy completeness, and public JSON HTTP headers (FRC-CSO-JSN).",
             access: Access::Read,
             returns_content: true,
@@ -74,7 +75,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_validate_package,
         },
         Tool {
-            name: "app_render_compliance_markdown",
+            name: "app_export_compliance_markdown",
             description: "Render human-readable Markdown views from canonical SDR JSON (and optional CPO JSON) with ruleset version and source SHA-256 provenance.",
             access: Access::Read,
             returns_content: true,
@@ -82,7 +83,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_render_markdown,
         },
         Tool {
-            name: "app_build_evidence_bundle_manifest",
+            name: "app_get_compliance_manifest",
             description: "Build an EvidenceBundleManifest and soraneSend ComplianceSubmissionBinding linking ruleset version, schemas, artifacts, evidence URIs, and validation summary.",
             access: Access::Read,
             returns_content: true,
@@ -90,7 +91,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_build_manifest,
         },
         Tool {
-            name: "app_diff_compliance_rulesets",
+            name: "app_get_compliance_ruleset_diff",
             description: "Diff two RuleSetSnapshot versions (added, removed, statement changes, force changes) and optionally assess impact against a DecisionRecord.",
             access: Access::Read,
             returns_content: true,
@@ -106,7 +107,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_export_bundle,
         },
         Tool {
-            name: "app_verify_compliance_jades",
+            name: "app_get_compliance_jades_verification",
             description: "Verify a Compact JAdES Baseline B signature wrapping an EvidenceBundleManifest or ComplianceReceiptRecord against authorized X.509 DER certificates.",
             access: Access::Read,
             returns_content: true,
@@ -114,7 +115,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: run_verify_jades,
         },
         Tool {
-            name: "app_verify_compliance_asice",
+            name: "app_get_compliance_asice_verification",
             description: "Verify an ETSI ASiC-E/S compliance bundle container (.asice/.zip) and optionally emit an ETSI TS 119 102-2 <ValidationReport> XML.",
             access: Access::Read,
             returns_content: true,
@@ -311,6 +312,13 @@ fn render_markdown_schema() -> Value {
     )
 }
 
+fn evidence_mode_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["uri-reference-only", "bundled", "hybrid"]
+    })
+}
+
 fn build_manifest_schema() -> Value {
     object(
         &[
@@ -320,13 +328,7 @@ fn build_manifest_schema() -> Value {
             ("sdr_json", string("JSON string of projected FedRAMP SDR JSON.")),
             ("markdown", string("Rendered Markdown string derived from the SDR.")),
             ("validation_report_json", string("Optional JSON string of ComplianceValidationReport.")),
-            (
-                "evidence_mode",
-                json!({
-                    "type": "string",
-                    "enum": ["uri-reference-only", "bundled", "hybrid"]
-                }),
-            ),
+            ("evidence_mode", evidence_mode_schema()),
             (
                 "stage",
                 json!({
@@ -360,18 +362,36 @@ fn export_bundle_schema() -> Value {
             ("sdr_json", string("JSON string of projected FedRAMP SDR JSON.")),
             ("cpo_struct_json", string("Optional JSON string of CertificationPackageOverview struct.")),
             ("validation_report_json", string("Optional JSON string of ComplianceValidationReport.")),
-            (
-                "evidence_mode",
-                json!({
-                    "type": "string",
-                    "enum": ["uri-reference-only", "bundled", "hybrid"]
-                }),
-            ),
+            ("evidence_mode", evidence_mode_schema()),
             ("export_pdf", boolean("If true on native targets, also render sdr.pdf via typeset PDF export.")),
             ("created_at", string("Optional RFC 3339 timestamp.")),
         ],
         &["output_dir_path", "bundle_id", "decision_record_json", "sdr_json"],
     )
+}
+
+fn parse_json_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, ToolError> {
+    serde_json::from_str(args.str_arg(key)?)
+        .map_err(|e| ToolError::invalid(format!("invalid {key}: {e}")))
+}
+
+fn parse_opt_json_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<Option<T>, ToolError> {
+    args.opt_str(key)?
+        .map(|raw| {
+            serde_json::from_str(raw).map_err(|e| ToolError::invalid(format!("invalid {key}: {e}")))
+        })
+        .transpose()
+}
+
+fn timestamp_arg(args: &Value, key: &str) -> Result<String, ToolError> {
+    Ok(match args.opt_str(key)? {
+        Some(ts) => ts.to_string(),
+        None => clock::now_utc(),
+    })
+}
+
+fn to_json_value<T: serde::Serialize>(value: T) -> Result<Value, ToolError> {
+    serde_json::to_value(value).map_err(|e| ToolError::new("internal", e.to_string()))
 }
 
 fn parse_str_list(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
@@ -411,76 +431,77 @@ fn parse_stage(raw: Option<&str>) -> Result<SubmissionStage, ToolError> {
     }
 }
 
-fn run_import_ismap(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let manifest_json = args.str_arg("manifest_json")?;
-    let manifest_url = args.str_arg("manifest_url")?;
-    let profile_key = args.opt_str("profile")?.unwrap_or("ismap-liu");
-    let profile_json = args.str_arg("profile_json")?;
-    let schema_json = args.str_arg("schema_json")?;
-    let expected_schema_sha256 = args.opt_str("expected_schema_sha256")?;
-    let now = clock::now_utc();
-    let fetched_at = args.opt_str("fetched_at")?.unwrap_or(&now);
+fn parse_validation_report_artifact(
+    args: &Value,
+) -> Result<Option<(&str, ArtifactDigest, BundleValidationSummary)>, ToolError> {
+    let Some(rep_raw) = args.opt_str("validation_report_json")? else {
+        return Ok(None);
+    };
+    let rep: ComplianceValidationReport = serde_json::from_str(rep_raw)
+        .map_err(|e| ToolError::invalid(format!("invalid validation_report_json: {e}")))?;
+    let artifact = ArtifactDigest::bundled(
+        "validation_report",
+        "validation-report.json",
+        "application/json",
+        rep_raw.as_bytes(),
+        None,
+        None,
+    );
+    let summary = BundleValidationSummary::from_report(&rep, artifact.sha256.clone());
+    Ok(Some((rep_raw, artifact, summary)))
+}
 
+fn run_import_ismap(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let fetched_at = timestamp_arg(args, "fetched_at")?;
     let snapshot = import_ismap_profile(&IsmapImportRequest {
-        manifest_bytes: manifest_json.as_bytes(),
-        manifest_url,
-        profile_key,
-        profile_bytes: profile_json.as_bytes(),
-        schema_bytes: schema_json.as_bytes(),
-        expected_schema_sha256,
-        fetched_at,
+        manifest_bytes: args.str_arg("manifest_json")?.as_bytes(),
+        manifest_url: args.str_arg("manifest_url")?,
+        profile_key: args.opt_str("profile")?.unwrap_or("ismap-liu"),
+        profile_bytes: args.str_arg("profile_json")?.as_bytes(),
+        schema_bytes: args.str_arg("schema_json")?.as_bytes(),
+        expected_schema_sha256: args.opt_str("expected_schema_sha256")?,
+        fetched_at: &fetched_at,
     })
     .map_err(|e| ToolError::invalid(e.to_string()))?;
 
-    serde_json::to_value(snapshot).map_err(|e| ToolError::new("internal", e.to_string()))
+    to_json_value(snapshot)
 }
 
 fn run_import_cr26(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let manifest_json = args.str_arg("manifest_json")?;
-    let manifest_url = args.str_arg("manifest_url")?;
-    let profile_key = args.opt_str("profile")?.unwrap_or("20x-a");
-    let profile_json = args.str_arg("profile_json")?;
-    let schema_json = args.str_arg("schema_json")?;
-    let use_minified = args.opt_bool("minified")?.unwrap_or(false);
-    let expected_schema_sha256 = args.opt_str("expected_schema_sha256")?;
-    let now = clock::now_utc();
-    let fetched_at = args.opt_str("fetched_at")?.unwrap_or(&now);
-
+    let fetched_at = timestamp_arg(args, "fetched_at")?;
     let snapshot = import_cr26_profile(&Cr26ImportRequest {
-        manifest_bytes: manifest_json.as_bytes(),
-        manifest_url,
-        profile_key,
-        profile_bytes: profile_json.as_bytes(),
-        use_minified,
-        schema_bytes: schema_json.as_bytes(),
-        expected_schema_sha256,
-        fetched_at,
+        manifest_bytes: args.str_arg("manifest_json")?.as_bytes(),
+        manifest_url: args.str_arg("manifest_url")?,
+        profile_key: args.opt_str("profile")?.unwrap_or("20x-a"),
+        profile_bytes: args.str_arg("profile_json")?.as_bytes(),
+        use_minified: args.opt_bool("minified")?.unwrap_or(false),
+        schema_bytes: args.str_arg("schema_json")?.as_bytes(),
+        expected_schema_sha256: args.opt_str("expected_schema_sha256")?,
+        fetched_at: &fetched_at,
     })
     .map_err(|e| ToolError::invalid(e.to_string()))?;
 
-    serde_json::to_value(snapshot).map_err(|e| ToolError::new("internal", e.to_string()))
+    to_json_value(snapshot)
 }
 
 fn run_generate_sdr(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let snapshot: RuleSetSnapshot = serde_json::from_str(args.str_arg("snapshot_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid snapshot_json: {e}")))?;
-    let overview_uri = args.str_arg("overview_uri")?;
-    let version = args.str_arg("version")?;
-    let update_source = args.str_arg("update_source")?;
-    let now = clock::now_utc();
-    let updated_at = args.opt_str("updated_at")?.unwrap_or(&now);
-    let selected_optional_rule_ids = args.get("selected_optional_rule_ids").map(|_| {
-        parse_str_list(args, "selected_optional_rule_ids")
-            .map(|list| list.into_iter().collect::<BTreeSet<String>>())
-    }).transpose()?;
+    let snapshot: RuleSetSnapshot = parse_json_arg(args, "snapshot_json")?;
+    let updated_at = timestamp_arg(args, "updated_at")?;
+    let selected_optional_rule_ids = args
+        .get("selected_optional_rule_ids")
+        .map(|_| {
+            parse_str_list(args, "selected_optional_rule_ids")
+                .map(|list| list.into_iter().collect::<BTreeSet<String>>())
+        })
+        .transpose()?;
 
     let record = generate_decision_record_skeleton(
         &snapshot,
         &SkeletonOptions {
-            version: version.to_string(),
-            last_updated: updated_at.to_string(),
-            update_source: update_source.to_string(),
-            overview_uri: overview_uri.to_string(),
+            version: args.str_arg("version")?.to_string(),
+            last_updated: updated_at,
+            update_source: args.str_arg("update_source")?.to_string(),
+            overview_uri: args.str_arg("overview_uri")?.to_string(),
             selected_optional_rule_ids,
         },
     );
@@ -492,42 +513,27 @@ fn run_generate_sdr(_service: &mut Service, args: &Value) -> Result<Value, ToolE
 }
 
 fn run_update_decision(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let mut record: DecisionRecord = serde_json::from_str(args.str_arg("decision_record_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid decision_record_json: {e}")))?;
-    let rule_id = args.str_arg("rule_id")?.to_string();
+    let mut record: DecisionRecord = parse_json_arg(args, "decision_record_json")?;
     let status: ImplementationStatus =
         serde_json::from_value(Value::String(args.str_arg("implementation_status")?.to_string()))
             .map_err(|e| ToolError::invalid(format!("invalid implementation_status: {e}")))?;
-    let implementation_explanation = args.str_arg("implementation_explanation")?.to_string();
-    let not_implemented_reason = args.opt_str("not_implemented_reason")?.map(str::to_string);
-    let customer_risk = args.opt_str("customer_risk")?.map(str::to_string);
-    let validation_statements = parse_str_list(args, "validation_statements")?;
-    let assessment_statements = parse_str_list(args, "assessment_statements")?;
-    let tests = parse_str_list(args, "tests")?;
-    let evidence: Vec<EvidenceReference> = if let Some(ev_raw) = args.opt_str("evidence_json")? {
-        serde_json::from_str(ev_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid evidence_json: {e}")))?
-    } else {
-        Vec::new()
-    };
-    let updated_by = args.str_arg("updated_by")?.to_string();
-    let now = clock::now_utc();
-    let last_updated = args.opt_str("last_updated")?.unwrap_or(&now).to_string();
+    let evidence: Vec<EvidenceReference> =
+        parse_opt_json_arg(args, "evidence_json")?.unwrap_or_default();
 
     update_rule_decision(
         &mut record,
         RuleDecisionUpdate {
-            rule_id,
+            rule_id: args.str_arg("rule_id")?.to_string(),
             implementation_status: status,
-            implementation_explanation,
-            not_implemented_reason,
-            customer_risk,
-            validation_statements,
-            assessment_statements,
-            tests,
+            implementation_explanation: args.str_arg("implementation_explanation")?.to_string(),
+            not_implemented_reason: args.opt_str("not_implemented_reason")?.map(str::to_string),
+            customer_risk: args.opt_str("customer_risk")?.map(str::to_string),
+            validation_statements: parse_str_list(args, "validation_statements")?,
+            assessment_statements: parse_str_list(args, "assessment_statements")?,
+            tests: parse_str_list(args, "tests")?,
             evidence,
-            last_updated,
-            updated_by,
+            last_updated: timestamp_arg(args, "last_updated")?,
+            updated_by: args.str_arg("updated_by")?.to_string(),
         },
     )
     .map_err(|e| ToolError::invalid(e.to_string()))?;
@@ -540,29 +546,19 @@ fn run_update_decision(_service: &mut Service, args: &Value) -> Result<Value, To
 }
 
 fn run_validate_package(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let snapshot: RuleSetSnapshot = serde_json::from_str(args.str_arg("snapshot_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid snapshot_json: {e}")))?;
-    let record: DecisionRecord = serde_json::from_str(args.str_arg("decision_record_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid decision_record_json: {e}")))?;
-    let sdr_json: Value = serde_json::from_str(args.str_arg("sdr_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid sdr_json: {e}")))?;
+    let snapshot: RuleSetSnapshot = parse_json_arg(args, "snapshot_json")?;
+    let record: DecisionRecord = parse_json_arg(args, "decision_record_json")?;
+    let sdr_json: Value = parse_json_arg(args, "sdr_json")?;
     let sdr_schema_json = args.str_arg("sdr_schema_json")?;
     let common_schema_json = args.str_arg("common_schema_json")?;
-    let now = clock::now_utc();
-    let executed_at = args.opt_str("executed_at")?.unwrap_or(&now);
+    let executed_at = timestamp_arg(args, "executed_at")?;
 
     let web_headers: Option<BTreeMap<String, String>> =
-        if let Some(obj) = args.get("web_headers").and_then(Value::as_object) {
-            let mut map = BTreeMap::new();
-            for (k, v) in obj {
-                if let Some(vs) = v.as_str() {
-                    map.insert(k.clone(), vs.to_string());
-                }
-            }
-            Some(map)
-        } else {
-            None
-        };
+        args.get("web_headers").and_then(Value::as_object).map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| v.as_str().map(|vs| (k.clone(), vs.to_string())))
+                .collect()
+        });
 
     let mut report = validate_fedramp_sdr(
         &snapshot,
@@ -571,14 +567,13 @@ fn run_validate_package(_service: &mut Service, args: &Value) -> Result<Value, T
         sdr_schema_json.as_bytes(),
         common_schema_json.as_bytes(),
         web_headers.as_ref(),
-        executed_at,
+        &executed_at,
     );
 
-    if let (Some(cpo_raw), Some(cpo_schema_raw)) =
-        (args.opt_str("cpo_json")?, args.opt_str("cpo_schema_json")?)
-    {
-        let cpo_json: Value = serde_json::from_str(cpo_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid cpo_json: {e}")))?;
+    if let (Some(cpo_json), Some(cpo_schema_raw)) = (
+        parse_opt_json_arg::<Value>(args, "cpo_json")?,
+        args.opt_str("cpo_schema_json")?,
+    ) {
         let cpo_res = validate_fedramp_cpo(
             &cpo_json,
             cpo_schema_raw.as_bytes(),
@@ -596,34 +591,28 @@ fn run_validate_package(_service: &mut Service, args: &Value) -> Result<Value, T
         report.cpo_schema_validation = Some(cpo_res);
     }
 
-    serde_json::to_value(report).map_err(|e| ToolError::new("internal", e.to_string()))
+    to_json_value(report)
 }
 
 fn run_render_markdown(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let record: DecisionRecord = serde_json::from_str(args.str_arg("decision_record_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid decision_record_json: {e}")))?;
-    let sdr_json: Value = serde_json::from_str(args.str_arg("sdr_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid sdr_json: {e}")))?;
-    let now = clock::now_utc();
-    let generated_at = args.opt_str("generated_at")?.unwrap_or(&now);
+    let record: DecisionRecord = parse_json_arg(args, "decision_record_json")?;
+    let sdr_json: Value = parse_json_arg(args, "sdr_json")?;
+    let generated_at = timestamp_arg(args, "generated_at")?;
 
-    let sdr_doc = render_sdr_markdown(&record, &sdr_json, generated_at, TOOL_VERSION);
+    let sdr_doc = render_sdr_markdown(&record, &sdr_json, &generated_at, TOOL_VERSION);
     let mut out = json!({
         "sdr": sdr_doc,
     });
-    if let Some(cpo_raw) = args.opt_str("cpo_json")? {
-        let cpo: CertificationPackageOverview = serde_json::from_str(cpo_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid cpo_json: {e}")))?;
+    if let Some(cpo) = parse_opt_json_arg::<CertificationPackageOverview>(args, "cpo_json")? {
         let cpo_json = cpo.to_fedramp_cpo_json(&record.metadata.ruleset_binding);
         let cpo_doc = render_cpo_markdown(
             &cpo,
             &cpo_json,
             &record.metadata.ruleset_binding,
-            generated_at,
+            &generated_at,
             TOOL_VERSION,
         );
-        out["cpo"] = serde_json::to_value(cpo_doc)
-            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        out["cpo"] = to_json_value(cpo_doc)?;
     }
     Ok(out)
 }
@@ -635,44 +624,36 @@ fn run_build_manifest(_service: &mut Service, args: &Value) -> Result<Value, Too
     let markdown = args.str_arg("markdown")?;
     let evidence_mode = parse_evidence_mode(args.opt_str("evidence_mode")?)?;
     let stage = parse_stage(args.opt_str("stage")?)?;
-    let now = clock::now_utc();
-    let created_at = args.opt_str("created_at")?.unwrap_or(&now);
+    let created_at = timestamp_arg(args, "created_at")?;
 
-    let record: DecisionRecord = serde_json::from_str(record_raw)
-        .map_err(|e| ToolError::invalid(format!("invalid decision_record_json: {e}")))?;
+    let record: DecisionRecord = parse_json_arg(args, "decision_record_json")?;
     let binding = &record.metadata.ruleset_binding;
 
     let mut artifacts = vec![
-        ArtifactDigest {
-            role: "decision_record".to_string(),
-            path_or_uri: "decision-record.json".to_string(),
-            media_type: "application/json".to_string(),
-            sha256: sha256_hex(record_raw.as_bytes()),
-            bytes: record_raw.len(),
-            schema_url: None,
-            schema_sha256: None,
-            bundled: true,
-        },
-        ArtifactDigest {
-            role: "fedramp_sdr".to_string(),
-            path_or_uri: "sdr.json".to_string(),
-            media_type: "application/json".to_string(),
-            sha256: sha256_hex(sdr_raw.as_bytes()),
-            bytes: sdr_raw.len(),
-            schema_url: Some(sorane_compliance::FEDRAMP_SDR_SCHEMA_ID.to_string()),
-            schema_sha256: None,
-            bundled: true,
-        },
-        ArtifactDigest {
-            role: "sdr_markdown".to_string(),
-            path_or_uri: "sdr.md".to_string(),
-            media_type: "text/markdown".to_string(),
-            sha256: sha256_hex(markdown.as_bytes()),
-            bytes: markdown.len(),
-            schema_url: None,
-            schema_sha256: None,
-            bundled: true,
-        },
+        ArtifactDigest::bundled(
+            "decision_record",
+            "decision-record.json",
+            "application/json",
+            record_raw.as_bytes(),
+            None,
+            None,
+        ),
+        ArtifactDigest::bundled(
+            "fedramp_sdr",
+            "sdr.json",
+            "application/json",
+            sdr_raw.as_bytes(),
+            Some(FEDRAMP_SDR_SCHEMA_ID.to_string()),
+            None,
+        ),
+        ArtifactDigest::bundled(
+            "sdr_markdown",
+            "sdr.md",
+            "text/markdown",
+            markdown.as_bytes(),
+            None,
+            None,
+        ),
         ArtifactDigest {
             role: "ruleset_profile".to_string(),
             path_or_uri: binding.source_url.clone(),
@@ -685,35 +666,18 @@ fn run_build_manifest(_service: &mut Service, args: &Value) -> Result<Value, Too
         },
     ];
 
-    let validation_summary = if let Some(rep_raw) = args.opt_str("validation_report_json")? {
-        let rep: sorane_compliance::ComplianceValidationReport = serde_json::from_str(rep_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid validation_report_json: {e}")))?;
-        let rep_sha = sha256_hex(rep_raw.as_bytes());
-        artifacts.push(ArtifactDigest {
-            role: "validation_report".to_string(),
-            path_or_uri: "validation-report.json".to_string(),
-            media_type: "application/json".to_string(),
-            sha256: rep_sha.clone(),
-            bytes: rep_raw.len(),
-            schema_url: None,
-            schema_sha256: None,
-            bundled: true,
-        });
-        Some(BundleValidationSummary {
-            executed_at: rep.executed_at.clone(),
-            schema_valid: rep.schema_validation.valid,
-            policy_valid: rep.rule_policy_validation.valid,
-            web_compat_valid: rep.web_compatibility_validation.as_ref().map(|w| w.valid),
-            validation_report_sha256: rep_sha,
-            issue_count: rep.total_issue_count(),
-        })
+    let validation_summary = if let Some((_, artifact, summary)) =
+        parse_validation_report_artifact(args)?
+    {
+        artifacts.push(artifact);
+        Some(summary)
     } else {
         None
     };
 
     let manifest = build_evidence_bundle_manifest(
         bundle_id,
-        created_at,
+        &created_at,
         TOOL_NAME,
         TOOL_VERSION,
         evidence_mode,
@@ -724,7 +688,7 @@ fn run_build_manifest(_service: &mut Service, args: &Value) -> Result<Value, Too
     );
     let manifest_sha256 = manifest.canonical_sha256();
     let submission_id = args.opt_str("submission_id")?.unwrap_or(bundle_id);
-    let submission = build_submission_binding(submission_id, created_at, &manifest, stage);
+    let submission = build_submission_binding(submission_id, &created_at, &manifest, stage);
 
     Ok(json!({
         "manifest": manifest,
@@ -734,27 +698,54 @@ fn run_build_manifest(_service: &mut Service, args: &Value) -> Result<Value, Too
 }
 
 fn run_diff_rulesets(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let old: RuleSetSnapshot = serde_json::from_str(args.str_arg("old_snapshot_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid old_snapshot_json: {e}")))?;
-    let new: RuleSetSnapshot = serde_json::from_str(args.str_arg("new_snapshot_json")?)
-        .map_err(|e| ToolError::invalid(format!("invalid new_snapshot_json: {e}")))?;
+    let old: RuleSetSnapshot = parse_json_arg(args, "old_snapshot_json")?;
+    let new: RuleSetSnapshot = parse_json_arg(args, "new_snapshot_json")?;
     let diff = diff_rule_sets(&old, &new);
     let mut out = json!({ "diff": diff });
-    if let Some(rec_raw) = args.opt_str("decision_record_json")? {
-        let record: DecisionRecord = serde_json::from_str(rec_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid decision_record_json: {e}")))?;
+    if let Some(record) = parse_opt_json_arg::<DecisionRecord>(args, "decision_record_json")? {
         let impacts = assess_decision_record_impact(&diff, &record);
-        out["impacts"] = serde_json::to_value(impacts)
-            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        out["impacts"] = to_json_value(impacts)?;
     }
     Ok(out)
 }
 
-fn write_bundle_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, ToolError> {
-    let path = dir.join(name);
-    fs::write(&path, bytes)
-        .map_err(|e| ToolError::new("internal", format!("{}: {e}", path.display())))?;
-    Ok(paths::shown(&path))
+struct BundleWriter<'a> {
+    dir: &'a Path,
+    written_files: Vec<String>,
+    artifacts: Vec<ArtifactDigest>,
+}
+
+impl<'a> BundleWriter<'a> {
+    fn new(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            written_files: Vec::new(),
+            artifacts: Vec::new(),
+        }
+    }
+
+    fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), ToolError> {
+        let path = self.dir.join(name);
+        fs::write(&path, bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", path.display())))?;
+        self.written_files.push(paths::shown(&path));
+        Ok(())
+    }
+
+    fn record(
+        &mut self,
+        role: &str,
+        filename: &str,
+        media_type: &str,
+        bytes: &[u8],
+        schema_url: Option<String>,
+    ) -> Result<(), ToolError> {
+        self.write_file(filename, bytes)?;
+        self.artifacts.push(ArtifactDigest::bundled(
+            role, filename, media_type, bytes, schema_url, None,
+        ));
+        Ok(())
+    }
 }
 
 fn run_export_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
@@ -767,65 +758,38 @@ fn run_export_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolE
     let sdr_raw = args.str_arg("sdr_json")?;
     let evidence_mode = parse_evidence_mode(args.opt_str("evidence_mode")?)?;
     let export_pdf = args.opt_bool("export_pdf")?.unwrap_or(false);
-    let now = clock::now_utc();
-    let created_at = args.opt_str("created_at")?.unwrap_or(&now);
+    let created_at = timestamp_arg(args, "created_at")?;
 
-    let record: DecisionRecord = serde_json::from_str(record_raw)
-        .map_err(|e| ToolError::invalid(format!("invalid decision_record_json: {e}")))?;
-    let sdr_val: Value = serde_json::from_str(sdr_raw)
-        .map_err(|e| ToolError::invalid(format!("invalid sdr_json: {e}")))?;
-    let sdr_rendered = render_sdr_markdown(&record, &sdr_val, created_at, TOOL_VERSION);
+    let record: DecisionRecord = parse_json_arg(args, "decision_record_json")?;
+    let sdr_val: Value = parse_json_arg(args, "sdr_json")?;
+    let sdr_rendered = render_sdr_markdown(&record, &sdr_val, &created_at, TOOL_VERSION);
 
-    let mut written_files = Vec::new();
-    let mut artifacts = Vec::new();
-
-    written_files.push(write_bundle_file(
-        &out_dir,
+    let mut bundle = BundleWriter::new(&out_dir);
+    bundle.record(
+        "decision_record",
         "decision-record.json",
+        "application/json",
         record_raw.as_bytes(),
-    )?);
-    artifacts.push(ArtifactDigest {
-        role: "decision_record".to_string(),
-        path_or_uri: "decision-record.json".to_string(),
-        media_type: "application/json".to_string(),
-        sha256: sha256_hex(record_raw.as_bytes()),
-        bytes: record_raw.len(),
-        schema_url: None,
-        schema_sha256: None,
-        bundled: true,
-    });
-
-    written_files.push(write_bundle_file(&out_dir, "sdr.json", sdr_raw.as_bytes())?);
-    artifacts.push(ArtifactDigest {
-        role: "fedramp_sdr".to_string(),
-        path_or_uri: "sdr.json".to_string(),
-        media_type: "application/json".to_string(),
-        sha256: sha256_hex(sdr_raw.as_bytes()),
-        bytes: sdr_raw.len(),
-        schema_url: Some(sorane_compliance::FEDRAMP_SDR_SCHEMA_ID.to_string()),
-        schema_sha256: None,
-        bundled: true,
-    });
-
-    written_files.push(write_bundle_file(
-        &out_dir,
+        None,
+    )?;
+    bundle.record(
+        "fedramp_sdr",
+        "sdr.json",
+        "application/json",
+        sdr_raw.as_bytes(),
+        Some(FEDRAMP_SDR_SCHEMA_ID.to_string()),
+    )?;
+    bundle.record(
+        "sdr_markdown",
         "sdr.md",
+        "text/markdown",
         sdr_rendered.markdown.as_bytes(),
-    )?);
-    artifacts.push(ArtifactDigest {
-        role: "sdr_markdown".to_string(),
-        path_or_uri: "sdr.md".to_string(),
-        media_type: "text/markdown".to_string(),
-        sha256: sdr_rendered.markdown_sha256.clone(),
-        bytes: sdr_rendered.markdown.len(),
-        schema_url: None,
-        schema_sha256: None,
-        bundled: true,
-    });
+        None,
+    )?;
 
-    if let Some(cpo_struct_raw) = args.opt_str("cpo_struct_json")? {
-        let cpo: CertificationPackageOverview = serde_json::from_str(cpo_struct_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid cpo_struct_json: {e}")))?;
+    if let Some(cpo) =
+        parse_opt_json_arg::<CertificationPackageOverview>(args, "cpo_struct_json")?
+    {
         let cpo_json = cpo.to_fedramp_cpo_json(&record.metadata.ruleset_binding);
         let cpo_bytes = serde_json::to_vec_pretty(&cpo_json)
             .map_err(|e| ToolError::new("internal", e.to_string()))?;
@@ -833,64 +797,31 @@ fn run_export_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolE
             &cpo,
             &cpo_json,
             &record.metadata.ruleset_binding,
-            created_at,
+            &created_at,
             TOOL_VERSION,
         );
-        written_files.push(write_bundle_file(&out_dir, "cpo.json", &cpo_bytes)?);
-        written_files.push(write_bundle_file(
-            &out_dir,
+        bundle.record(
+            "fedramp_cpo",
+            "cpo.json",
+            "application/json",
+            &cpo_bytes,
+            Some(FEDRAMP_CPO_SCHEMA_ID.to_string()),
+        )?;
+        bundle.record(
+            "cpo_markdown",
             "cpo.md",
+            "text/markdown",
             cpo_md.markdown.as_bytes(),
-        )?);
-        artifacts.push(ArtifactDigest {
-            role: "fedramp_cpo".to_string(),
-            path_or_uri: "cpo.json".to_string(),
-            media_type: "application/json".to_string(),
-            sha256: sha256_hex(&cpo_bytes),
-            bytes: cpo_bytes.len(),
-            schema_url: Some(sorane_compliance::FEDRAMP_CPO_SCHEMA_ID.to_string()),
-            schema_sha256: None,
-            bundled: true,
-        });
-        artifacts.push(ArtifactDigest {
-            role: "cpo_markdown".to_string(),
-            path_or_uri: "cpo.md".to_string(),
-            media_type: "text/markdown".to_string(),
-            sha256: cpo_md.markdown_sha256,
-            bytes: cpo_md.markdown.len(),
-            schema_url: None,
-            schema_sha256: None,
-            bundled: true,
-        });
+            None,
+        )?;
     }
 
-    let validation_summary = if let Some(rep_raw) = args.opt_str("validation_report_json")? {
-        let rep: sorane_compliance::ComplianceValidationReport = serde_json::from_str(rep_raw)
-            .map_err(|e| ToolError::invalid(format!("invalid validation_report_json: {e}")))?;
-        let rep_sha = sha256_hex(rep_raw.as_bytes());
-        written_files.push(write_bundle_file(
-            &out_dir,
-            "validation-report.json",
-            rep_raw.as_bytes(),
-        )?);
-        artifacts.push(ArtifactDigest {
-            role: "validation_report".to_string(),
-            path_or_uri: "validation-report.json".to_string(),
-            media_type: "application/json".to_string(),
-            sha256: rep_sha.clone(),
-            bytes: rep_raw.len(),
-            schema_url: None,
-            schema_sha256: None,
-            bundled: true,
-        });
-        Some(BundleValidationSummary {
-            executed_at: rep.executed_at.clone(),
-            schema_valid: rep.schema_validation.valid,
-            policy_valid: rep.rule_policy_validation.valid,
-            web_compat_valid: rep.web_compatibility_validation.as_ref().map(|w| w.valid),
-            validation_report_sha256: rep_sha,
-            issue_count: rep.total_issue_count(),
-        })
+    let validation_summary = if let Some((rep_raw, artifact, summary)) =
+        parse_validation_report_artifact(args)?
+    {
+        bundle.write_file("validation-report.json", rep_raw.as_bytes())?;
+        bundle.artifacts.push(artifact);
+        Some(summary)
     } else {
         None
     };
@@ -916,17 +847,13 @@ fn run_export_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolE
         )
         .map_err(|e| ToolError::invalid(format!("SDR PDF export failed: {e}")))?;
         sdr_pdf_page_count = Some(pdf_out.page_count);
-        written_files.push(write_bundle_file(&out_dir, "sdr.pdf", &pdf_out.pdf_bytes)?);
-        artifacts.push(ArtifactDigest {
-            role: "sdr_pdf".to_string(),
-            path_or_uri: "sdr.pdf".to_string(),
-            media_type: "application/pdf".to_string(),
-            sha256: sha256_hex(&pdf_out.pdf_bytes),
-            bytes: pdf_out.pdf_bytes.len(),
-            schema_url: None,
-            schema_sha256: None,
-            bundled: true,
-        });
+        bundle.record(
+            "sdr_pdf",
+            "sdr.pdf",
+            "application/pdf",
+            &pdf_out.pdf_bytes,
+            None,
+        )?;
     }
     #[cfg(target_arch = "wasm32")]
     if export_pdf {
@@ -936,23 +863,23 @@ fn run_export_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolE
 
     let manifest = build_evidence_bundle_manifest(
         bundle_id,
-        created_at,
+        &created_at,
         TOOL_NAME,
         TOOL_VERSION,
         evidence_mode,
         &record,
-        artifacts,
+        bundle.artifacts,
         validation_summary,
         &BTreeMap::new(),
     );
     let manifest_sha256 = manifest.canonical_sha256();
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| ToolError::new("internal", e.to_string()))?;
-    written_files.push(write_bundle_file(
-        &out_dir,
-        "evidence-bundle-manifest.json",
-        &manifest_bytes,
-    )?);
+    let mut written_files = bundle.written_files;
+    let manifest_path = out_dir.join("evidence-bundle-manifest.json");
+    fs::write(&manifest_path, &manifest_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", manifest_path.display())))?;
+    written_files.push(paths::shown(&manifest_path));
 
     let mut out = json!({
         "output_dir": paths::shown(&out_dir),
@@ -979,16 +906,14 @@ fn run_verify_jades(_service: &mut Service, args: &Value) -> Result<Value, ToolE
     let cert_refs: Vec<&[u8]> = cert_ders.iter().map(Vec::as_slice).collect();
 
     match kind {
-        "manifest" => {
-            let verified = verify_manifest_jades(compact_jades, &cert_refs)
-                .map_err(|e| ToolError::invalid(e.to_string()))?;
-            serde_json::to_value(verified).map_err(|e| ToolError::new("internal", e.to_string()))
-        }
-        "receipt" => {
-            let verified = verify_receipt_jades(compact_jades, &cert_refs)
-                .map_err(|e| ToolError::invalid(e.to_string()))?;
-            serde_json::to_value(verified).map_err(|e| ToolError::new("internal", e.to_string()))
-        }
+        "manifest" => to_json_value(
+            verify_manifest_jades(compact_jades, &cert_refs)
+                .map_err(|e| ToolError::invalid(e.to_string()))?,
+        ),
+        "receipt" => to_json_value(
+            verify_receipt_jades(compact_jades, &cert_refs)
+                .map_err(|e| ToolError::invalid(e.to_string()))?,
+        ),
         other => Err(ToolError::invalid(format!(
             "unsupported JAdES kind '{other}' (expected 'manifest' or 'receipt')"
         ))),

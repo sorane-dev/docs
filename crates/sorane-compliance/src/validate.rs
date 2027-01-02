@@ -92,6 +92,68 @@ impl ComplianceValidationReport {
     }
 }
 
+pub(crate) fn is_blank(opt: Option<&str>) -> bool {
+    opt.is_none_or(|s| s.trim().is_empty())
+}
+
+pub(crate) fn is_resolvable_http_uri(uri: &str) -> bool {
+    Url::parse(uri).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
+pub(crate) fn group_issues_by_rule_id<'a>(
+    issues: impl Iterator<Item = &'a ValidationIssue>,
+) -> BTreeMap<String, Vec<ValidationIssue>> {
+    let mut grouped: BTreeMap<String, Vec<ValidationIssue>> = BTreeMap::new();
+    for issue in issues {
+        if let Some(id) = &issue.rule_id {
+            grouped.entry(id.clone()).or_default().push(issue.clone());
+        }
+    }
+    grouped
+}
+
+pub(crate) fn item_id_from_array_path(
+    doc: &Value,
+    instance_path: &str,
+    array_key: &str,
+    id_field: &str,
+) -> Option<String> {
+    let rest = instance_path.strip_prefix('/')?.strip_prefix(array_key)?.strip_prefix('/')?;
+    let idx: usize = rest.split('/').next()?.parse().ok()?;
+    doc.get(array_key)
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.get(idx))
+        .and_then(|item| item.get(id_field))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+pub(crate) fn validate_schema_layer(
+    store: &SchemaStore,
+    schema_id: String,
+    schema_sha256: String,
+    doc: &Value,
+    map_rule_id: impl Fn(&str) -> Option<String>,
+) -> LayerResult {
+    let issues: Vec<ValidationIssue> = store
+        .validate(&schema_id, doc)
+        .into_iter()
+        .map(|err| ValidationIssue {
+            layer: ValidationLayer::Schema,
+            rule_id: map_rule_id(&err.instance_path),
+            path: err.instance_path,
+            code: err.keyword,
+            message: err.message,
+        })
+        .collect();
+    LayerResult {
+        valid: issues.is_empty(),
+        schema_url: Some(schema_id),
+        schema_sha256: Some(schema_sha256),
+        issues,
+    }
+}
+
 /// Validate a FedRAMP SDR JSON document and its originating [`DecisionRecord`]
 /// across all three layers:
 /// 1. Official FedRAMP JSON Schema (with rule ID attribution from array indices)
@@ -114,27 +176,10 @@ pub fn validate_fedramp_sdr(
         .register_bytes(FEDRAMP_SDR_SCHEMA_ID, sdr_schema_bytes)
         .unwrap_or_else(|_| (FEDRAMP_SDR_SCHEMA_ID.to_string(), String::new()));
 
-    let raw_schema_errors = store.validate(&sdr_schema_id, sdr_json);
-    let schema_issues: Vec<ValidationIssue> = raw_schema_errors
-        .into_iter()
-        .map(|err| {
-            let rule_id = rule_id_from_sdr_path(sdr_json, &err.instance_path);
-            ValidationIssue {
-                layer: ValidationLayer::Schema,
-                rule_id,
-                path: err.instance_path,
-                code: err.keyword,
-                message: err.message,
-            }
-        })
-        .collect();
-
-    let schema_validation = LayerResult {
-        valid: schema_issues.is_empty(),
-        schema_url: Some(sdr_schema_id),
-        schema_sha256: Some(sdr_schema_sha256),
-        issues: schema_issues,
-    };
+    let schema_validation =
+        validate_schema_layer(&store, sdr_schema_id, sdr_schema_sha256, sdr_json, |path| {
+            rule_id_from_sdr_path(sdr_json, path)
+        });
 
     let policy_issues = validate_fedramp_rule_policy(snapshot, record, sdr_json);
     let rule_policy_validation = LayerResult {
@@ -145,25 +190,17 @@ pub fn validate_fedramp_sdr(
     };
 
     let web_compatibility_validation = web_headers.map(validate_web_json_headers);
-
-    let mut issues_by_rule_id: BTreeMap<String, Vec<ValidationIssue>> = BTreeMap::new();
-    for issue in schema_validation
-        .issues
-        .iter()
-        .chain(rule_policy_validation.issues.iter())
-        .chain(
-            web_compatibility_validation
-                .iter()
-                .flat_map(|w| w.issues.iter()),
-        )
-    {
-        if let Some(id) = &issue.rule_id {
-            issues_by_rule_id
-                .entry(id.clone())
-                .or_default()
-                .push(issue.clone());
-        }
-    }
+    let issues_by_rule_id = group_issues_by_rule_id(
+        schema_validation
+            .issues
+            .iter()
+            .chain(rule_policy_validation.issues.iter())
+            .chain(
+                web_compatibility_validation
+                    .iter()
+                    .flat_map(|w| w.issues.iter()),
+            ),
+    );
 
     ComplianceValidationReport {
         executed_at: executed_at.to_string(),
@@ -189,38 +226,27 @@ pub fn validate_fedramp_cpo(
         .register_bytes(FEDRAMP_CPO_SCHEMA_ID, cpo_schema_bytes)
         .unwrap_or_else(|_| (FEDRAMP_CPO_SCHEMA_ID.to_string(), String::new()));
 
-    let mut issues: Vec<ValidationIssue> = store
-        .validate(&cpo_schema_id, cpo_json)
-        .into_iter()
-        .map(|err| ValidationIssue {
-            layer: ValidationLayer::Schema,
-            rule_id: Some("CPO-CSO-OVR".to_string()),
-            path: err.instance_path,
-            code: err.keyword,
-            message: err.message,
-        })
-        .collect();
+    let mut layer =
+        validate_schema_layer(&store, cpo_schema_id, cpo_schema_sha256, cpo_json, |_| {
+            Some("CPO-CSO-OVR".to_string())
+        });
 
     if cpo_json
         .get("contactInformation")
         .and_then(Value::as_array)
         .is_none_or(Vec::is_empty)
     {
-        issues.push(ValidationIssue {
+        layer.issues.push(ValidationIssue {
             layer: ValidationLayer::RulePolicy,
             rule_id: Some("CPO-CSO-MTD".to_string()),
             path: "/contactInformation".to_string(),
             code: "missing_responsible_official".to_string(),
             message: "At least one contact entry is required by CPO-CSO-MTD".to_string(),
         });
+        layer.valid = false;
     }
 
-    LayerResult {
-        valid: issues.is_empty(),
-        schema_url: Some(cpo_schema_id),
-        schema_sha256: Some(cpo_schema_sha256),
-        issues,
-    }
+    layer
 }
 
 /// Check HTTP response headers required for public JSON data per `FRC-CSO-JSN`.
@@ -230,53 +256,53 @@ pub fn validate_web_json_headers(headers: &BTreeMap<String, String>) -> LayerRes
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim()))
         .collect();
     let mut issues = Vec::new();
+    let mut push_web = |path: &str, code: &str, message: String| {
+        issues.push(ValidationIssue {
+            layer: ValidationLayer::WebCompatibility,
+            rule_id: Some("FRC-CSO-JSN".to_string()),
+            path: path.to_string(),
+            code: code.to_string(),
+            message,
+        });
+    };
 
     match normalized.get("content-type") {
         Some(ct) if ct.to_ascii_lowercase().starts_with("application/json") => {}
-        Some(ct) => issues.push(ValidationIssue {
-            layer: ValidationLayer::WebCompatibility,
-            rule_id: Some("FRC-CSO-JSN".to_string()),
-            path: "header:Content-Type".to_string(),
-            code: "invalid_content_type".to_string(),
-            message: format!("Content-Type must start with 'application/json', got '{ct}'"),
-        }),
-        None => issues.push(ValidationIssue {
-            layer: ValidationLayer::WebCompatibility,
-            rule_id: Some("FRC-CSO-JSN".to_string()),
-            path: "header:Content-Type".to_string(),
-            code: "missing_content_type".to_string(),
-            message: "Missing Content-Type: application/json header".to_string(),
-        }),
+        Some(ct) => push_web(
+            "header:Content-Type",
+            "invalid_content_type",
+            format!("Content-Type must start with 'application/json', got '{ct}'"),
+        ),
+        None => push_web(
+            "header:Content-Type",
+            "missing_content_type",
+            "Missing Content-Type: application/json header".to_string(),
+        ),
     }
 
     match normalized.get("x-content-type-options") {
         Some(v) if v.eq_ignore_ascii_case("nosniff") => {}
-        Some(v) => issues.push(ValidationIssue {
-            layer: ValidationLayer::WebCompatibility,
-            rule_id: Some("FRC-CSO-JSN".to_string()),
-            path: "header:X-Content-Type-Options".to_string(),
-            code: "invalid_nosniff".to_string(),
-            message: format!("X-Content-Type-Options must be 'nosniff', got '{v}'"),
-        }),
-        None => issues.push(ValidationIssue {
-            layer: ValidationLayer::WebCompatibility,
-            rule_id: Some("FRC-CSO-JSN".to_string()),
-            path: "header:X-Content-Type-Options".to_string(),
-            code: "missing_nosniff".to_string(),
-            message: "Missing X-Content-Type-Options: nosniff header".to_string(),
-        }),
+        Some(v) => push_web(
+            "header:X-Content-Type-Options",
+            "invalid_nosniff",
+            format!("X-Content-Type-Options must be 'nosniff', got '{v}'"),
+        ),
+        None => push_web(
+            "header:X-Content-Type-Options",
+            "missing_nosniff",
+            "Missing X-Content-Type-Options: nosniff header".to_string(),
+        ),
     }
 
-    match normalized.get("access-control-allow-origin") {
-        Some(v) if !v.is_empty() => {}
-        _ => issues.push(ValidationIssue {
-            layer: ValidationLayer::WebCompatibility,
-            rule_id: Some("FRC-CSO-JSN".to_string()),
-            path: "header:Access-Control-Allow-Origin".to_string(),
-            code: "missing_cors".to_string(),
-            message: "Missing Access-Control-Allow-Origin header for cross-origin JSON access"
-                .to_string(),
-        }),
+    if normalized
+        .get("access-control-allow-origin")
+        .is_none_or(|v| v.is_empty())
+    {
+        push_web(
+            "header:Access-Control-Allow-Origin",
+            "missing_cors",
+            "Missing Access-Control-Allow-Origin header for cross-origin JSON access".to_string(),
+        );
     }
 
     LayerResult {
@@ -285,6 +311,22 @@ pub fn validate_web_json_headers(headers: &BTreeMap<String, String>) -> LayerRes
         schema_sha256: None,
         issues,
     }
+}
+
+pub(crate) fn push_policy(
+    issues: &mut Vec<ValidationIssue>,
+    rule_id: &str,
+    path: String,
+    code: &str,
+    message: impl Into<String>,
+) {
+    issues.push(ValidationIssue {
+        layer: ValidationLayer::RulePolicy,
+        rule_id: Some(rule_id.to_string()),
+        path,
+        code: code.to_string(),
+        message: message.into(),
+    });
 }
 
 fn validate_fedramp_rule_policy(
@@ -296,29 +338,23 @@ fn validate_fedramp_rule_policy(
 
     // SDR-CSO-MTD: metadata is optional in JSON Schema but mandatory by rule.
     match sdr_json.get("metadata").and_then(Value::as_object) {
-        None => issues.push(ValidationIssue {
-            layer: ValidationLayer::RulePolicy,
-            rule_id: Some("SDR-CSO-MTD".to_string()),
-            path: "/metadata".to_string(),
-            code: "missing_metadata".to_string(),
-            message:
-                "SDR-CSO-MTD requires metadata (version, lastUpdated, updateSource) even though it is optional in JSON Schema"
-                    .to_string(),
-        }),
+        None => push_policy(
+            &mut issues,
+            "SDR-CSO-MTD",
+            "/metadata".to_string(),
+            "missing_metadata",
+            "SDR-CSO-MTD requires metadata (version, lastUpdated, updateSource) even though it is optional in JSON Schema",
+        ),
         Some(meta) => {
             for field in ["version", "lastUpdated", "updateSource"] {
-                if meta
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some("SDR-CSO-MTD".to_string()),
-                        path: format!("/metadata/{field}"),
-                        code: "missing_metadata_field".to_string(),
-                        message: format!("SDR-CSO-MTD requires non-empty metadata.{field}"),
-                    });
+                if is_blank(meta.get(field).and_then(Value::as_str)) {
+                    push_policy(
+                        &mut issues,
+                        "SDR-CSO-MTD",
+                        format!("/metadata/{field}"),
+                        "missing_metadata_field",
+                        format!("SDR-CSO-MTD requires non-empty metadata.{field}"),
+                    );
                 }
             }
         }
@@ -341,170 +377,120 @@ fn validate_fedramp_rule_policy(
             } else {
                 ("/fedRampRequirements", "missing_required_rule", "rule")
             };
-            issues.push(ValidationIssue {
-                layer: ValidationLayer::RulePolicy,
-                rule_id: Some(rule.rule_id.clone()),
-                path: path.to_string(),
-                code: code.to_string(),
-                message: format!(
+            push_policy(
+                &mut issues,
+                &rule.rule_id,
+                path.to_string(),
+                code,
+                format!(
                     "Applicable MUST {label} '{}' ({}) is missing from the decision record",
                     rule.rule_id, rule.name
                 ),
-            });
+            );
         }
     }
 
     // Check per-rule completeness requirements (SDR-CSO-FRR & SDR-CSX-KSI).
     for decision in &record.decisions {
-        let base_path = if decision.category == "KSI" {
-            format!("/keySecurityIndicators/{}", decision.rule_id)
-        } else {
-            format!("/fedRampRequirements/{}", decision.rule_id)
+        let section = match decision.category.as_str() {
+            "KSI" => "keySecurityIndicators",
+            "CTL" => "securityControls",
+            _ => "fedRampRequirements",
         };
+        let base_path = format!("/{section}/{}", decision.rule_id);
 
-        match decision.implementation_status {
-            ImplementationStatus::Implemented => {
-                if decision.implementation_explanation.trim().is_empty() {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/implementation_explanation"),
-                        code: "missing_implementation_explanation".to_string(),
-                        message: "Implemented rule requires an explanation of how it is implemented (SDR-CSO-FRR)".to_string(),
-                    });
-                }
+        if matches!(
+            decision.implementation_status,
+            ImplementationStatus::Implemented | ImplementationStatus::PartiallyImplemented
+        ) && decision.implementation_explanation.trim().is_empty()
+        {
+            push_policy(
+                &mut issues,
+                &decision.rule_id,
+                format!("{base_path}/implementation_explanation"),
+                "missing_implementation_explanation",
+                "Implemented or partially implemented rule requires an implementation explanation (SDR-CSO-FRR)",
+            );
+        }
+
+        if matches!(
+            decision.implementation_status,
+            ImplementationStatus::NotImplemented | ImplementationStatus::PartiallyImplemented
+        ) {
+            if is_blank(decision.not_implemented_reason.as_deref()) {
+                push_policy(
+                    &mut issues,
+                    &decision.rule_id,
+                    format!("{base_path}/not_implemented_reason"),
+                    "missing_not_implemented_reason",
+                    "Not-implemented or partially implemented rule requires a reason (SDR-CSO-FRR)",
+                );
             }
-            ImplementationStatus::NotImplemented => {
-                if decision
-                    .not_implemented_reason
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/not_implemented_reason"),
-                        code: "missing_not_implemented_reason".to_string(),
-                        message: "Not-implemented rule requires a reason (SDR-CSO-FRR)".to_string(),
-                    });
-                }
-                if decision
-                    .customer_risk
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/customer_risk"),
-                        code: "missing_customer_risk".to_string(),
-                        message: "Not-implemented rule requires resulting customer risk (SDR-CSO-FRR)".to_string(),
-                    });
-                }
+            if is_blank(decision.customer_risk.as_deref()) {
+                push_policy(
+                    &mut issues,
+                    &decision.rule_id,
+                    format!("{base_path}/customer_risk"),
+                    "missing_customer_risk",
+                    "Not-implemented or partially implemented rule requires resulting customer risk (SDR-CSO-FRR)",
+                );
             }
-            ImplementationStatus::PartiallyImplemented => {
-                if decision.implementation_explanation.trim().is_empty() {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/implementation_explanation"),
-                        code: "missing_implementation_explanation".to_string(),
-                        message: "Partially implemented rule requires an implementation explanation (SDR-CSO-FRR)".to_string(),
-                    });
-                }
-                if decision
-                    .not_implemented_reason
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/not_implemented_reason"),
-                        code: "missing_not_implemented_reason".to_string(),
-                        message: "Partially implemented rule requires a reason for the gap (SDR-CSO-FRR)".to_string(),
-                    });
-                }
-                if decision
-                    .customer_risk
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/customer_risk"),
-                        code: "missing_customer_risk".to_string(),
-                        message: "Partially implemented rule requires customer risk explanation (SDR-CSO-FRR)".to_string(),
-                    });
-                }
-            }
-            ImplementationStatus::NotApplicable => {
-                if decision
-                    .not_implemented_reason
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty())
-                {
-                    issues.push(ValidationIssue {
-                        layer: ValidationLayer::RulePolicy,
-                        rule_id: Some(decision.rule_id.clone()),
-                        path: format!("{base_path}/not_implemented_reason"),
-                        code: "missing_na_rationale".to_string(),
-                        message: "Not-applicable rule requires a rationale".to_string(),
-                    });
-                }
-            }
+        } else if decision.implementation_status == ImplementationStatus::NotApplicable
+            && is_blank(decision.not_implemented_reason.as_deref())
+        {
+            push_policy(
+                &mut issues,
+                &decision.rule_id,
+                format!("{base_path}/not_implemented_reason"),
+                "missing_na_rationale",
+                "Not-applicable rule requires a rationale",
+            );
         }
 
         // Every referenced evidence item must be a resolvable http/https URI.
         for (idx, ev) in decision.evidence.iter().enumerate() {
-            let valid_http_uri = Url::parse(&ev.uri)
-                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
-            if !valid_http_uri {
-                issues.push(ValidationIssue {
-                    layer: ValidationLayer::RulePolicy,
-                    rule_id: Some(decision.rule_id.clone()),
-                    path: format!("{base_path}/evidence/{idx}/uri"),
-                    code: "unresolvable_evidence_uri".to_string(),
-                    message: format!(
+            if !is_resolvable_http_uri(&ev.uri) {
+                push_policy(
+                    &mut issues,
+                    &decision.rule_id,
+                    format!("{base_path}/evidence/{idx}/uri"),
+                    "unresolvable_evidence_uri",
+                    format!(
                         "Supporting evidence URI '{}' must be a fully resolvable http(s) URI (SDR-CSO-FRR)",
                         ev.uri
                     ),
-                });
+                );
             }
         }
 
         // SDR-CSX-KSI: addressed KSIs must include validation, assessment, and evidence.
         if decision.category == "KSI" {
             if decision.validation_statements.is_empty() {
-                issues.push(ValidationIssue {
-                    layer: ValidationLayer::RulePolicy,
-                    rule_id: Some(decision.rule_id.clone()),
-                    path: format!("{base_path}/validation_statements"),
-                    code: "missing_ksi_validation".to_string(),
-                    message: "SDR-CSX-KSI requires a validation statement for each addressed KSI"
-                        .to_string(),
-                });
+                push_policy(
+                    &mut issues,
+                    &decision.rule_id,
+                    format!("{base_path}/validation_statements"),
+                    "missing_ksi_validation",
+                    "SDR-CSX-KSI requires a validation statement for each addressed KSI",
+                );
             }
             if decision.assessment_statements.is_empty() {
-                issues.push(ValidationIssue {
-                    layer: ValidationLayer::RulePolicy,
-                    rule_id: Some(decision.rule_id.clone()),
-                    path: format!("{base_path}/assessment_statements"),
-                    code: "missing_ksi_assessment".to_string(),
-                    message: "SDR-CSX-KSI requires an assessment/verification statement for each addressed KSI"
-                        .to_string(),
-                });
+                push_policy(
+                    &mut issues,
+                    &decision.rule_id,
+                    format!("{base_path}/assessment_statements"),
+                    "missing_ksi_assessment",
+                    "SDR-CSX-KSI requires an assessment/verification statement for each addressed KSI",
+                );
             }
             if decision.evidence.is_empty() {
-                issues.push(ValidationIssue {
-                    layer: ValidationLayer::RulePolicy,
-                    rule_id: Some(decision.rule_id.clone()),
-                    path: format!("{base_path}/evidence"),
-                    code: "missing_ksi_evidence".to_string(),
-                    message: "SDR-CSX-KSI requires supporting evidence for each addressed KSI"
-                        .to_string(),
-                });
+                push_policy(
+                    &mut issues,
+                    &decision.rule_id,
+                    format!("{base_path}/evidence"),
+                    "missing_ksi_evidence",
+                    "SDR-CSX-KSI requires supporting evidence for each addressed KSI",
+                );
             }
         }
     }
@@ -514,15 +500,15 @@ fn validate_fedramp_rule_policy(
         let required_set: BTreeSet<&str> = CLASS_A_REQUIRED_KSIS.into_iter().collect();
         for req_ksi in &CLASS_A_REQUIRED_KSIS {
             if !decisions_by_id.contains_key(req_ksi) {
-                issues.push(ValidationIssue {
-                    layer: ValidationLayer::RulePolicy,
-                    rule_id: Some((*req_ksi).to_string()),
-                    path: "/keySecurityIndicators".to_string(),
-                    code: "missing_required_class_a_ksi".to_string(),
-                    message: format!(
+                push_policy(
+                    &mut issues,
+                    req_ksi,
+                    "/keySecurityIndicators".to_string(),
+                    "missing_required_class_a_ksi",
+                    format!(
                         "FRC-CLA-KSI requires Class A KSI '{req_ksi}' in the Security Decision Record"
                     ),
-                });
+                );
             }
         }
 
@@ -532,45 +518,38 @@ fn validate_fedramp_rule_policy(
             .filter(|d| d.category == "KSI" && !required_set.contains(d.rule_id.as_str()))
             .count();
         if optional_count < CLASS_A_OPTIONAL_KSI_MINIMUM {
-            issues.push(ValidationIssue {
-                layer: ValidationLayer::RulePolicy,
-                rule_id: Some("FRC-CLA-KSI".to_string()),
-                path: "/keySecurityIndicators".to_string(),
-                code: "insufficient_optional_ksis".to_string(),
-                message: format!(
+            push_policy(
+                &mut issues,
+                "FRC-CLA-KSI",
+                "/keySecurityIndicators".to_string(),
+                "insufficient_optional_ksis",
+                format!(
                     "FRC-CLA-KSI requires at least {CLASS_A_OPTIONAL_KSI_MINIMUM} optional KSIs in addition to the 3 required KSIs, found {optional_count}"
                 ),
-            });
+            );
         }
     }
 
     issues
 }
 
-/// Extract the `frrID` or `ksiId` corresponding to a JSON Schema error's
+/// Extract the `frrID`, `ksiId`, or `controlId` corresponding to a JSON Schema error's
 /// `instance_path` so failures are reported per rule ID.
 fn rule_id_from_sdr_path(sdr_json: &Value, instance_path: &str) -> Option<String> {
-    if let Some(rest) = instance_path.strip_prefix("/fedRampRequirements/") {
-        let idx_str = rest.split('/').next()?;
-        let idx: usize = idx_str.parse().ok()?;
-        return sdr_json
-            .get("fedRampRequirements")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.get(idx))
-            .and_then(|item| item.get("frrID"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+    if let Some(id) =
+        item_id_from_array_path(sdr_json, instance_path, "fedRampRequirements", "frrID")
+    {
+        return Some(id);
     }
-    if let Some(rest) = instance_path.strip_prefix("/keySecurityIndicators/") {
-        let idx_str = rest.split('/').next()?;
-        let idx: usize = idx_str.parse().ok()?;
-        return sdr_json
-            .get("keySecurityIndicators")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.get(idx))
-            .and_then(|item| item.get("ksiId"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+    if let Some(id) =
+        item_id_from_array_path(sdr_json, instance_path, "keySecurityIndicators", "ksiId")
+    {
+        return Some(id);
+    }
+    if let Some(id) =
+        item_id_from_array_path(sdr_json, instance_path, "securityControls", "controlId")
+    {
+        return Some(id);
     }
     if instance_path.starts_with("/metadata") {
         return Some("SDR-CSO-MTD".to_string());

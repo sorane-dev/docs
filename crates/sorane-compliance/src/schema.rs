@@ -52,31 +52,21 @@ impl SchemaStore {
         bytes: &[u8],
     ) -> Result<(String, String), ComplianceError> {
         let root: Value = serde_json::from_slice(bytes)?;
-        let id = root
-            .get("$id")
-            .and_then(Value::as_str)
-            .unwrap_or(fallback_id)
-            .to_string();
-        let sha256 = sha256_hex(bytes);
-        self.schemas.insert(
-            id.clone(),
-            StoredSchema {
-                id: id.clone(),
-                sha256: sha256.clone(),
-                root,
-            },
-        );
-        Ok((id, sha256))
+        Ok(self.insert_schema(fallback_id, root, sha256_hex(bytes)))
     }
 
     /// Register an already-parsed schema value under its `$id` (or `fallback_id`).
     pub fn register_value(&mut self, fallback_id: &str, root: Value) -> (String, String) {
+        let sha256 = crate::hash::canonical_json_sha256(&root);
+        self.insert_schema(fallback_id, root, sha256)
+    }
+
+    fn insert_schema(&mut self, fallback_id: &str, root: Value, sha256: String) -> (String, String) {
         let id = root
             .get("$id")
             .and_then(Value::as_str)
             .unwrap_or(fallback_id)
             .to_string();
-        let sha256 = crate::hash::canonical_json_sha256(&root);
         self.schemas.insert(
             id.clone(),
             StoredSchema {

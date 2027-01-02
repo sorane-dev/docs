@@ -62,17 +62,7 @@ pub fn fetch_cr26_profile_with_transport(
 ) -> Result<FetchedCr26Bundle, ComplianceError> {
     let manifest_bytes = fetch_https_bytes(transport, manifest_url, "CR26 manifest")?;
     let manifest: Cr26Manifest = serde_json::from_slice(&manifest_bytes)?;
-    let pair = manifest
-        .profiles
-        .get(profile_key)
-        .ok_or_else(|| ComplianceError::ProfileNotFound {
-            profile: profile_key.to_string(),
-        })?;
-    let asset = if use_minified {
-        &pair.minified
-    } else {
-        &pair.formatted
-    };
+    let asset = manifest.select_asset(profile_key, use_minified)?;
 
     let profile_bytes = fetch_https_bytes(transport, &asset.url, &format!("profile '{profile_key}'"))?;
     let schema_bytes = fetch_https_bytes(transport, &manifest.schema_url, "CR26 rules schema")?;

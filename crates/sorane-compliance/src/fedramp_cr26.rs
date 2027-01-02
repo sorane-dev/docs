@@ -16,7 +16,7 @@ use crate::core::{
     RuleSchemaRef, RuleSetBinding, RuleSetSnapshot,
 };
 use crate::error::ComplianceError;
-use crate::hash::{canonical_json_sha256, sha256_eq, sha256_hex};
+use crate::hash::{sha256_hex, verify_sha256_or_err};
 use crate::schema::{SchemaStore, SchemaValidationError};
 
 pub const FEDRAMP_CR26_REGIME: &str = "fedramp-cr26";
@@ -70,6 +70,27 @@ pub struct Cr26Manifest {
     pub profiles: BTreeMap<String, Cr26VariantPair>,
 }
 
+impl Cr26Manifest {
+    /// Look up the requested profile asset (formatted or minified) in `self.profiles`.
+    pub fn select_asset(
+        &self,
+        profile_key: &str,
+        use_minified: bool,
+    ) -> Result<&Cr26AssetEntry, ComplianceError> {
+        let pair =
+            self.profiles
+                .get(profile_key)
+                .ok_or_else(|| ComplianceError::ProfileNotFound {
+                    profile: profile_key.to_string(),
+                })?;
+        Ok(if use_minified {
+            &pair.minified
+        } else {
+            &pair.formatted
+        })
+    }
+}
+
 /// Parameters for importing a single CR26 provider profile offline.
 #[derive(Clone, Debug)]
 pub struct Cr26ImportRequest<'a> {
@@ -92,39 +113,24 @@ pub fn import_cr26_profile(req: &Cr26ImportRequest<'_>) -> Result<RuleSetSnapsho
     let manifest: Cr26Manifest = serde_json::from_slice(req.manifest_bytes)?;
     let manifest_sha256 = sha256_hex(req.manifest_bytes);
 
-    let pair = manifest
-        .profiles
-        .get(req.profile_key)
-        .ok_or_else(|| ComplianceError::ProfileNotFound {
-            profile: req.profile_key.to_string(),
-        })?;
-    let asset = if req.use_minified {
-        &pair.minified
-    } else {
-        &pair.formatted
+    let asset = manifest.select_asset(req.profile_key, req.use_minified)?;
+    let source_url = asset.url.clone();
+    let actual_profile_sha256 = verify_sha256_or_err(
+        req.profile_bytes,
+        &asset.sha256,
+        format!("profile '{}'", req.profile_key),
+        &source_url,
+    )?;
+
+    let actual_schema_sha256 = match req.expected_schema_sha256 {
+        Some(expected_schema) => verify_sha256_or_err(
+            req.schema_bytes,
+            expected_schema,
+            "rules schema",
+            &manifest.schema_url,
+        )?,
+        None => sha256_hex(req.schema_bytes),
     };
-
-    let actual_profile_sha256 = sha256_hex(req.profile_bytes);
-    if !sha256_eq(&actual_profile_sha256, &asset.sha256) {
-        return Err(ComplianceError::ChecksumMismatch {
-            target: format!("profile '{}'", req.profile_key),
-            url: asset.url.clone(),
-            expected_sha256: asset.sha256.to_ascii_lowercase(),
-            actual_sha256: actual_profile_sha256,
-        });
-    }
-
-    let actual_schema_sha256 = sha256_hex(req.schema_bytes);
-    if let Some(expected_schema) = req.expected_schema_sha256
-        && !sha256_eq(&actual_schema_sha256, expected_schema)
-    {
-        return Err(ComplianceError::ChecksumMismatch {
-            target: "rules schema".to_string(),
-            url: manifest.schema_url.clone(),
-            expected_sha256: expected_schema.to_ascii_lowercase(),
-            actual_sha256: actual_schema_sha256,
-        });
-    }
 
     let profile_val: Value = serde_json::from_slice(req.profile_bytes)?;
     let schema_val: Value = serde_json::from_slice(req.schema_bytes)?;
@@ -167,7 +173,7 @@ pub fn import_cr26_profile(req: &Cr26ImportRequest<'_>) -> Result<RuleSetSnapsho
         profile: req.profile_key.to_string(),
         certification_type: cert_type,
         certification_class: cert_class,
-        source_url: asset.url.clone(),
+        source_url,
         manifest_url: req.manifest_url.to_string(),
         manifest_sha256,
         profile_sha256: actual_profile_sha256,
@@ -493,8 +499,7 @@ fn normalize_date_only(raw: &str) -> Option<String> {
 /// Project a canonical [`DecisionRecord`] into FedRAMP SDR JSON conforming to
 /// `fedramp-security-decision-record-schema-2026-06-24.json`.
 pub fn to_fedramp_sdr_json(record: &DecisionRecord) -> Value {
-    let record_sha256 =
-        canonical_json_sha256(&serde_json::to_value(record).expect("record serializes"));
+    let record_sha256 = record.canonical_sha256();
     let binding = &record.metadata.ruleset_binding;
 
     let mut frr_items = Vec::new();

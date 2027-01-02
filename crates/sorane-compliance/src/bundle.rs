@@ -37,6 +37,29 @@ pub struct ArtifactDigest {
     pub bundled: bool,
 }
 
+impl ArtifactDigest {
+    /// Construct a bundled artifact digest directly from its raw bytes.
+    pub fn bundled(
+        role: impl Into<String>,
+        path: impl Into<String>,
+        media_type: impl Into<String>,
+        bytes: &[u8],
+        schema_url: Option<String>,
+        schema_sha256: Option<String>,
+    ) -> Self {
+        Self {
+            role: role.into(),
+            path_or_uri: path.into(),
+            media_type: media_type.into(),
+            sha256: sha256_hex(bytes),
+            bytes: bytes.len(),
+            schema_url,
+            schema_sha256,
+            bundled: true,
+        }
+    }
+}
+
 /// Evidence item entry indexed in [`EvidenceBundleManifest`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceManifestEntry {
@@ -62,6 +85,26 @@ pub struct BundleValidationSummary {
     pub web_compat_valid: Option<bool>,
     pub validation_report_sha256: String,
     pub issue_count: usize,
+}
+
+impl BundleValidationSummary {
+    /// Summarize a [`crate::validate::ComplianceValidationReport`] paired with its raw SHA-256.
+    pub fn from_report(
+        report: &crate::validate::ComplianceValidationReport,
+        validation_report_sha256: String,
+    ) -> Self {
+        Self {
+            executed_at: report.executed_at.clone(),
+            schema_valid: report.schema_validation.valid,
+            policy_valid: report.rule_policy_validation.valid,
+            web_compat_valid: report
+                .web_compatibility_validation
+                .as_ref()
+                .map(|w| w.valid),
+            validation_report_sha256,
+            issue_count: report.total_issue_count(),
+        }
+    }
 }
 
 /// Complete manifest binding ruleset version, schemas, SDR/CPO artifacts,

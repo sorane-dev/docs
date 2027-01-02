@@ -29,7 +29,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 1. Import CR26.v33 20x-a profile.
     let snapshot = service
         .call(
-            "app_import_cr26_ruleset",
+            "app_get_cr26_ruleset",
             &json!({
                 "manifest_json": MANIFEST_JSON,
                 "manifest_url": "https://www.fedramp.gov/2026/sources/latest/manifest.json",
@@ -46,7 +46,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 2. Generate canonical decision record & SDR skeleton.
     let generated = service
         .call(
-            "app_generate_compliance_sdr",
+            "app_get_compliance_sdr",
             &json!({
                 "snapshot_json": snapshot_json,
                 "overview_uri": "https://trust.example.com/scw/cpo.json",
@@ -69,7 +69,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 3. Update one rule decision.
     let updated = service
         .call(
-            "app_update_compliance_decision",
+            "app_set_compliance_decision",
             &json!({
                 "decision_record_json": rec_json,
                 "rule_id": "SDR-CSO-FRR",
@@ -91,7 +91,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 4. Validate (schema valid, policy issues expected for untouched skeleton rules).
     let validation = service
         .call(
-            "app_validate_compliance_package",
+            "app_get_compliance_validation",
             &json!({
                 "snapshot_json": snapshot_json,
                 "decision_record_json": updated_rec_json,
@@ -115,7 +115,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 5. Render Markdown.
     let rendered = service
         .call(
-            "app_render_compliance_markdown",
+            "app_export_compliance_markdown",
             &json!({
                 "decision_record_json": updated_rec_json,
                 "sdr_json": updated_sdr_json,
@@ -129,7 +129,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 6. Build manifest & submission binding.
     let built = service
         .call(
-            "app_build_evidence_bundle_manifest",
+            "app_get_compliance_manifest",
             &json!({
                 "bundle_id": "mcp-bundle-001",
                 "submission_id": "mcp-sub-001",
@@ -174,7 +174,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     // 8. Diff snapshots.
     let diff_res = service
         .call(
-            "app_diff_compliance_rulesets",
+            "app_get_compliance_ruleset_diff",
             &json!({
                 "old_snapshot_json": snapshot_json,
                 "new_snapshot_json": snapshot_json,
@@ -231,7 +231,7 @@ fn compliance_mcp_tools_run_end_to_end() {
 
     // 10. Verify JAdES and ASiC-E verification tools reject malformed/unsigned inputs cleanly.
     let bad_jades = service.call(
-        "app_verify_compliance_jades",
+        "app_get_compliance_jades_verification",
         &json!({
             "compact_jades": "not.a.jades",
             "kind": "manifest",
@@ -243,7 +243,7 @@ fn compliance_mcp_tools_run_end_to_end() {
     let asice_path = dir.path().join("invalid.asice");
     std::fs::write(&asice_path, b"not-a-zip").unwrap();
     let bad_asice = service.call(
-        "app_verify_compliance_asice",
+        "app_get_compliance_asice_verification",
         &json!({
             "path": asice_path.to_string_lossy(),
             "validation_time_unix": 1798718400
@@ -268,7 +268,7 @@ fn compliance_mcp_reuses_core_tools_for_jp_ismap() {
 
     let snapshot = service
         .call(
-            "app_import_ismap_ruleset",
+            "app_get_ismap_ruleset",
             &json!({
                 "manifest_json": ISMAP_MANIFEST,
                 "manifest_url": "https://sorane.dev/rules/jp-ismap/manifest.json",
@@ -284,7 +284,7 @@ fn compliance_mcp_reuses_core_tools_for_jp_ismap() {
 
     let generated = service
         .call(
-            "app_generate_compliance_sdr",
+            "app_get_compliance_sdr",
             &json!({
                 "snapshot_json": snapshot_json,
                 "overview_uri": "https://trust.example.jp/ismap/overview.json",
@@ -298,7 +298,7 @@ fn compliance_mcp_reuses_core_tools_for_jp_ismap() {
 
     let updated = service
         .call(
-            "app_update_compliance_decision",
+            "app_set_compliance_decision",
             &json!({
                 "decision_record_json": rec_json,
                 "rule_id": "CT-01-01",
@@ -313,7 +313,7 @@ fn compliance_mcp_reuses_core_tools_for_jp_ismap() {
 
     let diff = service
         .call(
-            "app_diff_compliance_rulesets",
+            "app_get_compliance_ruleset_diff",
             &json!({
                 "old_snapshot_json": snapshot_json,
                 "new_snapshot_json": snapshot_json,

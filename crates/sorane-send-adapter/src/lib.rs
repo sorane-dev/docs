@@ -27,22 +27,25 @@ pub use send_types;
 pub const SORANESEND_COMPLIANCE_SUBMISSION_CONTENT_TYPE: &str =
     "application/vnd.sorane.compliance.submission+json;version=1";
 
-/// Seals a `soraneDocs` [`KeyHandoffEnvelope`] into a `soraneSend` COSE Sign-then-Encrypt
-/// envelope under the active [`AgilityPolicy`].
-pub fn seal_key_handoff_for_send<S: CoseSigner + ?Sized>(
-    envelope: &KeyHandoffEnvelope,
+#[allow(clippy::too_many_arguments)]
+fn seal_inline_json_for_send<S: CoseSigner + ?Sized, T: serde::Serialize>(
+    value: &T,
+    content_type: &str,
+    envelope_label: &str,
+    filename: String,
+    doc_sha256: &str,
     thread_id: Option<&str>,
     sender_signing_key: &S,
     recipient_manifest: &EndpointManifest,
     policy: &AgilityPolicy,
     now_sec: u64,
+    context: &str,
 ) -> Result<(EnvelopeId, Vec<u8>), String> {
-    let submission = to_soranesend_submission(envelope, thread_id)?;
-    let bytes = serde_json::to_vec(&submission)
-        .map_err(|e| format!("failed to serialize soraneSend submission: {e}"))?;
+    let bytes = serde_json::to_vec(value)
+        .map_err(|e| format!("failed to serialize {context}: {e}"))?;
     let payload = DeliveryPayload {
-        kind: SORANESEND_KEY_HANDOFF_CONTENT_TYPE.to_string(),
-        filename: Some(format!("{}.handoff.json", envelope.handoff_id)),
+        kind: content_type.to_string(),
+        filename: Some(filename),
         body: DeliveryBody::Inline {
             bytes_b64: Base64UrlUnpadded::encode_string(&bytes),
         },
@@ -51,7 +54,7 @@ pub fn seal_key_handoff_for_send<S: CoseSigner + ?Sized>(
         act: None,
     };
     let opts = SealEnvelopeOptions {
-        doc_sha256: Some(&envelope.document.sha256),
+        doc_sha256: Some(doc_sha256),
         call_id: thread_id,
         now_sec,
         agility_policy: Some(policy),
@@ -59,26 +62,27 @@ pub fn seal_key_handoff_for_send<S: CoseSigner + ?Sized>(
     seal_delivery_envelope_with_options(
         sender_signing_key,
         recipient_manifest,
-        &envelope.handoff_id,
-        SORANESEND_KEY_HANDOFF_CONTENT_TYPE,
+        envelope_label,
+        content_type,
         &payload,
         &opts,
     )
-    .map_err(|e| format!("failed to seal soraneSend envelope: {e}"))
+    .map_err(|e| format!("failed to seal {context} soraneSend envelope: {e}"))
 }
 
-/// Opens and verifies a `soraneSend` COSE envelope under `policy` and parses the inner
-/// `sorane.send.docs_submission.v1` JSON payload.
-pub fn open_key_handoff_from_send(
+#[allow(clippy::too_many_arguments)]
+fn open_inline_json_from_send<T: serde::de::DeserializeOwned>(
     cose_bytes: &[u8],
     recipient_keys: &[&EncryptionPrivateKey],
     expected_recipient_did: &DidJwk,
     sender_manifest: &EndpointManifest,
+    expected_content_type: &str,
     doc_sha256: Option<&str>,
     call_id: Option<&str>,
     policy: &AgilityPolicy,
     now_sec: u64,
-) -> Result<serde_json::Value, String> {
+    context: &str,
+) -> Result<(EnvelopeId, T), String> {
     let opts = OpenEnvelopeOptions {
         sender_manifest: Some(sender_manifest),
         recipient_aliases: &[],
@@ -96,17 +100,72 @@ pub fn open_key_handoff_from_send(
         expected_recipient_did,
         &opts,
     )
-    .map_err(|e| format!("failed to open soraneSend envelope: {e}"))?;
-    if opened.envelope.payload.kind != SORANESEND_KEY_HANDOFF_CONTENT_TYPE {
+    .map_err(|e| format!("failed to open {context} soraneSend envelope: {e}"))?;
+    if opened.envelope.payload.kind != expected_content_type {
         return Err(format!("unexpected payload kind: {}", opened.envelope.payload.kind));
     }
     let DeliveryBody::Inline { bytes_b64 } = opened.envelope.payload.body else {
-        return Err("expected inline delivery body for key handoff".to_string());
+        return Err(format!("expected inline delivery body for {context}"));
     };
     let bytes = Base64UrlUnpadded::decode_vec(&bytes_b64)
-        .map_err(|e| format!("invalid base64url handoff body: {e}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid key handoff JSON payload: {e}"))
+        .map_err(|e| format!("invalid base64url {context} body: {e}"))?;
+    let decoded: T = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid {context} JSON payload: {e}"))?;
+    Ok((opened.envelope.envelope_id, decoded))
+}
+
+/// Seals a `soraneDocs` [`KeyHandoffEnvelope`] into a `soraneSend` COSE Sign-then-Encrypt
+/// envelope under the active [`AgilityPolicy`].
+pub fn seal_key_handoff_for_send<S: CoseSigner + ?Sized>(
+    envelope: &KeyHandoffEnvelope,
+    thread_id: Option<&str>,
+    sender_signing_key: &S,
+    recipient_manifest: &EndpointManifest,
+    policy: &AgilityPolicy,
+    now_sec: u64,
+) -> Result<(EnvelopeId, Vec<u8>), String> {
+    let submission = to_soranesend_submission(envelope, thread_id)?;
+    seal_inline_json_for_send(
+        &submission,
+        SORANESEND_KEY_HANDOFF_CONTENT_TYPE,
+        &envelope.handoff_id,
+        format!("{}.handoff.json", envelope.handoff_id),
+        &envelope.document.sha256,
+        thread_id,
+        sender_signing_key,
+        recipient_manifest,
+        policy,
+        now_sec,
+        "key handoff",
+    )
+}
+
+/// Opens and verifies a `soraneSend` COSE envelope under `policy` and parses the inner
+/// `sorane.send.docs_submission.v1` JSON payload.
+#[allow(clippy::too_many_arguments)]
+pub fn open_key_handoff_from_send(
+    cose_bytes: &[u8],
+    recipient_keys: &[&EncryptionPrivateKey],
+    expected_recipient_did: &DidJwk,
+    sender_manifest: &EndpointManifest,
+    doc_sha256: Option<&str>,
+    call_id: Option<&str>,
+    policy: &AgilityPolicy,
+    now_sec: u64,
+) -> Result<serde_json::Value, String> {
+    let (_, value) = open_inline_json_from_send(
+        cose_bytes,
+        recipient_keys,
+        expected_recipient_did,
+        sender_manifest,
+        SORANESEND_KEY_HANDOFF_CONTENT_TYPE,
+        doc_sha256,
+        call_id,
+        policy,
+        now_sec,
+        "key handoff",
+    )?;
+    Ok(value)
 }
 
 /// Seals a [`ComplianceSubmissionBinding`] (pinning evidence bundle manifest SHA-256,
@@ -120,37 +179,24 @@ pub fn seal_compliance_submission_for_send<S: CoseSigner + ?Sized>(
     policy: &AgilityPolicy,
     now_sec: u64,
 ) -> Result<(EnvelopeId, Vec<u8>), String> {
-    let bytes = serde_json::to_vec(binding)
-        .map_err(|e| format!("failed to serialize compliance submission binding: {e}"))?;
-    let payload = DeliveryPayload {
-        kind: SORANESEND_COMPLIANCE_SUBMISSION_CONTENT_TYPE.to_string(),
-        filename: Some(format!("{}.compliance-binding.json", binding.submission_id)),
-        body: DeliveryBody::Inline {
-            bytes_b64: Base64UrlUnpadded::encode_string(&bytes),
-        },
-        call_id: thread_id.map(str::to_string),
-        expires_at: None,
-        act: None,
-    };
-    let opts = SealEnvelopeOptions {
-        doc_sha256: Some(&binding.evidence_bundle_manifest_sha256),
-        call_id: thread_id,
-        now_sec,
-        agility_policy: Some(policy),
-    };
-    seal_delivery_envelope_with_options(
+    seal_inline_json_for_send(
+        binding,
+        SORANESEND_COMPLIANCE_SUBMISSION_CONTENT_TYPE,
+        &binding.submission_id,
+        format!("{}.compliance-binding.json", binding.submission_id),
+        &binding.evidence_bundle_manifest_sha256,
+        thread_id,
         sender_signing_key,
         recipient_manifest,
-        &binding.submission_id,
-        SORANESEND_COMPLIANCE_SUBMISSION_CONTENT_TYPE,
-        &payload,
-        &opts,
+        policy,
+        now_sec,
+        "compliance submission",
     )
-    .map_err(|e| format!("failed to seal compliance soraneSend envelope: {e}"))
 }
 
 /// Opens and verifies a compliance `soraneSend` COSE envelope under `policy`,
 /// ensuring `evidence_bundle_manifest_sha256` matches the COSE header `doc_sha256` binding (#645).
+#[allow(clippy::too_many_arguments)]
 pub fn open_compliance_submission_from_send(
     cose_bytes: &[u8],
     recipient_keys: &[&EncryptionPrivateKey],
@@ -161,43 +207,28 @@ pub fn open_compliance_submission_from_send(
     policy: &AgilityPolicy,
     now_sec: u64,
 ) -> Result<(EnvelopeId, ComplianceSubmissionBinding), String> {
-    let opts = OpenEnvelopeOptions {
-        sender_manifest: Some(sender_manifest),
-        recipient_aliases: &[],
-        recipient_submission_policy: None,
-        required_action: None,
-        doc_sha256: expected_manifest_sha256,
-        call_id,
-        now_sec,
-        now_ms: Some(now_sec.saturating_mul(1000)),
-        agility_policy: Some(policy),
-    };
-    let opened = open_delivery_envelope_with_manifest(
-        cose_bytes,
-        recipient_keys,
-        expected_recipient_did,
-        &opts,
-    )
-    .map_err(|e| format!("failed to open compliance soraneSend envelope: {e}"))?;
-    if opened.envelope.payload.kind != SORANESEND_COMPLIANCE_SUBMISSION_CONTENT_TYPE {
-        return Err(format!("unexpected payload kind: {}", opened.envelope.payload.kind));
+    let (envelope_id, binding): (EnvelopeId, ComplianceSubmissionBinding) =
+        open_inline_json_from_send(
+            cose_bytes,
+            recipient_keys,
+            expected_recipient_did,
+            sender_manifest,
+            SORANESEND_COMPLIANCE_SUBMISSION_CONTENT_TYPE,
+            expected_manifest_sha256,
+            call_id,
+            policy,
+            now_sec,
+            "compliance submission",
+        )?;
+    if let Some(expected) = expected_manifest_sha256
+        && !sorane_compliance::sha256_eq(&binding.evidence_bundle_manifest_sha256, expected)
+    {
+        return Err(format!(
+            "compliance binding manifest hash ({}) does not match expected ({expected})",
+            binding.evidence_bundle_manifest_sha256
+        ));
     }
-    let DeliveryBody::Inline { bytes_b64 } = opened.envelope.payload.body else {
-        return Err("expected inline delivery body for compliance submission".to_string());
-    };
-    let bytes = Base64UrlUnpadded::decode_vec(&bytes_b64)
-        .map_err(|e| format!("invalid base64url compliance body: {e}"))?;
-    let binding: ComplianceSubmissionBinding = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("invalid compliance submission JSON payload: {e}"))?;
-    if let Some(expected) = expected_manifest_sha256 {
-        if binding.evidence_bundle_manifest_sha256 != expected {
-            return Err(format!(
-                "compliance binding manifest hash ({}) does not match expected ({expected})",
-                binding.evidence_bundle_manifest_sha256
-            ));
-        }
-    }
-    Ok((opened.envelope.envelope_id, binding))
+    Ok((envelope_id, binding))
 }
 
 /// Construct a stage-explicit [`ComplianceReceiptRecord`] preserving the pinned

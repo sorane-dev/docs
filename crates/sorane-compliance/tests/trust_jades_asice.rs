@@ -4,11 +4,11 @@
 //! End-to-end verification of `sorane-trust` JAdES signing and ETSI ASiC-E
 //! container packaging/verification for CR26.v33 compliance bundles.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use rsa::Pkcs1v15Sign;
-use rsa::pkcs8::DecodePrivateKey;
-use sha2::{Digest, Sha256};
+use common::{SIGN_TIME_UNIX, TEST_CERT_DER, TestRsaSigner};
 use sorane_compliance::{
     ArtifactDigest, AsicBundleEntry, COMPLIANCE_RECEIPT_SCHEMA, ComplianceReceiptRecord,
     Cr26ImportRequest, EvidenceBundleMode, SkeletonOptions, SubmissionStage, VerifiedSchemaRef,
@@ -18,14 +18,8 @@ use sorane_compliance::{
     verify_compliance_asice_container, verify_manifest_jades, verify_receipt_against_submission,
     verify_receipt_jades,
 };
-use sorane_trust::cms_sign::{CmsSigner, DigestAlgorithm, SignatureAlgorithm};
 use sorane_trust::jades::{JadesAlgorithm, JadesSignOptions};
 use sorane_xml::AsicContainerKind;
-
-const TEST_KEY_DER: &[u8] =
-    include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-key.der");
-const TEST_CERT_DER: &[u8] =
-    include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der");
 
 const MANIFEST_JSON: &[u8] = include_bytes!("fixtures/cr26_v33/manifest.json");
 const PROFILE_20X_A: &[u8] =
@@ -34,49 +28,6 @@ const RULES_SCHEMA: &[u8] =
     include_bytes!("fixtures/cr26_v33/fedramp-consolidated-rules.schema.json");
 const SDR_SCHEMA: &[u8] =
     include_bytes!("fixtures/cr26_v33/fedramp-security-decision-record-schema-2026-06-24.json");
-
-// 2026-12-31T12:00:00Z (inside synthetic cert validity 2026-12-04..2036-12-01)
-const SIGN_TIME_UNIX: u64 = 1_798_718_400;
-
-struct TestRsaSigner {
-    key: rsa::RsaPrivateKey,
-    cert_der: Vec<u8>,
-}
-
-impl TestRsaSigner {
-    fn new() -> Self {
-        let key = rsa::RsaPrivateKey::from_pkcs8_der(TEST_KEY_DER).expect("valid synthetic key");
-        Self {
-            key,
-            cert_der: TEST_CERT_DER.to_vec(),
-        }
-    }
-
-    fn sign_rs256(&self, data: &[u8]) -> Result<Vec<u8>, sorane_trust::TrustError> {
-        let digest = Sha256::digest(data);
-        self.key
-            .sign(Pkcs1v15Sign::new::<Sha256>(), &digest)
-            .map_err(|e| sorane_trust::TrustError::CertificateValidation(e.to_string()))
-    }
-}
-
-impl CmsSigner for TestRsaSigner {
-    fn certificate_der(&self) -> &[u8] {
-        &self.cert_der
-    }
-
-    fn digest_algorithm(&self) -> DigestAlgorithm {
-        DigestAlgorithm::Sha256
-    }
-
-    fn signature_algorithm(&self) -> SignatureAlgorithm {
-        SignatureAlgorithm::RsaPkcs1v15Sha256
-    }
-
-    fn sign_signed_attrs(&self, signed_attrs_der: &[u8]) -> Result<Vec<u8>, sorane_trust::TrustError> {
-        self.sign_rs256(signed_attrs_der)
-    }
-}
 
 fn build_synthetic_bundle() -> (
     sorane_compliance::EvidenceBundleManifest,

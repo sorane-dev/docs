@@ -128,56 +128,43 @@ pub struct ReceiptVerificationResult {
 }
 
 /// Verify that a receipt record binds to the exact same submission ID,
-/// evidence bundle manifest SHA-256, ruleset baseline/version/profile, and
-/// profile JSON SHA-256 as the originating submission.
+/// evidence bundle manifest SHA-256, ruleset baseline/release/version/profile,
+/// and profile JSON SHA-256 as the originating submission.
 pub fn verify_receipt_against_submission(
     submission: &ComplianceSubmissionBinding,
     receipt: &ComplianceReceiptRecord,
 ) -> ReceiptVerificationResult {
     let mut mismatches = Vec::new();
+    let mut check = |field: &str, expected: &str, actual: &str, is_hash: bool| {
+        let matches = if is_hash {
+            sha256_eq(actual, expected)
+        } else {
+            actual == expected
+        };
+        if !matches {
+            mismatches.push(format!(
+                "{field} mismatch: expected '{expected}', got '{actual}'"
+            ));
+        }
+    };
 
-    if receipt.submission_id != submission.submission_id {
-        mismatches.push(format!(
-            "submission_id mismatch: expected '{}', got '{}'",
-            submission.submission_id, receipt.submission_id
-        ));
-    }
-    if !sha256_eq(
-        &receipt.evidence_bundle_manifest_sha256,
+    check("submission_id", &submission.submission_id, &receipt.submission_id, false);
+    check(
+        "evidence_bundle_manifest_sha256",
         &submission.evidence_bundle_manifest_sha256,
-    ) {
-        mismatches.push(format!(
-            "evidence_bundle_manifest_sha256 mismatch: expected '{}', got '{}'",
-            submission.evidence_bundle_manifest_sha256, receipt.evidence_bundle_manifest_sha256
-        ));
-    }
-    if receipt.ruleset_baseline != submission.ruleset.baseline {
-        mismatches.push(format!(
-            "ruleset_baseline mismatch: expected '{}', got '{}'",
-            submission.ruleset.baseline, receipt.ruleset_baseline
-        ));
-    }
-    if receipt.ruleset_version != submission.ruleset.version {
-        mismatches.push(format!(
-            "ruleset_version mismatch: expected '{}', got '{}'",
-            submission.ruleset.version, receipt.ruleset_version
-        ));
-    }
-    if receipt.ruleset_profile != submission.ruleset.profile {
-        mismatches.push(format!(
-            "ruleset_profile mismatch: expected '{}', got '{}'",
-            submission.ruleset.profile, receipt.ruleset_profile
-        ));
-    }
-    if !sha256_eq(
-        &receipt.ruleset_profile_sha256,
+        &receipt.evidence_bundle_manifest_sha256,
+        true,
+    );
+    check("ruleset_baseline", &submission.ruleset.baseline, &receipt.ruleset_baseline, false);
+    check("ruleset_release", &submission.ruleset.release, &receipt.ruleset_release, false);
+    check("ruleset_version", &submission.ruleset.version, &receipt.ruleset_version, false);
+    check("ruleset_profile", &submission.ruleset.profile, &receipt.ruleset_profile, false);
+    check(
+        "ruleset_profile_sha256",
         &submission.ruleset.profile_sha256,
-    ) {
-        mismatches.push(format!(
-            "ruleset_profile_sha256 mismatch: expected '{}', got '{}'",
-            submission.ruleset.profile_sha256, receipt.ruleset_profile_sha256
-        ));
-    }
+        &receipt.ruleset_profile_sha256,
+        true,
+    );
 
     ReceiptVerificationResult {
         binding_valid: mismatches.is_empty(),

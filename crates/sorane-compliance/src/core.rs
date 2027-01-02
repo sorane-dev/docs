@@ -211,6 +211,36 @@ pub struct DecisionRecord {
     pub decisions: Vec<RuleDecision>,
 }
 
+/// Aggregate implementation status counts across a [`DecisionRecord`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StatusCounts {
+    pub implemented: usize,
+    pub partial: usize,
+    pub not_impl: usize,
+    pub na: usize,
+}
+
+impl DecisionRecord {
+    /// Compute deterministic canonical JSON SHA-256 of this decision record.
+    pub fn canonical_sha256(&self) -> String {
+        let value = serde_json::to_value(self).expect("decision record serialization cannot fail");
+        crate::hash::canonical_json_sha256(&value)
+    }
+
+    pub(crate) fn status_counts(&self) -> StatusCounts {
+        let mut counts = StatusCounts::default();
+        for d in &self.decisions {
+            match d.implementation_status {
+                ImplementationStatus::Implemented => counts.implemented += 1,
+                ImplementationStatus::PartiallyImplemented => counts.partial += 1,
+                ImplementationStatus::NotImplemented => counts.not_impl += 1,
+                ImplementationStatus::NotApplicable => counts.na += 1,
+            }
+        }
+        counts
+    }
+}
+
 /// Options controlling skeleton generation from a [`RuleSetSnapshot`].
 #[derive(Clone, Debug)]
 pub struct SkeletonOptions {

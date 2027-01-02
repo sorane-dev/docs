@@ -51,7 +51,7 @@ All generic abstractions live separately from FedRAMP-specific rules so future r
 - **`sorane-trust` & ASiC-E (`crates/sorane-compliance/src/trust.rs`)**
   - MVP establishes immutable SHA-256 bindings and `soraneSend` COSE envelope authenticity.
   - Phase 2 adds Compact JAdES Baseline B (`ETSI TS 119 182-1`) signing/verification for `EvidenceBundleManifest` and `ComplianceReceiptRecord`, plus ETSI EN 319 162-1 ASiC-E container packaging (detached CAdES `.p7s` over `META-INF/ASiCManifest.xml`) and ETSI TS 119 102-2 `<ValidationReport>` XML output.
-  - MCP read-only verification is exposed via `app_verify_compliance_jades` and `app_verify_compliance_asice`.
+  - MCP read-only verification is exposed via `app_get_compliance_jades_verification` and `app_get_compliance_asice_verification`.
   - `app_export_compliance_bundle` (`export_pdf: true`) loads auto-discovered fonts via `ibis_formats::typeset::load_auto_fonts()` and records `sdr.pdf` SHA-256 and `page_count` in the evidence bundle manifest.
   - RFC 3161 trusted timestamps and long-term validation (LTV / CAdES-LTA) can be layered directly via `signature_timestamp_token_der` without changing core schemas.
 
@@ -63,7 +63,7 @@ All generic abstractions live separately from FedRAMP-specific rules so future r
 4. **OSCAL position**: Explicitly out of MVP scope. If needed later, OSCAL import/export belongs as a separate sibling adapter beside `fedramp_cr26.rs`.
 5. **Rule update diff & SDR impact**: Included in MVP (`diff_rule_sets` and `assess_decision_record_impact`), detecting added/removed rules, statement edits, and normative force escalations/relaxations.
 6. **Signatures, timestamps, LTV**: Staged. SHA-256 manifest binding and `soraneSend` COSE Sign-then-Encrypt are active in MVP; JAdES/RFC 3161/LTV are layered via `sorane-trust` for formal submission profiles.
-7. **First Japanese target regime**: **ISMAP / ISMAP-LIU** (`crates/sorane-compliance/src/jp_ismap.rs`, MCP tool `app_import_ismap_ruleset`), verified with synthetic fixtures reusing the exact same `core.rs`, `bundle.rs`, `submission.rs`, `schema.rs`, and `trust.rs` modules unchanged.
+7. **First Japanese target regime**: **ISMAP / ISMAP-LIU** (`crates/sorane-compliance/src/jp_ismap.rs`, MCP tool `app_get_ismap_ruleset`), verified with synthetic fixtures reusing the exact same `core.rs`, `bundle.rs`, `submission.rs`, `schema.rs`, and `trust.rs` modules unchanged.
 
 ## 5. Cross-Regime Reuse Matrix
 

@@ -60,3 +60,23 @@ pub fn canonical_json_bytes(value: &Value) -> Vec<u8> {
 pub fn canonical_json_sha256(value: &Value) -> String {
     sha256_hex(&canonical_json_bytes(value))
 }
+
+/// Compute raw-byte SHA-256 and fail closed with [`crate::error::ComplianceError::ChecksumMismatch`]
+/// if it does not match `expected` (case-insensitively).
+pub(crate) fn verify_sha256_or_err(
+    bytes: &[u8],
+    expected: &str,
+    target: impl Into<String>,
+    url: &str,
+) -> Result<String, crate::error::ComplianceError> {
+    let actual = sha256_hex(bytes);
+    if !sha256_eq(&actual, expected) {
+        return Err(crate::error::ComplianceError::ChecksumMismatch {
+            target: target.into(),
+            url: url.to_string(),
+            expected_sha256: expected.to_ascii_lowercase(),
+            actual_sha256: actual,
+        });
+    }
+    Ok(actual)
+}

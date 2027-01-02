@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::{DecisionRecord, ImplementationStatus, RuleDecision, RuleSetBinding};
+use crate::core::{DecisionRecord, RuleDecision, RuleSetBinding};
 use crate::fedramp_cr26::CertificationPackageOverview;
 use crate::hash::{canonical_json_sha256, sha256_hex};
 
@@ -28,8 +28,7 @@ pub fn render_sdr_markdown(
     generated_at: &str,
     tool_version: &str,
 ) -> RenderedDocument {
-    let record_sha256 =
-        canonical_json_sha256(&serde_json::to_value(record).expect("record serializes"));
+    let record_sha256 = record.canonical_sha256();
     let sdr_sha256 = canonical_json_sha256(sdr_json);
     let binding = &record.metadata.ruleset_binding;
 
@@ -71,26 +70,13 @@ pub fn render_sdr_markdown(
     push_kv(&mut md, "Generator", tool_version);
     md.push('\n');
 
-    // Implementation status summary
-    let mut implemented = 0usize;
-    let mut partial = 0usize;
-    let mut not_impl = 0usize;
-    let mut na = 0usize;
-    for d in &record.decisions {
-        match d.implementation_status {
-            ImplementationStatus::Implemented => implemented += 1,
-            ImplementationStatus::PartiallyImplemented => partial += 1,
-            ImplementationStatus::NotImplemented => not_impl += 1,
-            ImplementationStatus::NotApplicable => na += 1,
-        }
-    }
-
+    let counts = record.status_counts();
     md.push_str("## Summary\n\n");
     md.push_str("| Status | Count |\n| --- | ---: |\n");
-    md.push_str(&format!("| Implemented | {implemented} |\n"));
-    md.push_str(&format!("| Partially Implemented | {partial} |\n"));
-    md.push_str(&format!("| Not Implemented | {not_impl} |\n"));
-    md.push_str(&format!("| Not Applicable | {na} |\n"));
+    md.push_str(&format!("| Implemented | {} |\n", counts.implemented));
+    md.push_str(&format!("| Partially Implemented | {} |\n", counts.partial));
+    md.push_str(&format!("| Not Implemented | {} |\n", counts.not_impl));
+    md.push_str(&format!("| Not Applicable | {} |\n", counts.na));
     md.push_str(&format!("| **Total** | **{}** |\n\n", record.decisions.len()));
 
     let frr: Vec<&RuleDecision> = record
@@ -218,7 +204,7 @@ pub fn render_cpo_markdown(
     }
 }
 
-fn push_kv(md: &mut String, key: &str, value: &str) {
+pub(crate) fn push_kv(md: &mut String, key: &str, value: &str) {
     md.push_str(&format!("| {} | {} |\n", escape_cell(key), escape_cell(value)));
 }
 
