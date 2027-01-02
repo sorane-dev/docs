@@ -23,6 +23,7 @@ pub mod categories;
 pub mod tools_app;
 pub mod tools_accessibility;
 mod tools_cbom;
+mod tools_compliance;
 mod tools_extract;
 mod tools_pdf_redaction;
 mod tools_docx;

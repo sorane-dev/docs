@@ -17,10 +17,12 @@ concurrency:
 jobs:
   web-fonts:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
     env:
       # Debug OOXML/Markdown/XML round-trip tests can exceed libtest's 2 MiB default thread stack on nightly.
       RUST_MIN_STACK: '16777216'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -89,13 +91,16 @@ jobs:
         env:
           RUST_MIN_STACK: '16777216'
         run: |
-          cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests compliance::
+          cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests
+          cargo test --locked -p sorane-compliance
           cargo test --locked -p sorane-send-adapter
           cargo test --locked -p ibis-doc-service --lib -- tools_sqlite::
+          cargo test --locked -p ibis-doc-service --test issue645_compliance_mcp
       - name: Verify Cargo feature boundaries (--no-default-features)
         run: |
           cargo check --locked -p ibis-doc-model --no-default-features
           cargo check --locked -p ibis-formats --no-default-features
+          cargo check --locked -p sorane-compliance --no-default-features
       - run: npm run check:quality
       - run: npm run test:www
       - run: npm run test:web:coverage

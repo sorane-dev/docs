@@ -1,0 +1,121 @@
+{
+  "release": "CR26.v33",
+  "baseline": "CR26",
+  "version": "33",
+  "last_updated": "2026-12-03",
+  "schema_url": "https://www.fedramp.gov/2026/sources/CR26.v33/fedramp-consolidated-rules.schema.json",
+  "definitions": {
+    "formatted": {
+      "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-definitions.json",
+      "bytes": 65390,
+      "approx_tokens": 13536,
+      "sha256": "7a77771092841ef168e6358051f11d637f252ecc41a346665b4262943516d312"
+    },
+    "minified": {
+      "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-definitions-min.json",
+      "bytes": 48895,
+      "approx_tokens": 10564,
+      "sha256": "448aa122c2431237c4f8626411edae578134e4a1a3e24d62e6178cd73ec2868b"
+    }
+  },
+  "consolidated": {
+    "formatted": {
+      "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-consolidated-rules.json",
+      "bytes": 740136,
+      "approx_tokens": 159394,
+      "sha256": "f3f4efc9a25ce2610e6a5469c43b7ee77afb8029601272f01a688b89f83e8de4"
+    },
+    "minified": {
+      "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-consolidated-rules-min.json",
+      "bytes": 444224,
+      "approx_tokens": 113126,
+      "sha256": "4eff37172642485379c2c4b1faffb7ec2330a4bed688ffdba34b46b1057a285d"
+    }
+  },
+  "profiles": {
+    "20x-a": {
+      "formatted": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-20x-class-a-rules.json",
+        "bytes": 191982,
+        "approx_tokens": 40746,
+        "sha256": "e13a0a389274f6616732b6b84d929394b566b5ff6b957f972ad8cdd7627b9f7a"
+      },
+      "minified": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-20x-class-a-rules-min.json",
+        "bytes": 120013,
+        "approx_tokens": 29872,
+        "sha256": "21bc248c4a6c855b933e1cc68ae138e7950c8f23a28d1b5ff7008ac85e00c1fe"
+      }
+    },
+    "20x-b": {
+      "formatted": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-20x-class-b-rules.json",
+        "bytes": 324204,
+        "approx_tokens": 65042,
+        "sha256": "343c0d493c6e3fcec351e21fdff03bc77b86d5f456ed234626673f1b8d566f18"
+      },
+      "minified": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-20x-class-b-rules-min.json",
+        "bytes": 204690,
+        "approx_tokens": 47867,
+        "sha256": "411cd78536c7d6c82d0cccd07e87b3e834d159533b69b85bba384bb84e298e32"
+      }
+    },
+    "20x-c": {
+      "formatted": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-20x-class-c-rules.json",
+        "bytes": 324237,
+        "approx_tokens": 65047,
+        "sha256": "b3909c3b89a828c68d3bf933f7e3ba27db11b5a15f731b5920a7ad51758ba58c"
+      },
+      "minified": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-20x-class-c-rules-min.json",
+        "bytes": 204706,
+        "approx_tokens": 47871,
+        "sha256": "9ddd492118b440cd82ff0ff82d6f9b18afd4bc992afa70c7f987d01f644c90ae"
+      }
+    },
+    "rev5-b": {
+      "formatted": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-rev5-class-b-rules.json",
+        "bytes": 315838,
+        "approx_tokens": 62521,
+        "sha256": "49becbde93a51b77d1968d48282674d15ec490a7d4821d0d8ca7a0289a67b1d4"
+      },
+      "minified": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-rev5-class-b-rules-min.json",
+        "bytes": 195071,
+        "approx_tokens": 44615,
+        "sha256": "ac8d43635f6cae8e32ae9e584f59ce44eea35a100a644d97bc21a5dbe7204f14"
+      }
+    },
+    "rev5-c": {
+      "formatted": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-rev5-class-c-rules.json",
+        "bytes": 359787,
+        "approx_tokens": 74150,
+        "sha256": "9af858519667be0df0df00dd9b9c299e42cd0068ccbbb4c5d50c8c561ba0f53d"
+      },
+      "minified": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-rev5-class-c-rules-min.json",
+        "bytes": 216510,
+        "approx_tokens": 51870,
+        "sha256": "7e9da97e91382e8c951fc2e154eaf5378a78959ab6b6433ae193a19e0016434a"
+      }
+    },
+    "rev5-d": {
+      "formatted": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-rev5-class-d-rules.json",
+        "bytes": 382204,
+        "approx_tokens": 80121,
+        "sha256": "93833fab4ceb8f123d4ebac75edf141a85cac31056f97c9e599444c37cdf8886"
+      },
+      "minified": {
+        "url": "https://www.fedramp.gov/2026/sources/latest/fedramp-providers-rev5-class-d-rules-min.json",
+        "bytes": 227398,
+        "approx_tokens": 55606,
+        "sha256": "c9a06d8408de332760d8d47a2179540f96a714b08ed7cc70ea303b9cd8104fe0"
+      }
+    }
+  }
+}
