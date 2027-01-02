@@ -225,6 +225,7 @@ pub fn init(app: &AndroidApp) {
             ];
             if let Err(err) = env.register_native_methods(&class, &methods) {
                 log::error!("Failed to register native JNI methods: {err}");
+                let _ = env.exception_clear();
             }
         }
         let global = env.new_global_ref(&obj).expect("new_global_ref");

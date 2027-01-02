@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-pub mod age_crypto;
+pub use sorane_trust_artifacts::age_crypto;
 mod asn1;
 mod attestation;
 mod crypto_profile;

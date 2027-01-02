@@ -22,9 +22,9 @@
     "test:pwa-offline": "node scripts/test-pwa-offline.mjs"
   },
   "devDependencies": {
-    "playwright-core": "1.66.0",
+    "playwright-core": "1.66.1",
     "puppeteer-core": "25.19.0",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "wrangler": "4.175.0"
   },
   "dependencies": {

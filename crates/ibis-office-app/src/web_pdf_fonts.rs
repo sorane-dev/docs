@@ -35,8 +35,7 @@ struct Face {
 
 /// Weight variation coordinate for a variable font loaded from local files when its `fvar` declares `wght` (K0192 R11).
 fn variable_weight_for(data: &[u8], index: u32, weight: u32) -> Vec<([u8; 4], f32)> {
-    use skrifa::MetadataProvider as _;
-    let Ok(font) = skrifa::FontRef::from_index(data, index) else { return Vec::new() };
+    let Some(font) = skrifa::Font::new(data.to_vec(), index) else { return Vec::new() };
     let Some(axis) = font.axes().get_by_tag(skrifa::Tag::new(b"wght")) else { return Vec::new() };
     let clamped = (weight as f32).clamp(axis.min_value(), axis.max_value());
     vec![(*b"wght", clamped)]
@@ -45,9 +44,8 @@ fn variable_weight_for(data: &[u8], index: u32, weight: u32) -> Vec<([u8; 4], f3
 impl Face {
     /// The glyph for `c`, if the font has it.
     fn glyph(&self, c: char) -> Option<u16> {
-        use skrifa::MetadataProvider as _;
-        let font = skrifa::FontRef::from_index(&self.data, self.index).ok()?;
-        let glyph = font.charmap().map(c)?.to_u32();
+        let font = skrifa::Font::new(skrifa::font::Blob::Shared(self.data.clone()), self.index)?;
+        let glyph = font.charmap().map_unicode(c)?.to_u32();
         (glyph != 0 && glyph <= u16::MAX as u32).then_some(glyph as u16)
     }
 }

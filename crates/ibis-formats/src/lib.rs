@@ -106,6 +106,8 @@ pub mod oasys;
 pub mod mathtype;
 #[cfg(feature = "mathtype")]
 pub mod mathtype_preview;
+#[cfg(feature = "form-pdf")]
+pub mod pdf_font_synth;
 #[cfg(feature = "typeset")]
 pub mod typeset;
 pub mod document_types;

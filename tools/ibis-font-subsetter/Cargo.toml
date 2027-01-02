@@ -23,5 +23,4 @@ serde_json = "1"
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.6", default-features = false }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.6" }
-harfrust = "=0.5.2"
-ttf-parser = "0.25"
+harfrust = "0.16"

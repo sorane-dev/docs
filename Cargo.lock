@@ -323,9 +323,9 @@ checksum = "c880a97d28a3681c0267bd29cff89621202715b065127cd445fa0f0fe0aa2880"
 
 [[package]]
 name = "ammonia"
-version = "4.2.6"
+version = "4.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89ff51a816ac1c26ca15222a619c97b5a88a6b5ffc6884d3c4fdd72bb210b7be"
+checksum = "31d30c5f6bff153d139047bcfc412b8e37a2d1430153f5bcf4d09994889bc143"
 dependencies = [
  "cssparser 0.38.0",
  "html5ever 0.40.1",
@@ -882,7 +882,7 @@ dependencies = [
  "futures-lite",
  "parking",
  "polling",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "slab",
  "windows-sys 0.61.2",
 ]
@@ -924,7 +924,7 @@ dependencies = [
  "cfg-if",
  "event-listener",
  "futures-lite",
- "rustix 1.1.5",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -950,7 +950,7 @@ dependencies = [
  "cfg-if",
  "futures-core",
  "futures-io",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "signal-hook-registry",
  "slab",
  "windows-sys 0.61.2",
@@ -2873,7 +2873,7 @@ checksum = "4dbf9978365bac10f54d1d4b04f7ce4427e51f71d61f2fe15e3fed5166474df7"
 dependencies = [
  "bitflags 2.13.2",
  "polling",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "slab",
  "tracing",
 ]
@@ -2897,7 +2897,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
 dependencies = [
  "calloop 0.14.4",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "wayland-backend",
  "wayland-client",
 ]
@@ -3848,30 +3848,6 @@ checksum = "1eb98d5e9155e2cf7cd942c8b3033097d4563b6fb0a00b9caecb74669555c058"
 dependencies = [
  "ciborium",
  "ciborium-io",
-]
-
-[[package]]
-name = "cosmic-text"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
-dependencies = [
- "bitflags 2.13.2",
- "fontdb 0.23.0",
- "harfrust 0.5.2",
- "linebender_resource_handle",
- "log",
- "rangemap",
- "rustc-hash 2.1.3",
- "self_cell",
- "skrifa 0.40.0",
- "smol_str 0.3.6",
- "swash",
- "sys-locale",
- "unicode-bidi",
- "unicode-linebreak",
- "unicode-script",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -5287,9 +5263,9 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
+version = "4.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+checksum = "00ec63202285a38b173f6a32e4d8accb41002d00329bffad4e59b9f2741dc8e2"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
@@ -5303,9 +5279,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.1.0"
+version = "5.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
+checksum = "6c9d0676e79dd3ef3a892be92b0f85c903a7a26b8ddd51f6af3eee884bfcdb57"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -6038,7 +6014,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51a91c9b32ac4e8105dec255e849e0d66e27d7c34d184364fb93e469db08f690"
 dependencies = [
  "drm-sys",
- "rustix 1.1.5",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -6217,7 +6193,7 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
 dependencies = [
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek 4.1.4",
  "ed25519 2.2.3",
  "rand_core 0.6.4",
  "serde",
@@ -6232,7 +6208,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.1.0",
+ "curve25519-dalek 5.1.1",
  "ed25519 3.0.0",
  "rand_core 0.10.1",
  "serde",
@@ -6889,9 +6865,9 @@ dependencies = [
 
 [[package]]
 name = "field-offset"
-version = "0.3.7"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b0a5cff589680ff103df1735af675a35ebc6c8cf4e380414febcd1d08c7e26a"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
 ]
@@ -7565,7 +7541,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "windows-link 0.2.1",
 ]
 
@@ -8897,6 +8873,7 @@ dependencies = [
  "gpui-pre-apple",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "gpui-pre-wgpu",
  "image",
  "itertools 0.14.0",
  "libc",
@@ -8917,7 +8894,6 @@ dependencies = [
  "smallvec",
  "strum 0.28.0",
  "uuid",
- "zed-font-kit",
 ]
 
 [[package]]
@@ -9113,24 +9089,28 @@ version = "0.3.6"
 dependencies = [
  "anyhow",
  "bytemuck",
- "cosmic-text",
  "etagere",
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "harfrust 0.16.2",
  "image",
- "itertools 0.14.0",
  "log",
+ "memmap2",
  "parking_lot 0.12.5",
+ "png 0.18.1",
  "profiling",
  "raw-window-handle",
+ "skrifa 0.50.0",
  "smallvec",
- "swash",
+ "sys-locale",
+ "tiny-skia 0.11.4",
  "unicode-bidi",
+ "unicode-script",
  "unicode-segmentation",
  "web-sys",
  "wgpu 29.0.4",
- "zed-font-kit",
+ "zeno",
 ]
 
 [[package]]
@@ -9146,6 +9126,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "gpui-pre-wgpu",
  "image",
  "itertools 0.14.0",
  "log",
@@ -9296,19 +9277,6 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da2e5ae821f6e96664977bf974d6d6a2d6682f9ccee23e62ec1d134246845f9"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "core_maths",
- "read-fonts 0.37.0",
- "smallvec",
-]
-
-[[package]]
-name = "harfrust"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
@@ -9317,6 +9285,19 @@ dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
  "smallvec",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -10261,7 +10242,7 @@ dependencies = [
  "outlook-pst-ost",
  "parquet",
  "regex",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "ruzstd",
  "serde",
  "serde_json",
@@ -10330,14 +10311,13 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-wgpu",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "skera",
  "skrifa 0.50.0",
- "ttf-parser",
  "write-fonts 0.56.0",
 ]
 
@@ -10367,6 +10347,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gherkin",
  "glam",
+ "harfrust 0.16.2",
  "hdf5-pure",
  "ibis-calc",
  "ibis-doc-model",
@@ -10400,12 +10381,12 @@ dependencies = [
  "quick-xml 0.42.0",
  "roxmltree 0.21.1",
  "rusqlite",
- "rustybuzz",
  "serde",
  "serde-saphyr 2.2.0",
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
+ "skrifa 0.50.0",
  "sorane-format-kit",
  "sorane-mark",
  "sorane-pki",
@@ -10417,12 +10398,12 @@ dependencies = [
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
- "ttf-parser",
  "unicode-linebreak",
  "unicode-segmentation",
  "url",
  "wait-timeout",
  "wavedrom",
+ "write-fonts 0.56.0",
  "x509-cert 0.2.5",
 ]
 
@@ -10589,7 +10570,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "gpui-pre-windows",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-doc-service",
@@ -10632,13 +10613,12 @@ dependencies = [
  "resvg 0.46.0",
  "roxmltree 0.21.1",
  "serde_json",
- "skrifa 0.42.1",
- "sorane-workspace",
+ "skrifa 0.50.0",
+ "sorane-docs-workspace",
  "subsetter",
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
- "ttf-parser",
  "unicode-vo",
  "unicode-width 0.2.2",
  "ureq",
@@ -10736,7 +10716,7 @@ dependencies = [
  "ibis-xdw",
  "ibis-xps",
  "image",
- "ttf-parser",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
@@ -10767,7 +10747,7 @@ dependencies = [
  "event-listener",
  "futures",
  "gpui-kit",
- "harfrust 0.5.2",
+ "harfrust 0.16.2",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-emf",
@@ -10784,9 +10764,8 @@ dependencies = [
  "memmap2",
  "moxcms",
  "objc",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "smallvec",
- "ttf-parser",
  "unicode-bidi",
  "unicode-segmentation",
  "unicode-vo",
@@ -10877,6 +10856,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "similar",
+ "skrifa 0.50.0",
  "sorane-egov-filing",
  "sorane-egov-law",
  "sorane-etax",
@@ -10888,7 +10868,6 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
- "ttf-parser",
  "turso_core",
  "url",
  "usvg 0.46.0",
@@ -10960,7 +10939,6 @@ dependencies = [
  "serde_json",
  "sorane-vc",
  "tempfile",
- "ttf-parser",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "zeroize",
@@ -11014,7 +10992,7 @@ dependencies = [
  "rustls-webpki",
  "sha1 0.10.7",
  "sha2 0.10.9",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "slh-dsa",
  "x509-cert 0.2.5",
  "x509-ocsp 0.2.1",
@@ -12546,9 +12524,9 @@ checksum = "34b357333733e8260735ba5894eb928c02ecc69c78715f01a8019e7fa7f2db4c"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -15268,7 +15246,7 @@ dependencies = [
  "cipher 0.4.4",
  "const-oid 0.9.6",
  "crc24",
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek 4.1.4",
  "cx448",
  "derive_builder",
  "derive_more 2.1.1",
@@ -15718,7 +15696,7 @@ dependencies = [
  "concurrent-queue",
  "hermit-abi 0.5.3",
  "pin-project-lite",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "windows-sys 0.61.2",
 ]
 
@@ -16452,12 +16430,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d20581732dd76fa913c7dff1a2412b714afe3573e94d41c34719de73337cc8ab"
 
 [[package]]
-name = "rangemap"
-version = "1.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
-
-[[package]]
 name = "rapidhash"
 version = "4.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16643,17 +16615,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
-]
-
-[[package]]
-name = "read-fonts"
-version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b634fabf032fab15307ffd272149b622260f55974d9fad689292a5d33df02e5"
-dependencies = [
- "bytemuck",
- "core_maths",
- "font-types 0.11.3",
 ]
 
 [[package]]
@@ -17433,9 +17394,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
@@ -17817,7 +17778,7 @@ dependencies = [
 [[package]]
 name = "send-client"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
+source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
 dependencies = [
  "base64ct",
  "getrandom 0.4.4",
@@ -17837,7 +17798,7 @@ dependencies = [
 [[package]]
 name = "send-crypto"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
+source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64ct",
@@ -17867,7 +17828,7 @@ dependencies = [
 [[package]]
 name = "send-identity-match"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
+source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
 dependencies = [
  "thiserror 2.0.21",
  "unicode-normalization",
@@ -17876,7 +17837,7 @@ dependencies = [
 [[package]]
 name = "send-relay-core"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
+source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-trait",
@@ -17897,7 +17858,7 @@ dependencies = [
 [[package]]
 name = "send-types"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/send.git?rev=a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e#a1a28fcdc2eb0c2ae89cf946c5366b5884a0061e"
+source = "git+https://github.com/sorane-dev/send.git?rev=745c468b6f424e445f286d362ea2bb4eb7c8c171#745c468b6f424e445f286d362ea2bb4eb7c8c171"
 dependencies = [
  "base64ct",
  "hex",
@@ -18490,16 +18451,6 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.40.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fbdfe3d2475fbd7ddd1f3e5cf8288a30eb3e5f95832829570cd88115a7434ac"
-dependencies = [
- "bytemuck",
- "read-fonts 0.37.0",
-]
-
-[[package]]
-name = "skrifa"
 version = "0.42.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c34617370ae968efb7161bb2beb517d9084659aae19e24b89e3db25b46e4564"
@@ -18707,7 +18658,7 @@ dependencies = [
  "libc",
  "log",
  "memmap2",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "thiserror 2.0.21",
  "wayland-backend",
  "wayland-client",
@@ -18851,7 +18802,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "redox_syscall 0.5.18",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "tiny-xlib",
  "tracing",
  "wasm-bindgen",
@@ -18888,19 +18839,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "sorane-egov-filing"
+name = "sorane-docs-workspace"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
- "ibis-ooxml",
- "roxmltree 0.21.1",
- "rsa 0.9.10",
+ "gpui-kit",
+ "ibis-doc-model",
+ "ibis-formats",
+ "ibis-lawtext",
+ "ibis-office-shell",
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
+ "sorane-github",
+ "sorane-vc",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "sorane-egov-filing"
+version = "0.8.0"
+dependencies = [
+ "ibis-ooxml",
+ "rsa 0.9.10",
  "sha2 0.10.9",
- "sorane-format-kit",
+ "sorane-gov",
  "sorane-http",
- "ua-cryptography-xml-c14n",
  "x509-cert 0.2.5",
 ]
 
@@ -18908,9 +18874,8 @@ dependencies = [
 name = "sorane-egov-law"
 version = "0.8.0"
 dependencies = [
- "base64 0.22.1",
- "serde",
  "serde_json",
+ "sorane-gov",
  "sorane-http",
 ]
 
@@ -18918,13 +18883,7 @@ dependencies = [
 name = "sorane-etax"
 version = "0.8.0"
 dependencies = [
- "ibis-ooxml",
- "roxmltree 0.21.1",
- "rsa 0.9.10",
- "serde",
- "sha2 0.10.9",
- "sorane-egov-filing",
- "sorane-format-kit",
+ "sorane-gov",
 ]
 
 [[package]]
@@ -18945,10 +18904,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sorane-gov"
+version = "0.2.0"
+source = "git+https://github.com/sorane-dev/xml.git?tag=sorane-gov-v0.2.0#9c7c5be45e4a9913dc51a0a1b70da38f3da3cea3"
+dependencies = [
+ "base64 0.23.1",
+ "bergshamra-c14n",
+ "bergshamra-xml",
+ "miniz_oxide 0.9.1",
+ "roxmltree 0.21.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "zeroize",
+]
+
+[[package]]
 name = "sorane-http"
 version = "0.8.0"
 dependencies = [
  "js-sys",
+ "sorane-gov",
  "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -19048,6 +19024,7 @@ dependencies = [
  "slh-dsa",
  "sorane-format-kit",
  "sorane-trust",
+ "sorane-trust-artifacts",
  "subtle",
  "tempfile",
  "x509-cert 0.2.5",
@@ -19102,6 +19079,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sorane-trust-artifacts"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2036a4a0f00537c456e1516a6bd02dfe6235150d4b98657a165d3932ad704f2"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "ml-kem",
+ "serde",
+ "sha2 0.10.9",
+ "sha3 0.12.0",
+ "sorane-trust",
+ "subtle",
+]
+
+[[package]]
 name = "sorane-typeset"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19133,26 +19129,6 @@ dependencies = [
  "ibis-doc-model",
  "ibis-vc",
  "p256 0.13.2",
-]
-
-[[package]]
-name = "sorane-workspace"
-version = "0.8.0"
-dependencies = [
- "base64 0.22.1",
- "gpui-kit",
- "ibis-doc-model",
- "ibis-formats",
- "ibis-lawtext",
- "ibis-office-shell",
- "log",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "serde",
- "serde_json",
- "sorane-github",
- "sorane-vc",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -20064,7 +20040,7 @@ dependencies = [
  "fastrand",
  "getrandom 0.4.4",
  "once_cell",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "windows-sys 0.61.2",
 ]
 
@@ -21138,7 +21114,7 @@ dependencies = [
  "regex-syntax",
  "roaring",
  "rustc-hash 2.1.3",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "ryu",
  "serde_json",
  "shuttle",
@@ -21362,15 +21338,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "ua-cryptography-xml-c14n"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be8d96ac901ae3a4654f5fa97e6b8391e98459c3f25e484125969c410ccec45d"
-dependencies = [
- "roxmltree 0.21.1",
-]
 
 [[package]]
 name = "ucd-trie"
@@ -22177,7 +22144,7 @@ dependencies = [
  "cc",
  "downcast-rs 1.2.1",
  "log",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "scoped-tls",
  "smallvec",
  "wayland-sys",
@@ -22190,7 +22157,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
 dependencies = [
  "bitflags 2.13.2",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -22212,7 +22179,7 @@ version = "0.31.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a52d18780be9b1314328a3de5f930b73d2200112e3849ca6cb11822793fb34d"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "wayland-client",
  "xcursor",
 ]
@@ -24037,7 +24004,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "once_cell",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "x11rb-protocol",
  "xcursor",
 ]
@@ -24054,7 +24021,7 @@ version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
 dependencies = [
- "curve25519-dalek 4.1.3",
+ "curve25519-dalek 4.1.4",
  "rand_core 0.6.4",
  "serde",
  "zeroize",
@@ -24066,7 +24033,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 5.1.0",
+ "curve25519-dalek 5.1.1",
  "getrandom 0.4.4",
  "rand_core 0.10.1",
  "zeroize",
@@ -24138,12 +24105,12 @@ dependencies = [
 
 [[package]]
 name = "xattr"
-version = "1.6.1"
+version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
+checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
 dependencies = [
  "libc",
- "rustix 1.1.5",
+ "rustix 1.1.7",
 ]
 
 [[package]]
@@ -24369,7 +24336,7 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.5",
+ "rustix 1.1.7",
  "serde",
  "serde_repr",
  "tracing",

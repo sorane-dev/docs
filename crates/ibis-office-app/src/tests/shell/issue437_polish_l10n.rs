@@ -91,10 +91,10 @@ fn t09_polish_diacritics_and_pdf() {
         "crates/ibis-office-render/fonts/carlito/Carlito-BoldItalic.ttf",
     ] {
         let bytes = std::fs::read(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
-        let face = ttf_parser::Face::parse(&bytes, 0).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        let face = skrifa::Font::new(bytes, 0).unwrap_or_else(|| panic!("{rel}: invalid font"));
         for ch in POLISH_18_DIACRITICS.chars() {
-            let gid = face.glyph_index(ch).map(|g| g.0).unwrap_or(0);
-            assert_ne!(gid, 0, "T09: {rel} missing Polish diacritic U+{:04X} '{ch}'", ch as u32);
+            let gid = face.charmap().map_unicode(ch);
+            assert!(gid.is_some(), "T09: {rel} missing Polish diacritic U+{:04X} '{ch}'", ch as u32);
         }
     }
 

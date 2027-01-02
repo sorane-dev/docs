@@ -20,7 +20,7 @@ full = [
     "form-pdf",
     "c2pa-provenance",
 ]
-mathtype = ["dep:mt-core", "dep:mt-mtef", "dep:mt-omml", "dep:ttf-parser"]
+mathtype = ["dep:mt-core", "dep:mt-mtef", "dep:mt-omml", "dep:skrifa"]
 geopackage-sqlite = ["dep:rusqlite"]
 hdf5 = ["dep:hdf5-pure"]
 point-cloud = ["dep:laz"]
@@ -35,7 +35,7 @@ dicom-native = [
     "dep:pure_jpegls",
     "dep:jxl-oxide",
 ]
-form-pdf = ["dep:krilla", "dep:rustybuzz"]
+form-pdf = ["dep:krilla", "dep:harfrust", "dep:skrifa"]
 typeset = ["dep:sorane-typeset"]
 c2pa-provenance = ["dep:c2pa"]
 
@@ -93,13 +93,13 @@ ibis-pdf = { workspace = true, features = ["interpret"] }
 hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"], optional = true }
 laz = { version = "0.14.0", default-features = false, optional = true }
 krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"], optional = true }
-rustybuzz = { version = "0.20.1", optional = true }
+harfrust = { version = "0.16", optional = true }
 # MathType OLE equation MTEF <-> OMML conversion (#403, d-403-mathtype A; MIT OR Apache-2.0, pure Rust, #![forbid(unsafe_code)]).
-# mt-render is NOT used (bundles GUST/LPPL / EULA fonts); edited equation previews are rasterized with ttf-parser + tiny-skia (already in Cargo.lock).
+# mt-render is NOT used (bundles GUST/LPPL / EULA fonts); edited equation previews are rasterized with skrifa 0.50 + tiny-skia (already in Cargo.lock).
 mt-core = { version = "1.4", optional = true }
 mt-mtef = { version = "1.4", optional = true }
 mt-omml = { version = "1.4", optional = true }
-ttf-parser = { version = "0.25", optional = true }
+skrifa = { version = "0.50", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 fontdb = "0.24"
@@ -136,6 +136,7 @@ oxmaid = { version = "0.9", default-features = false, features = ["js-date"] }
 [dev-dependencies]
 ibis-test-support.workspace = true
 ibis-odf.workspace = true
+write-fonts = "0.56"
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 
 [[bin]]

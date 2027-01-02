@@ -100,10 +100,10 @@ fn egov_api_v2_pkce_fill_package_submit_status_and_delivery_e2e() {
     };
 
     let challenge = pkce_s256_challenge("sorane-egov-pkce-code-verifier-example-1234567890").unwrap();
-    let auth_url = build_authorize_url(&auth, "state-1", Some(&challenge));
+    let auth_url = build_authorize_url(&auth, "state-1", &challenge).unwrap();
     assert!(auth_url.contains("code_challenge="));
 
-    let token = exchange_authorization_code(&transport, &auth, "auth-code-123", Some("sorane-egov-pkce-code-verifier-example-1234567890"))
+    let token = exchange_authorization_code(&transport, &auth, "auth-code-123", "sorane-egov-pkce-code-verifier-example-1234567890")
         .unwrap();
     assert_eq!(token.access_token, "tok-abc");
 

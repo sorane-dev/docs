@@ -13,7 +13,8 @@ use gpui_wgpu::CosmicTextSystem;
 use std::collections::BTreeSet;
 
 use ibis_font_subsetter::{Hinting, ranges_of, subset};
-use ttf_parser::Face;
+use skrifa::raw::TableProvider as _;
+use skrifa::{Font, GlyphId};
 
 const CHAIN: &[u8] = include_bytes!("fonts/chain.ttf");
 
@@ -50,8 +51,10 @@ fn block_of<'a>(blocks: &'a [Block], c: char) -> &'a Block {
     blocks.iter().find(|b| b.ranges.iter().any(|r| r[0] <= c as u32 && c as u32 <= r[1])).unwrap_or_else(|| panic!("a block with {c:?}"))
 }
 
-fn bbox(face: &Face, id: ttf_parser::GlyphId) -> Option<(i16, i16, i16, i16)> {
-    face.glyph_bounding_box(id).map(|r| (r.x_min, r.y_min, r.x_max, r.y_max))
+fn bbox(face: &Font, id: GlyphId) -> Option<(i32, i32, i32, i32)> {
+    face.glyph_metrics()
+        .extents(id)
+        .map(|e| (e.x_bearing.round() as i32, (e.y_bearing - e.height).round() as i32, (e.x_bearing + e.width).round() as i32, e.y_bearing.round() as i32))
 }
 
 /// The base character and its variant glyph go to the block of the base character, whatever block the selector is in (the selectors are in every block): the cut has the
@@ -59,19 +62,19 @@ fn bbox(face: &Face, id: ttf_parser::GlyphId) -> Option<(i16, i16, i16, i16)> {
 #[test]
 fn a_variant_glyph_is_in_the_block_of_its_base_character() {
     let blocks = blocks();
-    let original = Face::parse(CHAIN, 0).unwrap();
+    let original = Font::new(CHAIN, 0).unwrap();
     assert!(blocks.len() >= 5, "{} blocks", blocks.len());
     for (base, selector) in [('\u{3400}', '\u{FE00}'), ('\u{3400}', '\u{E0100}'), ('\u{20B9F}', '\u{E0100}')] {
         let block = block_of(&blocks, base);
         assert_ne!(block.key, "base", "{base:?} is not in the base block");
-        let face = Face::parse(&block.bytes, 0).unwrap();
-        let new = face.glyph_variation_index(base, selector).unwrap_or_else(|| panic!("{base:?} {selector:?} in block {}", block.key));
-        let old = original.glyph_variation_index(base, selector).unwrap();
+        let face = Font::new(block.bytes.clone(), 0).unwrap();
+        let new = face.charmap().map_unicode_variant(base, selector).unwrap_or_else(|| panic!("{base:?} {selector:?} in block {}", block.key));
+        let old = original.charmap().map_unicode_variant(base, selector).unwrap();
         assert_eq!(bbox(&face, new), bbox(&original, old), "the variant's outline of {base:?} {selector:?}");
-        assert_ne!(Some(new), face.glyph_index(base), "the variant is not the base glyph");
+        assert_ne!(Some(new), face.charmap().map_unicode(base), "the variant is not the base glyph");
         // The base block has no such character and no variant of it.
-        let base_face = Face::parse(&blocks[0].bytes, 0).unwrap();
-        assert!(base_face.glyph_variation_index(base, selector).is_none(), "{base:?} {selector:?} not in the base block");
+        let base_face = Font::new(blocks[0].bytes.clone(), 0).unwrap();
+        assert!(base_face.charmap().map_unicode_variant(base, selector).is_none(), "{base:?} {selector:?} not in the base block");
     }
 }
 
@@ -85,7 +88,7 @@ fn a_variation_sequence_is_drawn_with_its_variant_glyph_from_a_later_block() {
     let mut chain = font(blocks[0].family.clone());
     chain.fallbacks = Some(FontFallbacks::from_fonts(blocks[1..].iter().map(|b| b.family.to_string()).collect()));
     let chain_id = system.font_id(&chain).unwrap();
-    let original = Face::parse(CHAIN, 0).unwrap();
+    let original = Font::new(CHAIN, 0).unwrap();
     for (text, base, selector) in [("\u{3400}\u{E0100}", '\u{3400}', Some('\u{E0100}')), ("\u{3400}\u{FE00}", '\u{3400}', Some('\u{FE00}')), ("\u{20B9F}\u{E0100}", '\u{20B9F}', Some('\u{E0100}')), ("\u{3400}", '\u{3400}', None)] {
         let layout = system.layout_line(text, px(16.0), &[FontRun { len: text.len(), font_id: chain_id }]);
         let glyphs: Vec<_> = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(move |g| (r.font_id, g.id.0))).collect();
@@ -94,27 +97,26 @@ fn a_variation_sequence_is_drawn_with_its_variant_glyph_from_a_later_block() {
         let own_id = system.font_id(&font(block.family.clone())).unwrap();
         let (font_id, glyph) = glyphs[0];
         assert_eq!(font_id, own_id, "{text:?} is drawn from the block of {base:?}");
-        let face = Face::parse(&block.bytes, 0).unwrap();
+        let face = Font::new(block.bytes.clone(), 0).unwrap();
         let wanted_old = match selector {
-            Some(s) => original.glyph_variation_index(base, s).unwrap(),
-            None => original.glyph_index(base).unwrap(),
+            Some(s) => original.charmap().map_unicode_variant(base, s).unwrap(),
+            None => original.charmap().map_unicode(base).unwrap(),
         };
-        assert_eq!(bbox(&face, ttf_parser::GlyphId(glyph as u16)), bbox(&original, wanted_old), "the glyph of {text:?}");
+        assert_eq!(bbox(&face, GlyphId::new(glyph)), bbox(&original, wanted_old), "the glyph of {text:?}");
     }
 }
 
-fn vertical(bytes: &[u8], c: char) -> Option<ttf_parser::GlyphId> {
-    use harfrust::{Direction, Feature, FontRef, ShaperData, Tag, UnicodeBuffer};
-    let font = FontRef::from_index(bytes, 0).ok()?;
-    let data = ShaperData::new(&font);
-    let shaper = data.shaper(&font).build();
-    let mut buffer = UnicodeBuffer::new();
+fn vertical(bytes: &[u8], c: char) -> Option<GlyphId> {
+    use harfrust::{Buffer, Direction, Feature, Font as HrFont, ShapeOptions, ShaperFont, Tag};
+    let font = HrFont::new(bytes.to_vec(), 0)?;
+    let shaper = ShaperFont::new(&font);
+    let mut buffer = Buffer::new();
     buffer.push_str(&c.to_string());
     buffer.set_direction(Direction::TopToBottom);
     buffer.guess_segment_properties();
     let features = [Feature::new(Tag::new(b"vert"), 1, ..), Feature::new(Tag::new(b"vrt2"), 1, ..)];
-    let result = shaper.shape(buffer, &features);
-    result.glyph_infos().first().filter(|g| g.glyph_id != 0).map(|g| ttf_parser::GlyphId(g.glyph_id as u16))
+    harfrust::shape(&shaper, &mut buffer, ShapeOptions::new().features(&features)).ok()?;
+    buffer.glyph_infos().first().filter(|g| g.glyph_id != 0).map(|g| GlyphId::new(g.glyph_id))
 }
 
 /// `vert` and `vrt2` stay in every block and turn the characters of the block into the vertical glyphs: where the block has the character (U+FF5F in a block of its own) and
@@ -122,21 +124,21 @@ fn vertical(bytes: &[u8], c: char) -> Option<ttf_parser::GlyphId> {
 #[test]
 fn the_vertical_glyphs_come_with_the_block_of_the_character_even_when_the_glyph_is_a_character_of_another_block() {
     let blocks = blocks();
-    let original = Face::parse(CHAIN, 0).unwrap();
-    for (c, vertical_of) in [('\u{FF5F}', original.glyph_index('\u{FF5F}').map(|_| ())), ('\u{FF08}', Some(()))] {
+    let original = Font::new(CHAIN, 0).unwrap();
+    for (c, vertical_of) in [('\u{FF5F}', original.charmap().map_unicode('\u{FF5F}').map(|_| ())), ('\u{FF08}', Some(()))] {
         let _ = vertical_of;
         let block = block_of(&blocks, c);
-        let face = Face::parse(&block.bytes, 0).unwrap();
-        assert!(face.tables().gsub.is_some(), "GSUB stays in block {}", block.key);
+        let face = Font::new(block.bytes.clone(), 0).unwrap();
+        assert!(face.tables().gsub().is_ok(), "GSUB stays in block {}", block.key);
         let new = vertical(&block.bytes, c).unwrap_or_else(|| panic!("a vertical glyph of {c:?} in block {}", block.key));
         let old = vertical(CHAIN, c).unwrap();
-        assert_ne!(Some(new), face.glyph_index(c), "{c:?}: the vertical glyph is not the horizontal one");
+        assert_ne!(Some(new), face.charmap().map_unicode(c), "{c:?}: the vertical glyph is not the horizontal one");
         assert_eq!(bbox(&face, new), bbox(&original, old), "the vertical glyph of {c:?} in block {}", block.key);
-        assert_eq!(face.glyph_ver_advance(new), original.glyph_ver_advance(old), "its vertical advance");
+        assert_eq!(face.glyph_metrics().v_advance(new), original.glyph_metrics().v_advance(old), "its vertical advance");
     }
     // U+FE35 is a character of another block than U+FF08's, and the base block does not have it as a character: the glyph is there without the character.
-    let base = Face::parse(&blocks[0].bytes, 0).unwrap();
-    assert!(base.glyph_index('\u{FE35}').is_none());
+    let base = Font::new(blocks[0].bytes.clone(), 0).unwrap();
+    assert!(base.charmap().map_unicode('\u{FE35}').is_none());
     assert_ne!(block_of(&blocks, '\u{FE35}').key, block_of(&blocks, '\u{FF08}').key);
 }
 
@@ -161,7 +163,7 @@ fn a_character_of_a_later_block_has_its_vertical_glyph_from_the_font_the_run_is_
         assert_eq!(*font_id, own, "{c:?} is drawn from its block");
         let (data, index) = system_font_data(&system, *font_id);
         assert_eq!(index, 0);
-        assert!(vertical(&data[..], c).is_some_and(|v| Face::parse(&data, 0).unwrap().glyph_index(c) != Some(v)), "the font the run is drawn with has the vertical glyph of {c:?}");
+        assert!(vertical(&data[..], c).is_some_and(|v| Font::new(data, 0).unwrap().charmap().map_unicode(c) != Some(v)), "the font the run is drawn with has the vertical glyph of {c:?}");
     }
 }
 

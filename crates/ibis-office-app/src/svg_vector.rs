@@ -871,12 +871,8 @@ impl<'a> SvgPageBuilder<'a> {
 
 /// Extract an SVG path `d` string for `glyph_id` normalized to 1.0 em (y pointing down).
 fn glyph_svg_path(data: &[u8], index: u32, glyph_id: u32, variations: &Variations) -> Option<String> {
-    use skrifa::MetadataProvider as _;
-    use skrifa::instance::Size;
-    use skrifa::outline::{DrawSettings, OutlinePen};
-
     struct SvgPen(String);
-    impl OutlinePen for SvgPen {
+    impl skrifa::PathSink for SvgPen {
         fn move_to(&mut self, x: f32, y: f32) {
             let _ = write!(self.0, "M{:.4} {:.4}", x, -y);
         }
@@ -898,15 +894,18 @@ fn glyph_svg_path(data: &[u8], index: u32, glyph_id: u32, variations: &Variation
         }
     }
 
-    let font = skrifa::FontRef::from_index(data, index).ok()?;
-    let location = font
-        .axes()
-        .location(variations.iter().map(|(tag, val)| (skrifa::Tag::new(tag), *val)));
-    let outline = font.outline_glyphs().get(skrifa::GlyphId::new(glyph_id))?;
+    let base = skrifa::Font::new(data.to_vec(), index)?;
+    let font = if variations.is_empty() {
+        base
+    } else {
+        base.instance_builder()
+            .variations(variations.iter().map(|(tag, val)| (skrifa::Tag::new(tag), *val)))
+            .build()
+    };
+    let scaler = skrifa::ScalerFont::unhinted(font, Some(1.0));
+    let outline = scaler.outline(skrifa::GlyphId::new(glyph_id))?;
     let mut pen = SvgPen(String::new());
-    outline
-        .draw(DrawSettings::unhinted(Size::new(1.0), &location), &mut pen)
-        .ok()?;
+    outline.draw(skrifa::DrawMemory::Scratch, &mut pen).ok()?;
     Some(pen.0)
 }
 
